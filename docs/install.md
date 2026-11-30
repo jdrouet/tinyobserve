@@ -192,7 +192,7 @@ service:
       exporters: [otlphttp]
 ```
 
-tinyobserve listens on 4319 so it does not collide with the collector's OTLP/HTTP receiver on 4318. The exporter appends `/v1/logs` to the endpoint. tinyobserve accepts only `application/x-protobuf` with a bearer token, so `encoding: proto` is required.
+tinyobserve listens on 4319 because the collector's OTLP/HTTP receiver uses 4318 by default. The exporter appends `/v1/logs` to the endpoint. tinyobserve accepts only `application/x-protobuf` with a bearer token, so `encoding: proto` is required.
 
 tinyobserve answers 413 in these cases:
 
