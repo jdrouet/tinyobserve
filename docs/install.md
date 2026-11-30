@@ -1,6 +1,6 @@
 # Install tinyobserve on a Linux VM
 
-This guide installs a release as a hardened systemd service, connects an OpenTelemetry Collector to it, and checks that logs arrive. tinyobserve speaks plain HTTP. Keep both listeners on loopback and reach the UI through an SSH tunnel.
+This guide installs a release as a hardened systemd service, runs an OpenTelemetry Collector on the host that produces the logs (the source host), and checks that logs arrive. The collector sends logs to tinyobserve over a private tunnel. tinyobserve speaks plain HTTP, so bind the ingest listener to the tunnel address only. Keep the API listener on loopback and reach the UI through an SSH tunnel.
 
 ## Prerequisites
 
@@ -12,7 +12,13 @@ VERSION=v0.1.0
 DEB_VERSION="${VERSION#v}"
 ```
 
-- An OpenTelemetry Collector (`otelcol-contrib`) on the same VM. If the collector runs elsewhere, set `ingest.listen` to an address it can reach, and expose that address only on a trusted network. tinyobserve has no TLS.
+- A private tunnel (WireGuard, Tailscale or similar) between the VM and each source host. The VM needs an address on the tunnel that the source hosts can reach. This guide calls it `TUNNEL_IP`. Set it once in your shell on the VM and on each source host:
+
+```sh
+TUNNEL_IP=<the VM's tunnel address>
+```
+
+- An OpenTelemetry Collector (`otelcol-contrib`) on each source host. It does not run on the VM.
 
 ## 1. Install the package
 
@@ -101,19 +107,30 @@ sudo systemctl enable --now tinyobserve
 
 The unit runs under a dynamic user and stores data in `/var/lib/tinyobserve` (`StateDirectory`). Its config is passed as a credential, so the root-owned file stays unreadable to other users.
 
-## 3. Verify
+## 3. Bind ingest to the tunnel
+
+The default `ingest.listen` is `127.0.0.1:4318`. That is loopback, so a collector on another host cannot reach it. Edit `/etc/tinyobserve/config.toml` and set the ingest address to the VM's tunnel address:
+
+```sh
+sudo sed -i "/^\[ingest\]/,/^\[/ s|^listen = .*|listen = \"$TUNNEL_IP:4318\"|" /etc/tinyobserve/config.toml
+sudo systemctl restart tinyobserve
+```
+
+Bind to the tunnel address only. Never use `0.0.0.0` or a public interface: tinyobserve speaks plain HTTP and checks only a bearer token, with no TLS. Leave `api.listen` on `127.0.0.1:8080` and reach the UI through an SSH tunnel (section 6). The package starts the service on loopback first, so the restart is required.
+
+## 4. Verify
 
 ```sh
 systemctl status tinyobserve
 sudo journalctl -u tinyobserve --no-pager | grep listening
 ```
 
-The journal shows `listening on 127.0.0.1:4318` and `api listening on 127.0.0.1:8080`.
+The journal shows `listening on <TUNNEL_IP>:4318` (your tunnel address) and `api listening on 127.0.0.1:8080`.
 
 Send a request without a token. The expected status is 401:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4318/v1/logs
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://$TUNNEL_IP:4318/v1/logs"
 ```
 
 Send one empty but valid OTLP request with the ingest token. The expected status is 200:
@@ -123,10 +140,10 @@ printf '\x0a\x04\x12\x02\x12\x00' > rec.bin
 curl -s -o /dev/null -w '%{http_code}\n' \
   -H "Authorization: Bearer $INGEST_TOKEN" \
   -H 'Content-Type: application/x-protobuf' \
-  --data-binary @rec.bin http://127.0.0.1:4318/v1/logs
+  --data-binary @rec.bin "http://$TUNNEL_IP:4318/v1/logs"
 ```
 
-This stores one empty record with the time it was received, so the search in section 6 returns it if you run that search within the hour.
+This stores one empty record with the time it was received, so the search in section 7 returns it if you run that search within the hour.
 
 Check the restart policy. Kill the process and wait about 5 seconds:
 
@@ -138,7 +155,17 @@ systemctl is-active tinyobserve
 
 The output is `active`. Reboot the VM once and run `systemctl is-active tinyobserve` again. The service must come back without a manual step.
 
-## 4. Configure the collector
+The two curl checks also work from a source host, and that proves the tunnel path. Run them there with the same `TUNNEL_IP`.
+
+## 5. Configure the collector on the source host
+
+Run every command and use every config in this section on the source host, not on the VM. Check the tunnel path first. The expected status is 401:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "http://$TUNNEL_IP:4318/v1/logs"
+```
+
+Any other result means the tunnel, the firewall or `ingest.listen` is wrong. Fix that before you go on.
 
 Create the queue directory and make it writable by the collector user. The user name depends on how you installed the collector. `otelcol-contrib` is the name used by the distribution packages.
 
@@ -146,12 +173,14 @@ Create the queue directory and make it writable by the collector user. The user 
 sudo install -d -o otelcol-contrib -g otelcol-contrib -m0750 /var/lib/otelcol-contrib/queue
 ```
 
-Export the ingest token to the collector service, for example with `sudo systemctl edit otelcol-contrib`:
+Copy the ingest token from the VM to the collector service on the source host, for example with `sudo systemctl edit otelcol-contrib`:
 
 ```ini
 [Service]
 Environment=TINYOBSERVE_INGEST_TOKEN=<the ingest token>
 ```
+
+The exporter below uses `<TUNNEL_IP>` as the VM's tunnel address. Replace it with the real address in the file.
 
 Use this collector config. If the collector already has receivers, keep them and list them under `service.pipelines.logs.receivers`. The `otlp` receiver here is only an example.
 
@@ -173,7 +202,7 @@ processors:
 
 exporters:
   otlphttp:
-    endpoint: http://127.0.0.1:4318
+    endpoint: http://<TUNNEL_IP>:4318
     encoding: proto
     headers:
       Authorization: "Bearer ${env:TINYOBSERVE_INGEST_TOKEN}"
@@ -210,7 +239,11 @@ sudo systemctl restart otelcol-contrib
 systemctl is-active otelcol-contrib
 ```
 
-## 5. Open the UI through an SSH tunnel
+### Collector already on the tinyobserve host
+
+If a collector already runs on the VM with its OTLP/HTTP receiver on port 4318, tinyobserve fails to start with `cannot listen on ingest.listen 127.0.0.1:4318: Address in use (os error 98)`. Move the collector to the source host, as in this guide. Binding `ingest.listen` to the tunnel address avoids the clash only if the receiver is bound to a different address. A receiver on `0.0.0.0:4318` still conflicts.
+
+## 6. Open the UI through an SSH tunnel
 
 From your workstation:
 
@@ -220,9 +253,9 @@ ssh -N -L 8080:127.0.0.1:8080 user@vm
 
 Browse `http://127.0.0.1:8080/` and sign in with the API token.
 
-## 6. Check timonier's real logs
+## 7. Check timonier's real logs
 
-Send timonier's real logs through the collector for a few minutes. Then run these checks on the VM to confirm every record is stored with its attributes.
+Send timonier's real logs through the collector on timonier's host for a few minutes. Then run the search and journal checks on the VM to confirm every record is stored with its attributes. The API stays on loopback, so they must run on the VM.
 
 Query the search API with the API token. The two timestamps are required, in nanoseconds since the Unix epoch. This example covers the last hour:
 
@@ -244,13 +277,13 @@ sudo journalctl -u tinyobserve --no-pager | grep -E 'write failed|accept failed|
 
 The command prints nothing when all is well.
 
-Check that the collector exports without failures. The failure counter must be 0:
+Check that the collector exports without failures. Run this on the source host, where the collector runs. The failure counter must be 0:
 
 ```sh
 curl -s http://127.0.0.1:8888/metrics | grep send_failed_log_records
 ```
 
-## 7. Change the config or the memory limit
+## 8. Change the config or the memory limit
 
 Edit `/etc/tinyobserve/config.toml`, then restart:
 
@@ -273,7 +306,7 @@ MemoryMax=512M
 
 Then run `sudo systemctl restart tinyobserve`.
 
-## 8. Upgrade
+## 9. Upgrade
 
 Download a newer `.deb` as in section 1 and install it:
 
@@ -283,7 +316,7 @@ sudo apt install "./$DEB"
 
 The upgrade keeps your config and restarts the service. dpkg asks what to do if you and the package both changed the config. Config changes in the package do not reach a config that you edited.
 
-## 9. Remove
+## 10. Remove
 
 ```sh
 sudo apt remove tinyobserve
