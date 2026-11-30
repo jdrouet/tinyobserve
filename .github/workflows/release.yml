@@ -69,6 +69,10 @@ jobs:
       - name: Smoke test under systemd
         run: |
           bin="target/$TARGET/release/tinyobserve"
+          # Stands in for the collector's OTLP/HTTP receiver on 4318
+          python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",4318)); s.listen(); time.sleep(3600)' &
+          trap 'kill $!' EXIT
+          timeout 10 bash -c 'until (echo > /dev/tcp/127.0.0.1/4318) 2>/dev/null; do sleep 0.2; done'
           sudo install -m0755 "$bin" /usr/bin/tinyobserve
           systemd-analyze verify deploy/tinyobserve.service
           sudo install -d -m0700 /etc/tinyobserve
@@ -88,7 +92,7 @@ jobs:
               --header 'Authorization: Bearer replace-with-ingest-token' \
               --header 'Content-Type: application/x-protobuf' \
               --data-binary @rec.bin \
-              http://127.0.0.1:4318/v1/logs
+              http://127.0.0.1:4319/v1/logs
           }
 
           printf '\x0a\x04\x12\x02\x12\x00' > rec.bin
@@ -213,6 +217,11 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           conf=/etc/tinyobserve/config.toml
 
+          # Stands in for the collector's OTLP/HTTP receiver on 4318
+          python3 -c 'import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1",4318)); s.listen(); time.sleep(3600)' &
+          trap 'kill $!' EXIT
+          timeout 10 bash -c 'until (echo > /dev/tcp/127.0.0.1/4318) 2>/dev/null; do sleep 0.2; done'
+
           wait_ready() {
             curl --silent --show-error --fail --output /dev/null \
               --retry 30 --retry-delay 1 --retry-connrefused \
@@ -224,7 +233,7 @@ jobs:
               --header "Authorization: Bearer $1" \
               --header 'Content-Type: application/x-protobuf' \
               --data-binary @rec.bin \
-              http://127.0.0.1:4318/v1/logs
+              "http://127.0.0.1:${2:-4319}/v1/logs"
           }
           one_deb() {
             set -- "$1"/tinyobserve_*_"$ARCH".deb
@@ -263,18 +272,20 @@ jobs:
 
           # Upgrade keeps the edited config and restarts the service
           echo '# local edit' | sudo tee -a "$conf" > /dev/null
+          sudo sed -i 's/^listen = "127.0.0.1:4319"/listen = "127.0.0.1:4320"/' "$conf"
           before="$(systemctl show -p InvocationID --value tinyobserve)"
           sudo apt-get install -y "./$(one_deb ci)"
           sudo grep -qxF '# local edit' "$conf"
           sudo grep -qF "$ingest" "$conf"
           sudo grep -qF "$api" "$conf"
+          sudo grep -qxF 'listen = "127.0.0.1:4320"' "$conf"
           check_modes
           test -z "$(sudo find /etc/tinyobserve -name '*.dpkg-*')"
           case "$(dpkg-query -W -f '${Version}' tinyobserve)" in *-2) ;; *) exit 1 ;; esac
           test "$(systemctl show -p InvocationID --value tinyobserve)" != "$before"
           test "$(systemctl is-active tinyobserve)" = active
           wait_ready
-          post_record "$ingest"
+          post_record "$ingest" 4320
 
           # Remove keeps the config and the data
           sudo apt-get remove -y tinyobserve
