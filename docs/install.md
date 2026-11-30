@@ -108,12 +108,12 @@ systemctl status tinyobserve
 sudo journalctl -u tinyobserve --no-pager | grep listening
 ```
 
-The journal shows `listening on 127.0.0.1:4318` and `api listening on 127.0.0.1:8080`.
+The journal shows `listening on 127.0.0.1:4319` and `api listening on 127.0.0.1:8080`.
 
 Send a request without a token. The expected status is 401:
 
 ```sh
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4318/v1/logs
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4319/v1/logs
 ```
 
 Send one empty but valid OTLP request with the ingest token. The expected status is 200:
@@ -123,7 +123,7 @@ printf '\x0a\x04\x12\x02\x12\x00' > rec.bin
 curl -s -o /dev/null -w '%{http_code}\n' \
   -H "Authorization: Bearer $INGEST_TOKEN" \
   -H 'Content-Type: application/x-protobuf' \
-  --data-binary @rec.bin http://127.0.0.1:4318/v1/logs
+  --data-binary @rec.bin http://127.0.0.1:4319/v1/logs
 ```
 
 This stores one empty record with the time it was received, so the search in section 6 returns it if you run that search within the hour.
@@ -173,7 +173,7 @@ processors:
 
 exporters:
   otlphttp:
-    endpoint: http://127.0.0.1:4318
+    endpoint: http://127.0.0.1:4319
     encoding: proto
     headers:
       Authorization: "Bearer ${env:TINYOBSERVE_INGEST_TOKEN}"
@@ -192,7 +192,7 @@ service:
       exporters: [otlphttp]
 ```
 
-The exporter appends `/v1/logs` to the endpoint. tinyobserve accepts only `application/x-protobuf` with a bearer token, so `encoding: proto` is required.
+tinyobserve listens on 4319 so it does not collide with the collector's OTLP/HTTP receiver on 4318. The exporter appends `/v1/logs` to the endpoint. tinyobserve accepts only `application/x-protobuf` with a bearer token, so `encoding: proto` is required.
 
 tinyobserve answers 413 in these cases:
 

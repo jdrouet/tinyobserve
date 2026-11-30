@@ -1,5 +1,5 @@
 [ingest]
-listen = "127.0.0.1:4318"
+listen = "127.0.0.1:4319"
 # Replace before use. Clients send a token as a bearer token.
 tokens = ["replace-with-ingest-token"]
 read_timeout_secs = 10

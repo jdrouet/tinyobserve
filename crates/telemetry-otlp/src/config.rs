@@ -24,7 +24,7 @@ pub enum ConfigError {
 }
 
 fn default_listen() -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, 4318))
+    SocketAddr::from((Ipv4Addr::LOCALHOST, 4319))
 }
 
 fn default_read_timeout_secs() -> u64 {

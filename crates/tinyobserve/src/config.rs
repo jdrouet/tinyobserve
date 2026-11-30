@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn defaults_apply() {
         let config = config("[\"a\"]");
-        assert_eq!(config.ingest.listen, "127.0.0.1:4318".parse().unwrap());
+        assert_eq!(config.ingest.listen, "127.0.0.1:4319".parse().unwrap());
         assert_eq!(config.storage.data_dir, PathBuf::from("/data"));
         assert_eq!(config.ingest.read_timeout_secs, 10);
     }
