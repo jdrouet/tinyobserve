@@ -80,7 +80,10 @@ jobs:
           ingest="$(openssl rand -hex 32)"
           api="$(openssl rand -hex 32)"
           sed -e "s/replace-with-ingest-token/$ingest/" -e "s/replace-with-api-token/$api/" \
+            -e 's/^disk_cap_percent = .*/disk_cap_percent = 99/' \
             deploy/config.example.toml | sudo install -o root -g tinyobserve -m0640 /dev/stdin /etc/tinyobserve/config.toml
+          # Pinned so a runner disk above 80% does not refuse ingest.
+          sudo grep -qx 'disk_cap_percent = 99' /etc/tinyobserve/config.toml
           sudo install -m0644 deploy/tinyobserve.service /etc/systemd/system/
           sudo systemctl daemon-reload
           sudo systemctl start tinyobserve
@@ -368,6 +371,10 @@ jobs:
           systemd-analyze verify /usr/lib/systemd/system/tinyobserve.service
           test "$(systemctl is-enabled tinyobserve)" = enabled
           test "$(systemctl is-active tinyobserve)" = active
+          # Pinned so a runner disk above 80% does not refuse ingest.
+          sudo sed -i 's/^disk_cap_percent = .*/disk_cap_percent = 99/' "$conf"
+          sudo grep -qx 'disk_cap_percent = 99' "$conf"
+          sudo systemctl restart tinyobserve
           check_identity
           check_modes
           tokens="$(sudo awk -F'"' '/^tokens = /{print $2}' "$conf")"
@@ -560,6 +567,7 @@ jobs:
             api="$(openssl rand -hex 32)"
             sed -e "s/replace-with-ingest-token/$ingest/" -e "s/replace-with-api-token/$api/" \
               deploy/config.container.toml > "$1/config.toml"
+            printf '\n[telemetry]\ndisk_cap_percent = 99\n' >> "$1/config.toml"
             chmod 0644 "$1/config.toml"
           }
           run_container() {
