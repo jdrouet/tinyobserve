@@ -711,6 +711,25 @@ jobs:
           pattern: tinyobserve-*
           path: dist
           merge-multiple: true
+      - name: A tag that does not match the Cargo version is refused
+        run: |
+          # Runs before the real dry run, and checks the refusal wrote nothing that run would reuse.
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          tag="v${version}-mismatch"
+          if scripts/release-prepare.sh "$tag" 2> "$RUNNER_TEMP/mismatch.err"; then
+            echo "the script accepted a tag that does not match the Cargo version" >&2
+            exit 1
+          fi
+          expected="tag $tag does not match the Cargo version $version"
+          err="$(cat "$RUNNER_TEMP/mismatch.err")"
+          if [ "$err" != "$expected" ]; then
+            printf 'expected: %s\ngot: %s\n' "$expected" "$err" >&2
+            exit 1
+          fi
+          if [ -e release-notes.md ] || [ -e dist/SHA256SUMS ]; then
+            echo "the refused run wrote release-notes.md or dist/SHA256SUMS" >&2
+            exit 1
+          fi
       - name: Check the assets and render the release notes
         run: |
           scripts/release-prepare.sh
