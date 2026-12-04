@@ -31,4 +31,4 @@ services:
     volumes:
       - .:/work
     working_dir: /work
-    command: sh -c "npm ci && exec npx playwright test"
+    command: sh -c "npm ci && npx playwright test && exec npx playwright test --project=firefox --repeat-each=8"
