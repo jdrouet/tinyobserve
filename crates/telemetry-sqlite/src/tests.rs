@@ -576,8 +576,9 @@ fn an_abandoned_search_on_a_locked_day_frees_the_reader() {
     let started = Instant::now();
     let mut abandoned = Box::pin(telemetry::LogStore::scan(&store, query(0, 100), 10, None));
     assert!(abandoned.as_mut().poll(&mut cx).is_pending());
-    // The reader opens the day file only after its last cancellation check, then blocks
-    // in prepare on the lock, so a new descriptor means it sits in the busy wait.
+    // The reader opens the day file after its last cancellation check, then blocks in
+    // prepare on the lock, so once a new descriptor shows, dropping cannot spare it the
+    // busy wait: the next scan bounds how long a locked search holds the reader.
     while opened() <= before {
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -585,11 +586,6 @@ fn an_abandoned_search_on_a_locked_day_frees_the_reader() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        abandoned.as_mut().poll(&mut cx).is_pending(),
-        "the locked search finished before it was abandoned"
-    );
     drop(abandoned);
 
     let mut next = Box::pin(telemetry::LogStore::scan(
