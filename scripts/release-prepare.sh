@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# The publish job's steps that need no secrets: check dist/, render release-notes.md and
-# write dist/SHA256SUMS. Without a tag it uses the Cargo version, as the pull request dry run does.
+# The publish job's steps that need no secrets: check the tag against the Cargo version, check
+# dist/, render release-notes.md and write dist/SHA256SUMS. Without a tag it uses the Cargo
+# version, as the pull request dry run does.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
 tag="${1:-v$version}"
+if [ -z "$version" ] || [ "$tag" != "v$version" ]; then
+  echo "tag $tag does not match the Cargo version ${version:-unknown}" >&2
+  exit 1
+fi
 
 shopt -s nullglob
 amd64=(dist/tinyobserve_*_amd64.deb)
