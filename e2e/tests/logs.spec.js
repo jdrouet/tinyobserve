@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { parkFirstJson } from "./park.js";
+import { measureRows } from "./rows.js";
 import { signIn } from "./sign-in.js";
 
 test("search, expand and page logs", async ({ page }) => {
@@ -44,7 +45,7 @@ test("an integer attribute above 2^53 matches exactly", async ({ page }) => {
   await expect(logs).not.toContainText("(staging)");
 });
 
-test("logs page rows stay readable at 320 px with 200% text", async ({ page }) => {
+test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ page }) => {
   const now = Date.now();
   const body = "x".repeat(10000);
   const service = "s".repeat(60);
@@ -73,25 +74,10 @@ test("logs page rows stay readable at 320 px with 200% text", async ({ page }) =
   await expect(times.first()).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
   await expect(times.nth(1)).toHaveText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
 
-  const measure = () =>
-    lines.evaluate((ol) => ({
-      page: document.documentElement.scrollWidth <= innerWidth,
-      rows: [...ol.querySelectorAll("summary")].map((summary) => {
-        const time = summary.querySelector("time");
-        const msg = summary.querySelector(".msg");
-        return {
-          time: [time.getBoundingClientRect().width, time.scrollWidth - time.clientWidth],
-          font: parseFloat(getComputedStyle(summary).fontSize),
-          svc: summary.querySelector(".svc").getBoundingClientRect().width,
-          height: summary.getBoundingClientRect().height,
-          lines: msg.getBoundingClientRect().height / parseFloat(getComputedStyle(msg).lineHeight),
-        };
-      }),
-    }));
   let font;
   for (const [size, today, earlier] of [["100%", 140, 140], ["200%", 360, 400]]) {
     if (size === "200%") await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
-    const { page: fits, rows } = await measure();
+    const { page: fits, rows } = await measureRows(lines);
     expect(fits).toBe(true);
     if (font) expect(rows[0].font).toBeCloseTo(2 * font, 0);
     font = rows[0].font;
@@ -110,7 +96,7 @@ test("logs page rows stay readable at 320 px with 200% text", async ({ page }) =
   const pre = lines.locator(".detail > pre:visible");
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await measure()).page).toBe(true);
+  expect((await measureRows(lines)).page).toBe(true);
 
   await page.evaluate(() => (document.documentElement.style.fontSize = ""));
   await page.setViewportSize({ width: 1280, height: 800 });
