@@ -42,7 +42,9 @@ test("filter the chart by a tag value", async ({ page }) => {
   await expect(page.getByLabel("Attributes")).toHaveValue("");
   await expect(page.getByRole("status").first()).toContainText("2 lines,");
   await expect.poll(() => new URL(page.url()).searchParams.getAll("attr")).toEqual([]);
-  await expect(page.locator("#attributes-hint")).toContainText('Quote a key that contains =, for example "flag=checkout.v2"=on.');
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveAccessibleDescription(
+    'One key=value per line, for example service.name=api. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on.',
+  );
 });
 
 test("restore the URL and cap the lines", async ({ page }) => {
@@ -167,7 +169,7 @@ test("chart any quantile of a summary", async ({ page }) => {
 
   await page.getByLabel("Aggregation").selectOption("p95");
   await expect(quantile).toBeHidden();
-  await expect(page.locator("#quantile-error")).toBeHidden();
+  await expect(range).toHaveCount(0);
   await show.click();
   await expect(page.getByText("0.004 s").first()).toBeVisible();
   await expect.poll(() => new URL(page.url()).searchParams.has("quantile")).toBe(false);

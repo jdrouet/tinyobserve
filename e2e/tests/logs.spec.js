@@ -35,7 +35,9 @@ test("a saved attr URL keeps its meaning", async ({ page }) => {
   await page.reload();
   await expect(page.getByRole("status")).toContainText("Showing 1 log");
   await expect(page).toHaveURL(/qattr=/);
-  await expect(page.locator("#attributes-hint")).toContainText('Quote a key that contains =, for example "flag=checkout.v2"=on.');
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveAccessibleDescription(
+    'One key=value per line, for example http.status_code=500. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on.',
+  );
 });
 
 test("an integer attribute above 2^53 matches exactly", async ({ page }) => {
@@ -69,8 +71,8 @@ test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ 
   await signIn(page, "/");
   const lines = page.getByRole("list", { name: "Logs, newest first" });
   await expect(lines.getByRole("listitem")).toHaveCount(2);
-  await expect(lines.locator("summary").first()).toContainText(service);
-  const times = lines.locator("time");
+  await expect(lines.getByRole("listitem").first().getByText(service, { exact: true }).first()).toBeVisible();
+  const times = lines.getByRole("time");
   await expect(times.first()).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
   await expect(times.nth(1)).toHaveText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
 
@@ -92,8 +94,12 @@ test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ 
     expect(rows[0].lines).toBeLessThan(3.2);
   }
 
-  await lines.getByRole("listitem").first().locator("summary").click();
-  const pre = lines.locator(".detail > pre:visible");
+  await lines.getByRole("listitem").first().getByRole("time").click();
+  // The row summary repeats the body, so the full body is the second match.
+  const bodies = lines.getByRole("listitem").first().getByText(body, { exact: true });
+  await expect(bodies).toHaveCount(2);
+  const pre = bodies.nth(1);
+  await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect((await measureRows(lines)).page).toBe(true);

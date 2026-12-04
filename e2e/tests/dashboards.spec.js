@@ -89,8 +89,8 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
       probe.remove();
       return colour;
     });
-  const valueOffset = (tile) =>
-    tile.evaluate((t) => t.querySelector(".tile-value").getBoundingClientRect().left - t.getBoundingClientRect().left);
+  const valueOffset = async (tile) =>
+    (await tile.getByRole("paragraph").boundingBox()).x - (await tile.boundingBox()).x;
 
   const panel = (title) => page.getByRole("region", { name: title, exact: true });
 
@@ -108,9 +108,9 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
       await expect(neutral.getByRole("listitem")).toHaveCount(9);
 
       for (const text of ["OK", "Warning", "Critical"]) {
-        await expect(level.locator(".tile-level").getByText(text, { exact: true })).toHaveCount(3);
+        await expect(level.getByRole("listitem").getByText(text, { exact: true })).toHaveCount(3);
       }
-      for (const label of await level.locator(".tile-level").all()) await expect(label).toBeVisible();
+      for (const label of await level.getByRole("listitem").getByText(/^(OK|Warning|Critical)$/).all()) await expect(label).toBeVisible();
       const reference = await canvasText();
       const levelTiles = await level.getByRole("listitem").all();
       const neutralTiles = await neutral.getByRole("listitem").all();
@@ -118,7 +118,7 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
         await expect(tile).toHaveCSS("border-left-style", "solid");
         await expect(tile).toHaveCSS("border-left-width", "4px");
         await expect(tile).toHaveCSS("border-left-color", reference);
-        await expect(tile.locator(".tile-level")).toHaveCSS("color", reference);
+        await expect(tile.getByText(/^(OK|Warning|Critical)$/)).toHaveCSS("color", reference);
       }
       for (const tile of neutralTiles) await expect(tile).toHaveCSS("border-left-style", "none");
 
@@ -217,7 +217,7 @@ test("logs Panel times follow a resize", async ({ page }) => {
   await page.getByRole("link", { name: /Checkout/ }).click();
   const lines = page.getByRole("region", { name: "Checkout errors" }).getByRole("list", { name: "Log lines, newest first" });
   await expect(lines).toContainText("payment declined (production)");
-  const times = lines.locator("time");
+  const times = lines.getByRole("time");
   const time = times.first();
   await expect(time).toHaveText(/^\d{4}-/);
 
@@ -274,8 +274,12 @@ test("a Dashboard logs Panel keeps its rows readable at 320 px with 200% text", 
     expect(rows[0].lines).toBeLessThan(3.2);
   }
 
-  await lines.getByRole("listitem").first().locator("summary").click();
-  const pre = lines.locator(".detail > pre:visible");
+  await lines.getByRole("listitem").first().getByRole("time").click();
+  // The row summary repeats the body, so the full body is the second match.
+  const bodies = lines.getByRole("listitem").first().getByText(body, { exact: true });
+  await expect(bodies).toHaveCount(2);
+  const pre = bodies.nth(1);
+  await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect((await measureRows(lines)).page).toBe(true);
