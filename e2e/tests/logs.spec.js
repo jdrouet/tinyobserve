@@ -24,6 +24,16 @@ test("search, expand and page logs", async ({ page }) => {
   await expect(logs.getByRole("listitem").filter({ hasText: "order 1 placed" })).toBeVisible();
 });
 
+test("log details show integers above 2^53 exactly", async ({ page }) => {
+  await signIn(page, "/?range=1h&text=card%20expired");
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  for (const [env, id] of [["production", "9007199254740993"], ["staging", "9007199254740992"]]) {
+    const item = logs.getByRole("listitem").filter({ hasText: `card expired (${env})` });
+    await item.click();
+    await expect(item.getByText(id, { exact: true })).toHaveCount(2);
+  }
+});
+
 test("a saved attr URL keeps its meaning", async ({ page }) => {
   await signIn(page, "/?range=1h&attr=%22tier%22%3Dgold&attr=deployment.environment%3Dstaging");
   await expect(page.getByRole("status")).toContainText("Showing 1 log");

@@ -347,8 +347,15 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   await expect(intRatio.getByRole("heading", { name: "No logs found" })).toBeVisible();
   await expect(intRatio).not.toContainText("card expired");
 
+  const flagged = page.getByRole("region", { name: "Flagged by id", exact: true });
+  await expect(flagged.getByText("order.id=9007199254740993", { exact: true })).toBeVisible();
+  const production = lines(byId).getByRole("listitem").filter({ hasText: "card expired (production)" });
+  await production.click();
+  await expect(production.getByText("9007199254740993", { exact: true })).toHaveCount(2);
+
   await page.getByLabel("order.id").selectOption({ label: "9007199254740992" });
   await expect(page).toHaveURL(/var=9007199254740992/);
+  await expect(flagged.getByText("order.id=9007199254740992", { exact: true })).toBeVisible();
   for (const panel of [expired, byId]) {
     await expect(lines(panel)).toContainText("card expired (staging)");
     await expect(lines(panel)).not.toContainText("(production)");

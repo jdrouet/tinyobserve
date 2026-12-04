@@ -2,6 +2,8 @@
 
 Amends ADR 0020: the browser tests are no longer limited to Chromium.
 
+Note: Group labels, log details and trace details read integers through the same source-text reader. Below the floor they show a value beyond 2^53 rounded.
+
 The web UI supports the current stable Firefox and Chrome. Safari and mobile browser engines are not supported: they are not tested and no fix is promised (decision on #311).
 
 1. **Policy and CI.** The policy names the products, Chrome and Firefox. CI runs Playwright's Chromium build and its Firefox build, from the official image in the compose stack (ADR 0026).

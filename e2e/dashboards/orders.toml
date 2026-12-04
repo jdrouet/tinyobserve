@@ -41,3 +41,12 @@ service = "checkout"
 
 [panels.query.attributes]
 tiny = 1e-7
+
+[[panels]]
+kind = "value"
+title = "Flagged by id"
+
+[panels.query]
+metric = "checkout.flagged"
+aggregation = "last"
+by = ["order.id"]

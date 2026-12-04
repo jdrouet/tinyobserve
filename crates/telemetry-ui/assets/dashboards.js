@@ -206,7 +206,8 @@ window.routeDashboards = (() => {
     if (q.by.length) request.by = q.by;
     const response = await fetchPanel(p, "/api/metrics/query", request, signal, "query");
     if (typeof response === "string") return response;
-    const data = await response.json();
+    const data = parseExact(await response.text());
+    for (const g of data.groups) exactKeys(g.labels);
     let timer, stop;
     const metrics = await Promise.race([win.units, new Promise((done) => {
       stop = () => done([]);
@@ -302,7 +303,8 @@ window.routeDashboards = (() => {
     if (Object.keys(attributes ?? {}).length) request.attributes = attributes;
     const response = await fetchPanel(p, "/api/logs/search", request, signal, "search");
     if (typeof response === "string") return response;
-    const data = await response.json();
+    const data = parseExact(await response.text());
+    for (const log of data.logs) exactKeys(log.attributes, log.resource_attributes);
     if (signal.aborted) return "aborted";
     if (!data.logs.length) {
       p.notice.lastChild.textContent = `Nothing matches between ${between(nanos(win.start), nanos(win.end))}. Try a wider time range.`;

@@ -395,7 +395,8 @@ window.routeMetrics = (() => {
         return;
       }
       if (!response.ok) return await queryFailure(response, controller.signal, sent);
-      const data = await response.json();
+      const data = parseExact(await response.text());
+      for (const g of data.groups) exactKeys(g.labels);
       if (data.groups.length) await Promise.all([load("/uplot.js", LIB_ERROR), load("/charts.js", LIB_ERROR)]);
       if (controller.signal.aborted) return;
       history.replaceState(null, "", "?" + query.url);

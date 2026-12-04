@@ -726,7 +726,11 @@ window.routeTraces = (() => {
         if (!mine.signal.aborted) traceFail(sentence, response.status !== 404);
         return;
       }
-      draw(await response.json());
+      const data = parseExact(await response.text());
+      for (const s of data.spans) {
+        exactKeys(s.attributes, s.resource_attributes, ...s.events.map((e) => e.attributes), ...s.links.map((l) => l.attributes));
+      }
+      draw(data);
     } catch (err) {
       if (!mine.signal.aborted) traceFail(NETWORK_ERROR, true);
     }

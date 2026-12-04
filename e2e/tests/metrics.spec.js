@@ -238,6 +238,12 @@ test("a Tag value above 2^53 filters exactly", async ({ page }) => {
   await expect(page.getByRole("checkbox", { name: /flag=checkout\.v2=off/ })).toHaveCount(0);
 });
 
+test("Group labels show integers above 2^53 exactly", async ({ page }) => {
+  await showChart(page, "checkout.flagged", "order.id");
+  await expect(page.getByRole("checkbox", { name: /order\.id=9007199254740993/ })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /order\.id=9007199254740992/ })).toBeVisible();
+});
+
 test("without JSON source text a rounded Tag value is not clickable", async ({ page }) => {
   await page.addInitScript(() => {
     const parse = JSON.parse;

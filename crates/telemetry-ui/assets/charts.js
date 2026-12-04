@@ -7,7 +7,7 @@ window.makeChart = (() => {
   function groupName(labels, metric) {
     const pairs = Object.entries(labels);
     if (!pairs.length) return metric;
-    const text = (v) => (v === null ? "(none)" : typeof v === "string" ? v : JSON.stringify(v));
+    const text = (v) => (v === null ? "(none)" : typeof v === "object" ? JSON.stringify(v) : String(v));
     return pairs.map(([key, value]) => `${key}=${text(value)}`).join(", ");
   }
 

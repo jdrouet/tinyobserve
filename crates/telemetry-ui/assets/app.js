@@ -353,6 +353,10 @@ function exact(holder, key) {
   }
 }
 
+function exactKeys(...objects) {
+  for (const o of objects) for (const k of Object.keys(o ?? {})) exact(o, k);
+}
+
 // `attr` keeps the plain key=value rule for saved URLs; quoted-key lines go to `qattr`.
 function addAttr(params, line) {
   params.append(/^\s*"/.test(line) ? "qattr" : "attr", line);
@@ -623,7 +627,8 @@ async function search(more = false) {
       if (!controller.signal.aborted) showError(sentence, more);
       return;
     }
-    const data = await response.json();
+    const data = parseExact(await response.text());
+    for (const log of data.logs) exactKeys(log.attributes, log.resource_attributes);
     if (!more) {
       state.query = body;
       state.last = [millis(body.start_unix_nano), millis(body.end_unix_nano)];
