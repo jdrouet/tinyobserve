@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { parkFirstJson } from "./park.js";
+import { measureRows } from "./rows.js";
 import { signIn } from "./sign-in.js";
 
 test("search, expand and page logs", async ({ page }) => {
@@ -34,7 +35,9 @@ test("a saved attr URL keeps its meaning", async ({ page }) => {
   await page.reload();
   await expect(page.getByRole("status")).toContainText("Showing 1 log");
   await expect(page).toHaveURL(/qattr=/);
-  await expect(page.locator("#attributes-hint")).toContainText('Quote a key that contains =, for example "flag=checkout.v2"=on.');
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveAccessibleDescription(
+    'One key=value per line, for example http.status_code=500. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on.',
+  );
 });
 
 test("an integer attribute above 2^53 matches exactly", async ({ page }) => {
@@ -44,7 +47,7 @@ test("an integer attribute above 2^53 matches exactly", async ({ page }) => {
   await expect(logs).not.toContainText("(staging)");
 });
 
-test("logs page rows stay readable at 320 px with 200% text", async ({ page }) => {
+test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ page }) => {
   const now = Date.now();
   const body = "x".repeat(10000);
   const service = "s".repeat(60);
@@ -68,30 +71,15 @@ test("logs page rows stay readable at 320 px with 200% text", async ({ page }) =
   await signIn(page, "/");
   const lines = page.getByRole("list", { name: "Logs, newest first" });
   await expect(lines.getByRole("listitem")).toHaveCount(2);
-  await expect(lines.locator("summary").first()).toContainText(service);
-  const times = lines.locator("time");
+  await expect(lines.getByRole("listitem").first().getByText(service, { exact: true }).first()).toBeVisible();
+  const times = lines.getByRole("time");
   await expect(times.first()).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
   await expect(times.nth(1)).toHaveText(/^\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/);
 
-  const measure = () =>
-    lines.evaluate((ol) => ({
-      page: document.documentElement.scrollWidth <= innerWidth,
-      rows: [...ol.querySelectorAll("summary")].map((summary) => {
-        const time = summary.querySelector("time");
-        const msg = summary.querySelector(".msg");
-        return {
-          time: [time.getBoundingClientRect().width, time.scrollWidth - time.clientWidth],
-          font: parseFloat(getComputedStyle(summary).fontSize),
-          svc: summary.querySelector(".svc").getBoundingClientRect().width,
-          height: summary.getBoundingClientRect().height,
-          lines: msg.getBoundingClientRect().height / parseFloat(getComputedStyle(msg).lineHeight),
-        };
-      }),
-    }));
   let font;
   for (const [size, today, earlier] of [["100%", 140, 140], ["200%", 360, 400]]) {
     if (size === "200%") await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
-    const { page: fits, rows } = await measure();
+    const { page: fits, rows } = await measureRows(lines);
     expect(fits).toBe(true);
     if (font) expect(rows[0].font).toBeCloseTo(2 * font, 0);
     font = rows[0].font;
@@ -106,11 +94,15 @@ test("logs page rows stay readable at 320 px with 200% text", async ({ page }) =
     expect(rows[0].lines).toBeLessThan(3.2);
   }
 
-  await lines.getByRole("listitem").first().locator("summary").click();
-  const pre = lines.locator(".detail > pre:visible");
+  await lines.getByRole("listitem").first().getByRole("time").click();
+  // The row summary repeats the body, so the full body is the second match.
+  const bodies = lines.getByRole("listitem").first().getByText(body, { exact: true });
+  await expect(bodies).toHaveCount(2);
+  const pre = bodies.nth(1);
+  await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await measure()).page).toBe(true);
+  expect((await measureRows(lines)).page).toBe(true);
 
   await page.evaluate(() => (document.documentElement.style.fontSize = ""));
   await page.setViewportSize({ width: 1280, height: 800 });

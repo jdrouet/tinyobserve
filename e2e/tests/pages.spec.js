@@ -6,6 +6,7 @@ const pages = [
   ["/metrics", "Metrics"],
   ["/traces", "Traces"],
   ["/dashboards", "Dashboards"],
+  ["/dashboards?name=checkout", "Checkout"],
 ];
 
 for (const [path, name] of pages) {
