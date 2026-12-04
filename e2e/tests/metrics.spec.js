@@ -416,3 +416,13 @@ test("a Group by error that arrives after the Attributes changed is not shown", 
   await expect(by).not.toHaveAttribute("aria-invalid");
   await expect(attributes).toBeFocused();
 });
+
+test("the Metrics page says so when its script does not load", async ({ page }) => {
+  await signIn(page, "/");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible();
+  await page.route("**/metrics.js", (route) => route.abort());
+  await page.goto("/metrics");
+  const status = page.getByRole("status").filter({ hasText: "The metrics page did not load. Reload the page, then try again." });
+  await expect(status).toBeVisible();
+  await expect(status).toBeFocused();
+});
