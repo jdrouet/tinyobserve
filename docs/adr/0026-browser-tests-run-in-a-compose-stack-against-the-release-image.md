@@ -6,6 +6,8 @@ Note: the stack now has a third service, `collector`, a pinned OpenTelemetry Col
 
 Note: the MCP Inspector named in point 3 is not a service. A one-shot container would abort `up --exit-code-from` for the reason point 2 gives, so e2e/tests/mcp.spec.js runs the pinned Inspector CLI inside `playwright` against /mcp (story #338).
 
+Note: the builder keeps the cargo registry and target directory in BuildKit cache mounts (#367). A persistent local builder reuses compiled dependencies after a source edit; CI runners start cold.
+
 One command runs the suite locally and in CI: `E2E_USER="$(id -u):$(id -g)" docker compose -f e2e/compose.yaml up --build --exit-code-from playwright`.
 
 1. **One stack.** `e2e/compose.yaml` holds two services. `tinyobserve` is built from the release Dockerfile, on its builder path. It is a build from source, not the bytes of the release job. `playwright` runs Playwright Test in the official image. The image tag is pinned to the `@playwright/test` version, and CI checks that they match.

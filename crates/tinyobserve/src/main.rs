@@ -68,6 +68,10 @@ where
 
 fn main() -> ExitCode {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.len() == 2 && args[1] == "--version" {
+        println!("tinyobserve {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let check = args.get(1).is_some_and(|arg| arg == "--check");
     if check {
         args.remove(1);
@@ -390,7 +394,7 @@ fn assets() -> Option<tinyobserve_telemetry_api::Assets> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: tinyobserve [--check] --config <path>");
+    eprintln!("usage: tinyobserve [--check] --config <path> | --version");
     ExitCode::from(2)
 }
 

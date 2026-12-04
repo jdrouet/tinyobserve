@@ -14,6 +14,8 @@ on:
       - 'Cargo.lock'
       - '**/Cargo.toml'
       - 'rust-toolchain.toml'
+      - 'scripts/release-prepare.sh'
+      - 'cliff.toml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -80,7 +82,10 @@ jobs:
           ingest="$(openssl rand -hex 32)"
           api="$(openssl rand -hex 32)"
           sed -e "s/replace-with-ingest-token/$ingest/" -e "s/replace-with-api-token/$api/" \
+            -e 's/^disk_cap_percent = .*/disk_cap_percent = 99/' \
             deploy/config.example.toml | sudo install -o root -g tinyobserve -m0640 /dev/stdin /etc/tinyobserve/config.toml
+          # Pinned so a runner disk above 80% does not refuse ingest.
+          sudo grep -qx 'disk_cap_percent = 99' /etc/tinyobserve/config.toml
           sudo install -m0644 deploy/tinyobserve.service /etc/systemd/system/
           sudo systemctl daemon-reload
           sudo systemctl start tinyobserve
@@ -127,6 +132,33 @@ jobs:
           test "$restarts" = 1
           test "$state" = active
           wait_ready
+          post_record
+
+          # A start that exits with status 1 is restarted by systemd, and ingest works afterwards
+          conf=/etc/tinyobserve/config.toml
+          sudo cp -p "$conf" good.toml
+          echo 'not valid toml' | sudo tee -a "$conf" > /dev/null
+          cursor="$(sudo journalctl -b -u tinyobserve -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p')"
+          test -n "$cursor"
+          sudo systemctl restart tinyobserve
+          failed=
+          for _ in $(seq 20); do
+            id="$(systemctl show -p InvocationID --value tinyobserve)"
+            case "$(systemctl show -p SubState --value tinyobserve)" in
+              auto-restart*)
+                if sudo journalctl -b -u tinyobserve --after-cursor "$cursor" --no-pager \
+                  | grep -F 'status=1/FAILURE' > /dev/null; then
+                  failed="$id"
+                  break
+                fi
+                ;;
+            esac
+            sleep 1
+          done
+          test -n "$failed"
+          sudo install -o root -g tinyobserve -m0640 good.toml "$conf"
+          wait_ready
+          test "$(systemctl show -p InvocationID --value tinyobserve)" != "$failed"
           post_record
 
           dashboards() {
@@ -368,6 +400,10 @@ jobs:
           systemd-analyze verify /usr/lib/systemd/system/tinyobserve.service
           test "$(systemctl is-enabled tinyobserve)" = enabled
           test "$(systemctl is-active tinyobserve)" = active
+          # Pinned so a runner disk above 80% does not refuse ingest.
+          sudo sed -i 's/^disk_cap_percent = .*/disk_cap_percent = 99/' "$conf"
+          sudo grep -qx 'disk_cap_percent = 99' "$conf"
+          sudo systemctl restart tinyobserve
           check_identity
           check_modes
           tokens="$(sudo awk -F'"' '/^tokens = /{print $2}' "$conf")"
@@ -531,6 +567,7 @@ jobs:
         shell: bash
         run: |
           set -eu
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs tinyobserve || true; docker compose --project-directory compose logs || true; fi' EXIT
 
           wait_ready() {
             curl --silent --show-error --fail --output /dev/null \
@@ -559,6 +596,7 @@ jobs:
             api="$(openssl rand -hex 32)"
             sed -e "s/replace-with-ingest-token/$ingest/" -e "s/replace-with-api-token/$api/" \
               deploy/config.container.toml > "$1/config.toml"
+            printf '\n[telemetry]\ndisk_cap_percent = 99\n' >> "$1/config.toml"
             chmod 0644 "$1/config.toml"
           }
           run_container() {
@@ -610,11 +648,6 @@ jobs:
           post_record
           test "$(count)" -ge 1
           docker compose --project-directory compose down -v
-      - name: Container log
-        if: failure()
-        run: |
-          docker logs tinyobserve || true
-          docker compose --project-directory compose logs || true
 
   publish:
     needs: [build, package, smoke-deb, image]
@@ -633,15 +666,10 @@ jobs:
           pattern: tinyobserve-*
           path: dist
           merge-multiple: true
-      - name: Render the release notes
-        run: |
-          tarball="git-cliff-${GIT_CLIFF_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSLO "https://github.com/orhun/git-cliff/releases/download/v${GIT_CLIFF_VERSION}/$tarball"
-          echo "24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4  $tarball" | sha256sum -c
-          tar -xzf "$tarball" --strip-components=1 "git-cliff-${GIT_CLIFF_VERSION}/git-cliff"
-          ./git-cliff --current --strip header --output release-notes.md
+      - name: Check the assets and render the release notes
+        run: scripts/release-prepare.sh "$TAG"
         env:
-          GIT_CLIFF_VERSION: 2.14.2
+          TAG: ${{ github.ref_name }}
       # Runs before the release so a failed push leaves no release behind.
       - name: Publish the image
         run: |
@@ -661,11 +689,29 @@ jobs:
           REPO: ${{ github.repository }}
           ACTOR: ${{ github.actor }}
           GH_TOKEN: ${{ github.token }}
-      - name: Checksums
-        run: cd dist && sha256sum tinyobserve* > SHA256SUMS
       - name: Create the release
         run: gh release create "$TAG" --repo "$REPO" --verify-tag --notes-file release-notes.md dist/*
         env:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+
+  publish-dry-run:
+    name: publish (dry run)
+    needs: [build, package]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tinyobserve-*
+          path: dist
+          merge-multiple: true
+      - name: Check the assets and render the release notes
+        run: |
+          scripts/release-prepare.sh
+          cat release-notes.md
