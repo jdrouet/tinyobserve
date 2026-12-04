@@ -955,7 +955,7 @@ Download a newer `.deb` as in section 1 and install it:
 sudo apt install "./$DEB"
 ```
 
-The upgrade keeps your config and restarts the service. dpkg asks what to do if you and the package both changed the config. Config changes in the package do not reach a config that you edited.
+The upgrade keeps your config and restarts the service. `tinyobserve --version` prints the installed version. dpkg asks what to do if you and the package both changed the config. Config changes in the package do not reach a config that you edited.
 
 This applies to upgrades from versions that already run as the `tinyobserve` user. Versions before that, 0.6.0 and earlier, run under a dynamic user and have no automatic upgrade.
 

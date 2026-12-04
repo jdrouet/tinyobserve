@@ -607,6 +607,19 @@ fn check_rejects_what_a_reload_rejects() {
     assert_eq!(out.code, Some(2));
 }
 
+#[test]
+fn version_prints_the_package_version() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tinyobserve"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("tinyobserve {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn bad_config_arguments_print_the_usage_and_exit_2() {
@@ -629,7 +642,7 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
         assert!(
             out.stderr
-                .contains("usage: tinyobserve [--check] --config <path>"),
+                .contains("usage: tinyobserve [--check] --config <path> | --version"),
             "{args:?}: {}",
             out.stderr
         );
