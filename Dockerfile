@@ -4,7 +4,12 @@ FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a84
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY . .
-RUN cargo build -p tinyobserve --release --locked \
+# target/ is a cache mount, so it is not in the layer: the binary is copied out in this RUN.
+# Touching the workspace sources makes their crates rebuild; dependencies stay cached.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+ && cargo build -p tinyobserve --release --locked \
  && cp target/release/tinyobserve /tinyobserve
 
 # CI builds the binaries first and drops them in prebuilt/<arch>/.
