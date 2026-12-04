@@ -3628,12 +3628,12 @@ fn a_dropped_aggregate_does_not_stop_the_reader() {
     let store = SqliteLogStore::start(&dir).unwrap();
     write_points(&store, vec![gauge("m", 10, &attrs("svc"))]);
     let query = metric_query(0, 100, 100, telemetry::Aggregation::Sum);
-    let mut abandoned = Box::pin(telemetry::MetricStore::aggregate(&store, query.clone()));
-    let polled = abandoned
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()));
-    assert!(polled.is_pending());
-    drop(abandoned);
+    // The requester is gone before the reader answers.
+    let (reply, _) = oneshot::channel();
+    store
+        .reads
+        .try_send(Read::Metrics(query.clone(), reply))
+        .unwrap();
     let result = block_on(telemetry::MetricStore::aggregate(&store, query)).unwrap();
     assert_eq!(first_values(&result), vec![Some(3.0)]);
 }
