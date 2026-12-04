@@ -530,11 +530,12 @@ fn abandoned_scan_does_not_block_a_later_one() {
     ))
     .unwrap();
 
-    let mut abandoned = Box::pin(telemetry::LogStore::scan(&store, query(0, 100), 10, None));
-    let _ = abandoned
-        .as_mut()
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
-    drop(abandoned);
+    // The requester is gone before the reader answers.
+    let (reply, _) = oneshot::channel();
+    store
+        .reads
+        .try_send(Read::Logs(query(0, 100), 10, None, reply))
+        .unwrap();
 
     assert_eq!(scan_all(&store).unwrap().records.len(), 1);
 }
