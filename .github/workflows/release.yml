@@ -531,6 +531,7 @@ jobs:
         shell: bash
         run: |
           set -eu
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then docker logs tinyobserve || true; docker compose --project-directory compose logs || true; fi' EXIT
 
           wait_ready() {
             curl --silent --show-error --fail --output /dev/null \
@@ -610,11 +611,6 @@ jobs:
           post_record
           test "$(count)" -ge 1
           docker compose --project-directory compose down -v
-      - name: Container log
-        if: failure()
-        run: |
-          docker logs tinyobserve || true
-          docker compose --project-directory compose logs || true
 
   publish:
     needs: [build, package, smoke-deb, image]
