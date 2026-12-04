@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { parkFirstJson } from "./park.js";
+import { measureRows } from "./rows.js";
 import { signIn } from "./sign-in.js";
 
 test("open a Dashboard and switch its Variable", async ({ page }) => {
@@ -87,8 +89,8 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
       probe.remove();
       return colour;
     });
-  const valueOffset = (tile) =>
-    tile.evaluate((t) => t.querySelector(".tile-value").getBoundingClientRect().left - t.getBoundingClientRect().left);
+  const valueOffset = async (tile) =>
+    (await tile.getByRole("paragraph").boundingBox()).x - (await tile.boundingBox()).x;
 
   const panel = (title) => page.getByRole("region", { name: title, exact: true });
 
@@ -106,9 +108,9 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
       await expect(neutral.getByRole("listitem")).toHaveCount(9);
 
       for (const text of ["OK", "Warning", "Critical"]) {
-        await expect(level.locator(".tile-level").getByText(text, { exact: true })).toHaveCount(3);
+        await expect(level.getByRole("listitem").getByText(text, { exact: true })).toHaveCount(3);
       }
-      for (const label of await level.locator(".tile-level").all()) await expect(label).toBeVisible();
+      for (const label of await level.getByRole("listitem").getByText(/^(OK|Warning|Critical)$/).all()) await expect(label).toBeVisible();
       const reference = await canvasText();
       const levelTiles = await level.getByRole("listitem").all();
       const neutralTiles = await neutral.getByRole("listitem").all();
@@ -116,7 +118,7 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
         await expect(tile).toHaveCSS("border-left-style", "solid");
         await expect(tile).toHaveCSS("border-left-width", "4px");
         await expect(tile).toHaveCSS("border-left-color", reference);
-        await expect(tile.locator(".tile-level")).toHaveCSS("color", reference);
+        await expect(tile.getByText(/^(OK|Warning|Critical)$/)).toHaveCSS("color", reference);
       }
       for (const tile of neutralTiles) await expect(tile).toHaveCSS("border-left-style", "none");
 
@@ -215,7 +217,7 @@ test("logs Panel times follow a resize", async ({ page }) => {
   await page.getByRole("link", { name: /Checkout/ }).click();
   const lines = page.getByRole("region", { name: "Checkout errors" }).getByRole("list", { name: "Log lines, newest first" });
   await expect(lines).toContainText("payment declined (production)");
-  const times = lines.locator("time");
+  const times = lines.getByRole("time");
   const time = times.first();
   await expect(time).toHaveText(/^\d{4}-/);
 
@@ -229,7 +231,7 @@ test("logs Panel times follow a resize", async ({ page }) => {
   await expect(times.filter({ hasNotText: /^\d{4}-/ })).toHaveCount(0);
 });
 
-test("logs Panel rows stay readable at 320 px with 200% text", async ({ page }) => {
+test("a Dashboard logs Panel keeps its rows readable at 320 px with 200% text", async ({ page }) => {
   const now = Date.now();
   const body = "x".repeat(10000);
   const service = "s".repeat(60);
@@ -254,25 +256,10 @@ test("logs Panel rows stay readable at 320 px with 200% text", async ({ page }) 
   await expect(lines.getByRole("listitem")).toHaveCount(2);
   await expect(lines).toContainText(service);
 
-  const measure = () =>
-    lines.evaluate((ol) => ({
-      page: document.documentElement.scrollWidth <= innerWidth,
-      rows: [...ol.querySelectorAll("summary")].map((summary) => {
-        const time = summary.querySelector("time");
-        const msg = summary.querySelector(".msg");
-        return {
-          time: [time.getBoundingClientRect().width, time.scrollWidth - time.clientWidth],
-          font: parseFloat(getComputedStyle(summary).fontSize),
-          svc: summary.querySelector(".svc").getBoundingClientRect().width,
-          height: summary.getBoundingClientRect().height,
-          lines: msg.getBoundingClientRect().height / parseFloat(getComputedStyle(msg).lineHeight),
-        };
-      }),
-    }));
   let font;
   for (const [size, today] of [["100%", 140], ["200%", 360]]) {
     if (size === "200%") await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
-    const { page: fits, rows } = await measure();
+    const { page: fits, rows } = await measureRows(lines);
     expect(fits).toBe(true);
     if (font) expect(rows[0].font).toBeCloseTo(2 * font, 0);
     font = rows[0].font;
@@ -287,11 +274,15 @@ test("logs Panel rows stay readable at 320 px with 200% text", async ({ page }) 
     expect(rows[0].lines).toBeLessThan(3.2);
   }
 
-  await lines.getByRole("listitem").first().locator("summary").click();
-  const pre = lines.locator(".detail > pre:visible");
+  await lines.getByRole("listitem").first().getByRole("time").click();
+  // The row summary repeats the body, so the full body is the second match.
+  const bodies = lines.getByRole("listitem").first().getByText(body, { exact: true });
+  await expect(bodies).toHaveCount(2);
+  const pre = bodies.nth(1);
+  await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await measure()).page).toBe(true);
+  expect((await measureRows(lines)).page).toBe(true);
 });
 
 test("the status line keeps the cards still at 320 px", async ({ page }) => {
@@ -393,23 +384,14 @@ test("without JSON source text a Dashboard Variable keeps today's rounding", asy
 });
 
 test("a Dashboards load cut short by signing out shows no error after signing in again", async ({ page }) => {
-  await page.addInitScript(() => {
-    const json = Response.prototype.json;
-    let parked = false;
-    Response.prototype.json = function () {
-      if (parked || !this.url.endsWith("/api/dashboards")) return json.call(this);
-      parked = true;
-      window.staleRead = new Promise((go) => (window.releaseBody = go)).then(() => json.call(this));
-      return window.staleRead;
-    };
-  });
+  await parkFirstJson(page, "/api/dashboards");
   let calls = 0;
   await page.route("**/api/dashboards", (route) =>
     calls++ === 1 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
   );
   await signIn(page, "/dashboards");
   await expect(page.getByRole("status").filter({ hasText: "Loading dashboards…" })).toBeVisible();
-  await page.waitForFunction(() => !!window.staleRead);
+  await page.waitForFunction(() => window.parked.length === 1);
 
   await page.getByRole("button", { name: "Sign out" }).filter({ visible: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
@@ -417,9 +399,11 @@ test("a Dashboards load cut short by signing out shows no error after signing in
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("link", { name: /Checkout/ })).toBeVisible();
 
-  await page.evaluate(() => {
-    window.releaseBody();
-    return window.staleRead.then(() => {}, () => {});
+  expect(await page.evaluate(() => window.parked.length)).toBe(1);
+  await page.evaluate(async () => {
+    window.release();
+    await Promise.allSettled(window.parked);
+    await new Promise((r) => setTimeout(r, 0));
   });
   await expect(page.getByRole("heading", { name: "Can't load the dashboards" })).toBeHidden();
   await expect(page.getByRole("link", { name: /Checkout/ })).toBeVisible();

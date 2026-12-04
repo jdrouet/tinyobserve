@@ -413,7 +413,7 @@ All other copy is in the state, notice and error tables above.
 
 ## Size
 
-The always-loaded assets (`index.html`, `app.css`, `app.js`, `favicon.svg`) are 60,335 bytes against the `assets_stay_within_budget` limit of 61,440. The trace page code does not fit in the remaining space, so it ships as `traces.js` and `traces.css`, loaded only on `/traces` (like `uplot.js`). They total 35,633 bytes against their own limit of 40 KiB. `index.html` holds only the three-page nav and a skeleton traces view; the script builds the form, list and trace view.
+The always-loaded assets (`index.html`, `app.css`, `app.js`, `favicon.svg`) were 60,335 bytes at the time, against the `assets_stay_within_budget` limit of 61,440. The trace page code did not fit in the remaining space, so it ships as `traces.js` and `traces.css`, loaded only on `/traces` (like `uplot.js`). They were 35,633 bytes at the time and are 37,611 bytes now, against their own limit of 40 KiB (40,960 bytes). The always-loaded files are now 51,860 bytes. `index.html` holds only the three-page nav and a skeleton traces view; the script builds the form, list and trace view.
 
 Choices made to keep the page small:
 
