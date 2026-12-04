@@ -368,6 +368,22 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   await expect(logs).not.toContainText("(production)");
 });
 
+test("Open in Logs reads an exponent Double back as a number", async ({ page }) => {
+  await signIn(page, "/dashboards");
+  await page.getByRole("link", { name: /Orders/ }).click();
+  const region = page.getByRole("region", { name: "Tiny ratio", exact: true });
+  const lines = region.getByRole("list", { name: "Log lines, newest first" });
+  await expect(lines).toContainText("card expired (production)");
+  await expect(lines).not.toContainText("tiny as text");
+
+  await region.getByRole("link", { name: "Open in Logs" }).click();
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue("tiny=1e-7\norder.id=9007199254740993");
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  await expect(logs).toContainText("card expired (production)");
+  await expect(logs).not.toContainText("tiny as text");
+  await expect(logs).not.toContainText("(staging)");
+});
+
 test("without JSON source text a Dashboard Variable keeps today's rounding", async ({ page }) => {
   await page.addInitScript(() => {
     const parse = JSON.parse;

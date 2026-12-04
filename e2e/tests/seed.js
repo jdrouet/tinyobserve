@@ -84,8 +84,12 @@ function logsFor(now, env, parity) {
       ['"tier"', "gold"],
       ["order.id", id],
       ["ratio", dbl(1.0)],
+      ["tiny", dbl(1e-7)],
     ]),
   );
+  if (parity === 1) {
+    records.push(error(4, "tiny as text", "on", [["order.id", id], ["tiny", "1e-7"]]));
+  }
   return resourceEntry(env)(records);
 }
 

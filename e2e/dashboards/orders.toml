@@ -31,3 +31,13 @@ service = "checkout"
 
 [panels.query.attributes]
 ratio = 1
+
+[[panels]]
+kind = "logs"
+title = "Tiny ratio"
+
+[panels.query]
+service = "checkout"
+
+[panels.query.attributes]
+tiny = 1e-7

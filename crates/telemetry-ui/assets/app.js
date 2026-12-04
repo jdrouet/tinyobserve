@@ -285,7 +285,7 @@ function typed(text) {
     const int = BigInt(text);
     return BigInt.asIntN(64, int) === int ? int : Number(text);
   }
-  if (/^-?\d+\.\d+$/.test(text)) return Number(text);
+  if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(text) && Number.isFinite(Number(text))) return Number(text);
   const quoted = /^"(.*)"$/.exec(text);
   return quoted ? quoted[1] : text;
 }
