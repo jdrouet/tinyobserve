@@ -382,6 +382,18 @@ test("Open in Logs reads an exponent Double back as a number", async ({ page }) 
   await expect(logs).toContainText("card expired (production)");
   await expect(logs).not.toContainText("tiny as text");
   await expect(logs).not.toContainText("(staging)");
+
+  const attributes = page.getByLabel("Attributes", { exact: true });
+  const search = page.getByRole("button", { name: "Search", exact: true });
+  await attributes.fill('tiny="1e-7"\norder.id=9007199254740993');
+  await search.click();
+  await expect(logs).toContainText("tiny as text (production)");
+  await expect(logs).not.toContainText("card expired");
+
+  await attributes.fill("tiny=1e400\norder.id=9007199254740993");
+  await search.click();
+  await expect(page.getByRole("heading", { name: "No logs found" })).toBeVisible();
+  await expect(page.getByRole("alert")).toBeHidden();
 });
 
 test("without JSON source text a Dashboard Variable keeps today's rounding", async ({ page }) => {

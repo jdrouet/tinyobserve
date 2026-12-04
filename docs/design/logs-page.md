@@ -212,7 +212,7 @@ The page checks these before sending, shows a field error, moves focus to the fi
 
 ### URL state
 
-After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their meaning. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
+After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their key reading. An unquoted exponent value in an older URL, such as `tiny=1e-7`, now reads as a Double; quote it, `tiny="1e-7"`, to search the text. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
 
 ### Result rows
 
