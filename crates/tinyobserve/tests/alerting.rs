@@ -1,27 +1,24 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use prost::Message;
 use serde_json::Value;
-use tinyobserve_telemetry_otlp::any_value::Value as Wire;
 use tinyobserve_telemetry_otlp::{
-    AnyValue, ExportLogsServiceRequest, ExportMetricsServiceRequest, Gauge, KeyValue, LogRecord,
-    Metric, NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ScopeLogs, ScopeMetrics,
-    metric, number_data_point,
+    ExportLogsServiceRequest, Gauge, LogRecord, Metric, NumberDataPoint, Resource, ResourceLogs,
+    ScopeLogs, metric, number_data_point,
 };
 
 mod common;
 
-use common::eventually;
+use common::{attr, eventually, exchange, ingest_metrics, now_nanos, string};
 
 const NTFY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const SEC: u64 = 1_000_000_000;
@@ -134,33 +131,6 @@ impl Server {
         line
     }
 
-    fn ingest_metrics(&self, metrics: Vec<Metric>) {
-        let body = ExportMetricsServiceRequest {
-            resource_metrics: vec![ResourceMetrics {
-                resource: Some(Resource {
-                    attributes: vec![attr("service.name", string("svc"))],
-                }),
-                scope_metrics: vec![ScopeMetrics {
-                    scope: None,
-                    metrics,
-                }],
-            }],
-        }
-        .encode_to_vec();
-        let length = body.len().to_string();
-        let (status, _) = exchange(
-            self.ingest,
-            "/v1/metrics",
-            &[
-                ("authorization", "Bearer secret"),
-                ("content-type", "application/x-protobuf"),
-                ("content-length", &length),
-            ],
-            &body,
-        );
-        assert_eq!(status, 200);
-    }
-
     /// Ingests one log line every 0.1 s over `[from, from + secs)`.
     fn ingest_logs(&self, service: &str, severity_number: i32, from: u64, secs: u64) {
         let records: Vec<_> = (0..secs * 10)
@@ -185,8 +155,9 @@ impl Server {
             }
             .encode_to_vec();
             let length = body.len().to_string();
-            let (status, _) = exchange(
+            let response = exchange(
                 self.ingest,
+                "POST",
                 "/v1/logs",
                 &[
                     ("authorization", "Bearer secret"),
@@ -195,7 +166,7 @@ impl Server {
                 ],
                 &body,
             );
-            assert_eq!(status, 200);
+            assert_eq!(response.status, 200);
         }
     }
 
@@ -203,8 +174,11 @@ impl Server {
         let mut headers = headers.to_vec();
         headers.push(("content-type", "application/json"));
         headers.push(("content-length", "0"));
-        let (status, body) = exchange(self.api, "/api/alerts", &headers, b"");
-        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+        let response = exchange(self.api, "POST", "/api/alerts", &headers, b"");
+        (
+            response.status,
+            serde_json::from_slice(&response.body).unwrap_or(Value::Null),
+        )
     }
 
     fn dashboards(&self) -> (u16, Value) {
@@ -213,56 +187,11 @@ impl Server {
             ("content-type", "application/json"),
             ("content-length", "0"),
         ];
-        let (status, body) = exchange(self.api, "/api/dashboards", &headers, b"");
-        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
-    }
-}
-
-fn exchange(addr: SocketAddr, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Vec<u8>) {
-    let mut head = format!("POST {path} HTTP/1.1\r\nhost: tinyobserve\r\nconnection: close\r\n");
-    for (name, value) in headers {
-        write!(head, "{name}: {value}\r\n").unwrap();
-    }
-    head.push_str("\r\n");
-    let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(common::TIMEOUT)).unwrap();
-    let _ = stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body));
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("response has no header block");
-    let status = String::from_utf8_lossy(&raw[..split])
-        .split(' ')
-        .nth(1)
-        .expect("response has no status")
-        .parse()
-        .unwrap();
-    (status, raw[split + 4..].to_vec())
-}
-
-fn now_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-        .try_into()
-        .unwrap()
-}
-
-fn string(value: &str) -> Option<AnyValue> {
-    Some(AnyValue {
-        value: Some(Wire::StringValue(value.into())),
-    })
-}
-
-fn attr(key: &str, value: Option<AnyValue>) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value,
+        let response = exchange(self.api, "POST", "/api/dashboards", &headers, b"");
+        (
+            response.status,
+            serde_json::from_slice(&response.body).unwrap_or(Value::Null),
+        )
     }
 }
 
@@ -309,7 +238,7 @@ fn a_hot_host_fires_once_and_survives_a_restart() {
             .iter()
             .map(|(time, host, value)| temperature(*time, host, *value))
             .collect();
-        server.ingest_metrics(vec![gauge(points)]);
+        ingest_metrics(server.ingest, "svc", vec![gauge(points)]);
     }
 
     let mut b_fired = false;
@@ -419,7 +348,7 @@ fn feed(server: &Server, host: &str, value: i64, from: u64, secs: u64) {
         .map(|n| temperature(from + n * SEC / 10, host, value))
         .collect();
     for batch in points.chunks(200) {
-        server.ingest_metrics(vec![gauge(batch.to_vec())]);
+        ingest_metrics(server.ingest, "svc", vec![gauge(batch.to_vec())]);
     }
 }
 
@@ -449,7 +378,7 @@ fn cold(server: &Server, host: &str) {
     let points = (0..30u64)
         .map(|n| temperature(start + n * SEC / 10, host, 10))
         .collect();
-    server.ingest_metrics(vec![gauge(points)]);
+    ingest_metrics(server.ingest, "svc", vec![gauge(points)]);
 }
 
 fn delivered_title(title: &str) -> impl Fn(&str) -> Option<()> {
