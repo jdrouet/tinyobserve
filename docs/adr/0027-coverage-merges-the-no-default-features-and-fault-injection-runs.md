@@ -2,6 +2,8 @@
 
 Amends points 1 and 2 of ADR 0025. The coverage job no longer measures default features only, and the floor is higher.
 
+Note: the floor is now 97%; main measured 97.45% after Sprint 18.
+
 ADR 0025 measured default features only, and the integration tests stopped most server children with SIGKILL, so those children wrote no profile. Both are listed under its Costs.
 
 1. **Merged runs.** `scripts/coverage.sh` cleans old profiles. It runs the default workspace tests, `-p tinyobserve --no-default-features`, and `-p tinyobserve --features fault-injection --test ingest --test alerting`, all without a report. It then prints the merged report and checks the floor against its line coverage. The runs mirror the Gate's test commands.
