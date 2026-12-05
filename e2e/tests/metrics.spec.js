@@ -468,3 +468,10 @@ test("the Metrics page says so when its script does not load", async ({ page }) 
   await expect(status).toBeVisible();
   await expect(status).toBeFocused();
 });
+
+test("cap a metric's tags with and N more keys", async ({ page }) => {
+  const tags = await showChart(page, "checkout.wide", "deployment.environment");
+  await expect(tags).toContainText("1 Series of checkout.wide in this time range, 54 tags.");
+  await expect(tags.locator("#tags-list > li")).toHaveCount(50);
+  await expect(tags.locator("#tags-more")).toHaveText("and 4 more keys");
+});

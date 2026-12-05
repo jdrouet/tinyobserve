@@ -164,6 +164,10 @@ export function metricsBatch(now) {
       ["order.id", id],
       ...extra,
     ]);
+  const wide = tagged(
+    "checkout.wide",
+    Array.from({ length: 52 }, (_, i) => [`k${String(i).padStart(2, "0")}`, "v"]),
+  );
   const ratio = (value) => tagged("checkout.ratio", [["ratio", value]]);
   const depth = gauge(
     "queue.depth",
@@ -203,6 +207,7 @@ export function metricsBatch(now) {
       gc,
       flagged("on", 9_007_199_254_740_993n, [["ids", [9_007_199_254_740_995n]]]),
       ratio(dbl(1.0)),
+      wide,
     ]),
     resourceEntry("staging")([
       latency("/cart", 0.8),
