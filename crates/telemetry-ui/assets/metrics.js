@@ -276,7 +276,7 @@ window.routeMetrics = (() => {
     const thead = el("thead");
     const tbody = el("tbody");
     thead.append(head);
-    for (const { value, series } of tag.values) {
+    for (const { value, series, type } of tag.values) {
       const row = el("tr");
       const text = typeof value === "string" ? value : value === null || typeof value === "object" ? jsonText(value) : scalarText(value);
       const cell = el("td", "", text);
@@ -284,12 +284,13 @@ window.routeMetrics = (() => {
       const parsed = parseAttrs(line).attrs;
       const safe = SOURCE_TEXT || !(typeof value === "bigint" || Number.isInteger(value)) || Number.isSafeInteger(Number(value));
       const keys = parsed && Object.keys(parsed);
-      if (value === "") cell.replaceChildren(el("span", "hint", "(empty)"));
-      if (safe && keys?.length === 1 && keys[0] === tag.key && parsed[tag.key] === value) {
+      if (type === "bytes") cell.append(value && " ", el("span", "hint", "(bytes)"));
+      else if (value === "") cell.replaceChildren(el("span", "hint", "(empty)"));
+      if (type !== "bytes" && safe && keys?.length === 1 && keys[0] === tag.key && parsed[tag.key] === value) {
         const button = el("button", "tag-value");
         button.type = "button";
         button.setAttribute("aria-pressed", "false");
-        button.setAttribute("aria-label", `Show only ${tag.key}=${text}`);
+        button.setAttribute("aria-label", `Show only ${tag.key}=${cell.textContent}`);
         button.dataset.key = tag.key;
         button.dataset.line = line;
         button.append(...cell.childNodes);

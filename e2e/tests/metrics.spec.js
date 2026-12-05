@@ -284,6 +284,50 @@ test("a Tag key that contains = is written quoted and filters the chart", async 
   await expect(status).toContainText("2 lines,");
 });
 
+test("a bytes Tag value is plain text, not a button", async ({ page }) => {
+  const tags = await showChart(page, "checkout.flagged", "flag=checkout.v2");
+  const status = page.getByRole("status").first();
+  await expect(status).toContainText("2 lines,");
+  await tags.getByText("digest", { exact: true }).click();
+  const cell = tags.getByRole("cell", { name: "ab01 (bytes)", exact: true });
+  await expect(cell).toBeVisible();
+  await expect(cell.getByRole("button")).toHaveCount(0);
+  await expect(tags.getByRole("button", { name: /Show only digest/ })).toHaveCount(0);
+  await cell.click();
+  await expect(page.getByLabel("Attributes")).toHaveValue("");
+  await expect(status).toContainText("2 lines,");
+
+  await tags.getByText("blob", { exact: true }).click();
+  await expect(tags.getByRole("cell", { name: "(bytes)", exact: true })).toBeVisible();
+  await expect(tags.getByRole("button", { name: /Show only blob/ })).toHaveCount(0);
+});
+
+test("the empty Tag value is named as shown and its pressed state meets AA in the dark theme", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  const tags = await showChart(page, "checkout.flagged", "flag=checkout.v2");
+  const status = page.getByRole("status").first();
+  await expect(status).toContainText("2 lines,");
+  await tags.getByText("note", { exact: true }).click();
+  const empty = tags.getByRole("button", { name: "Show only note=(empty)", exact: true });
+  await expect(empty).toHaveText("(empty)");
+  await empty.click();
+  await expect(empty).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByLabel("Attributes")).toHaveValue('note=""');
+  await expect(status).toContainText("1 line,");
+  await expect(tags).not.toHaveAttribute("aria-busy", "true");
+  expect(
+    await empty.evaluate((button) => {
+      let box = button;
+      while (getComputedStyle(box).backgroundColor === "rgba(0, 0, 0, 0)") box = box.parentElement;
+      return [
+        getComputedStyle(button).color,
+        getComputedStyle(button.firstElementChild).color,
+        getComputedStyle(box).backgroundColor,
+      ];
+    }),
+  ).toEqual(["rgb(138, 180, 248)", "rgb(166, 173, 184)", "rgb(18, 20, 24)"]);
+});
+
 test("a chart and tags load replaced by a newer one shows no stale error", async ({ page }) => {
   await parkFirstJson(page, "/api/metrics/query", "/api/metrics/tags");
   const calls = { query: 0, tags: 0 };

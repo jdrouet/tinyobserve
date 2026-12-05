@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
-use tinyobserve_telemetry::{Aggregation, MetricNames, MetricQuery, MetricResult, MetricTags};
+use tinyobserve_telemetry::{
+    Aggregation, AnyValue, MetricNames, MetricQuery, MetricResult, MetricTags,
+};
 
 use crate::{BadRequest, any_json, attribute, nanos};
 
@@ -125,7 +127,14 @@ pub(crate) fn encode_tags(tags: MetricTags) -> Vec<u8> {
             let values: Vec<_> = tag
                 .values
                 .iter()
-                .map(|v| serde_json::json!({ "value": any_json(&v.value), "series": v.series }))
+                .map(|v| {
+                    let mut entry =
+                        serde_json::json!({ "value": any_json(&v.value), "series": v.series });
+                    if matches!(v.value, AnyValue::Bytes(_)) {
+                        entry["type"] = "bytes".into();
+                    }
+                    entry
+                })
                 .collect();
             serde_json::json!({
                 "key": tag.key,
@@ -275,6 +284,35 @@ mod tests {
         assert!(parse_tags_request(br#"{"start_unix_nano":1,"end_unix_nano":2}"#).is_err());
         let extra = br#"{"name":"m","start_unix_nano":1,"end_unix_nano":2,"x":1}"#;
         assert!(parse_tags_request(extra).is_err());
+    }
+
+    #[test]
+    fn encodes_bytes_tag_values_with_a_type() {
+        let value = |value, series| TagValue { value, series };
+        let json: Value = serde_json::from_slice(&encode_tags(MetricTags {
+            series: 4,
+            tags: vec![Tag {
+                key: "b".into(),
+                kind: TagKind::Point,
+                value_count: 4,
+                values: vec![
+                    value(AnyValue::Bytes(vec![0xab, 0x01]), 1),
+                    value(AnyValue::String("ab01".into()), 1),
+                    value(AnyValue::Bytes(vec![]), 1),
+                    value(AnyValue::String(String::new()), 1),
+                ],
+            }],
+        }))
+        .unwrap();
+        assert_eq!(
+            json["tags"][0]["values"],
+            serde_json::json!([
+                {"value": "ab01", "series": 1, "type": "bytes"},
+                {"value": "ab01", "series": 1},
+                {"value": "", "series": 1, "type": "bytes"},
+                {"value": "", "series": 1}
+            ])
+        );
     }
 
     #[test]

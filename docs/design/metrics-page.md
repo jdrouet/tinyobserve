@@ -566,10 +566,10 @@ Exits: success (filtered chart), no data (the existing "No data" notice, which a
 ### The clickable value
 
 - Each value cell in `.tag-values` holds a `<button type="button" class="tag-value" aria-pressed="false">` whose visible text is the value text from #205 (`(empty)` stays `(empty)` in muted text).
-- Accessible name: `aria-label="Show only {key}={value text}"`, for example "Show only host=web-1". It contains the visible text, so voice control works. With `aria-pressed` a screen reader reads "Show only host=web-1, toggle button, not pressed".
+- Accessible name: `aria-label="Show only {key}={shown text}"`, for example "Show only host=web-1", where the shown text is exactly what the cell displays (`(empty)` for an empty string; amended by story #229). It contains the visible text, so voice control works. With `aria-pressed` a screen reader reads "Show only host=web-1, toggle button, not pressed".
 - Pressed: `aria-pressed="true"` when the Attributes field parses (`parseAttrs`) to a value for this key that is strictly equal to this value. The state is set when the tags render and after each value click. Hand edits to the field show on the next render or click.
 - Line written: a string is always quoted (`host="web-1"`, `code="500"`, `host=""`), so `typed` never turns it into a number or boolean. Booleans and numbers are written as their text: an Int as digits and a whole Double with `.0` (`cpu=0`, `ratio=1.0`, `ok=true`).
-- Not clickable (rendered as plain text, as today): a value with a line break, an array, map or bytes value, a number whose written line does not read back as the same Int or Double (for a browser without JSON source text, an integer beyond 2^53), and every value of a key that contains `=`, a line break, or leading or trailing spaces. These cannot be written as one Attributes line that matches back.
+- Not clickable (rendered as plain text, as today): a value with a line break, an array, map or bytes value (bytes needs the type hint of story #229), a number whose written line does not read back as the same Int or Double (for a browser without JSON source text, an integer beyond 2^53), and every value of a key that contains `=`, a line break, or leading or trailing spaces. These cannot be written as one Attributes line that matches back.
 - Style: the button resets to the cell's look and carries the cell padding so the whole cell is the target: `font: inherit; color: var(--color-accent); text-decoration: underline; background: none; border: 0; padding: var(--space-1) var(--space-3); width: 100%; text-align: left; cursor: pointer`, with the cell padding set to 0. Pressed adds `font-weight: var(--weight-bold)` and drops the underline, so the state does not depend on colour. Focus is the global `:focus-visible` outline. Row height is about 28 px, above the 24 px floor.
 
 ### Resource and point attributes
@@ -629,6 +629,68 @@ About 15 lines of `metrics.js` (button in `tagItem`, a click handler that edits 
 
 1. On a narrow screen the chart is above the tags, out of view after a click. Proposed: no scroll and no focus move; the status line announces the result. Revisit if operators miss it.
 2. `replaceState` keeps one history entry per page, as today. Back does not undo a click. Proposed: keep it.
+
+## Tag values of every type (story #229)
+
+Job: when I click a tag value, I want it to filter exactly the Series it names, and to hear the same name a screen reader gives as I see, so a click never gives an empty chart.
+
+Three fixes to the #206 value buttons. No new token, class or copy beyond the `(bytes)` hint.
+
+### Bytes values
+
+Today `POST /api/metrics/tags` writes a Bytes value as its hex text, a plain JSON string, so the UI cannot tell it from a string. It makes a button that writes `key="ab01"`, which matches no Series.
+
+- API: each entry of `values` whose value is Bytes carries `"type": "bytes"`, for example `{"value": "ab01", "type": "bytes", "series": 2}`. Other entries are unchanged, so the field is additive for API and MCP clients (`get_metric_tags` returns the same JSON). `docs/install.md` documents the field next to the tags example.
+- UI: a value with `type` `bytes` is never a button. The cell shows the hex text in `--font-mono` as today, a space, then `<span class="hint">(bytes)</span>`, the same muted small text as `(empty)`. The hint tells the operator why this value is not clickable and that the hex is not a string.
+- An empty Bytes value (`""` with `type` `bytes`) shows only `(bytes)`, and is not a button.
+
+### Accessible name of the empty value
+
+The button name is built from the text the cell shows, never from the raw value. For an empty string the name is `Show only {key}=(empty)`, for example "Show only host=(empty)". A screen reader reads "Show only host=(empty), toggle button, not pressed". The visible text `(empty)` is inside the name, so voice control ("click empty") still works. Every other value keeps "Show only {key}={value text}".
+
+### Pressed state contrast
+
+The pressed button keeps the #206 style: `--color-accent` text on `--color-bg`, `--weight-bold`, no underline. `(empty)` inside a button stays `.hint` (`--color-text-muted` on `--color-bg`) in both states. Ratios from the `app.css` tokens (WCAG 2.1 relative luminance):
+
+| Pair | Light | Dark | AA need |
+|---|---|---|---|
+| `--color-accent` on `--color-bg` (value text, both states) | #0b57d0 on #ffffff, 6.39:1 | #8ab4f8 on #121418, 8.75:1 | 4.5:1 |
+| `--color-text-muted` on `--color-bg` (`(empty)`, `(bytes)`) | #545b66 on #ffffff, 6.85:1 | #a6adb8 on #121418, 8.16:1 | 4.5:1 |
+| `--color-accent` focus outline on `--color-bg` | 6.39:1 | 8.75:1 | 3:1 |
+
+Both themes pass, so no colour changes. The pressed state stays told by weight, the missing underline and `aria-pressed`, not by colour. Do not give the pressed button a filled `--color-accent` background: `--color-on-accent` text would pass (6.39:1 light, 8.75:1 dark), but the muted `(empty)` hint on it falls to 1.07:1 in both themes.
+
+### States
+
+| Value | Not pressed | Pressed |
+|---|---|---|
+| String, number, boolean | underlined accent button | bold accent, no underline |
+| Empty string | button holding muted `(empty)`, underlined | bold muted `(empty)`, no underline |
+| Bytes | plain mono hex plus muted `(bytes)`, no button | never pressed |
+| Array, map, other unsafe value | plain text, no button (#206) | never pressed |
+
+The 50-key cap and "and N more keys" (#221) are unchanged: the type hint only changes how a value cell renders.
+
+### Size
+
+A few lines of `metrics.js` (`tagItem`: skip the button and add the hint for `type` `bytes`, build the name from the shown text). Under the 1,024 B story budget (`metrics.js` at most 18,909 B). No `app.css` or `index.html` change.
+
+### Affected surfaces (hints)
+
+`telemetry-api` `encode_tags` (the `type` field; the shared `any_json` still writes the hex), `docs/install.md` (tags response), `metrics.js` `tagItem`. The architect checks whether the MCP tool schema or `e2e/tests/mcp.spec.js` pins the value shape.
+
+### UI acceptance criteria
+
+1. A metric with a Bytes tag value shows it as hex text followed by "(bytes)", with no button in that cell; clicking it does not change the Attributes field or the chart.
+2. The tags response has `"type": "bytes"` on Bytes values and no `type` on other values.
+3. The empty value button has the accessible name "Show only {key}=(empty)" and visible text "(empty)".
+4. With `prefers-color-scheme: dark` emulated, a pressed value's computed colour is #8ab4f8 on a #121418 background (8.75:1), and its `(empty)` hint is #a6adb8 (8.16:1).
+5. A metric with more than 50 tags still lists 50 and "and N more keys".
+6. The asset budget and no-inline-style tests pass.
+
+### Open questions
+
+None.
 
 ## Series count in the metric list (story #207)
 
