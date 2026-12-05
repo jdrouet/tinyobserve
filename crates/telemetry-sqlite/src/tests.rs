@@ -1806,8 +1806,7 @@ fn histograms_round_trip() {
             sum,
             min,
             max,
-            bucket_counts: vec![1, 2, 0],
-            explicit_bounds: vec![0.5, 1.5],
+            buckets: telemetry::Buckets::new("m", vec![1, 2, 0], vec![0.5, 1.5]).unwrap(),
         },
         temporality: Temporality::Delta,
     };
@@ -1944,8 +1943,7 @@ fn corrupt_histogram_buckets_fail_the_read() {
                 sum: None,
                 min: None,
                 max: None,
-                bucket_counts: vec![1, 2, 0],
-                explicit_bounds: vec![0.5, 1.5],
+                buckets: telemetry::Buckets::new("m", vec![1, 2, 0], vec![0.5, 1.5]).unwrap(),
             },
             temporality: Temporality::Delta,
         },
@@ -1980,8 +1978,7 @@ fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: 
                 sum: None,
                 min: None,
                 max: None,
-                bucket_counts: counts.to_vec(),
-                explicit_bounds: bounds.to_vec(),
+                buckets: telemetry::Buckets::new("m", counts.to_vec(), bounds.to_vec()).unwrap(),
             },
             temporality,
         },
@@ -1991,28 +1988,46 @@ fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: 
 #[test]
 fn mismatched_histogram_buckets_fail_the_read_and_the_aggregation() {
     let cases = [
-        ("delta", Temporality::Delta, 10, 0),
-        ("baseline", Temporality::Cumulative, 10, 50),
+        ("delta", Temporality::Delta, 0, 0),
+        ("flagged", Temporality::Delta, 1, 0),
+        ("baseline", Temporality::Cumulative, 0, 50),
     ];
-    for (name, temporality, time, start) in cases {
+    for (name, temporality, flags, start) in cases {
         let dir = stored(
             &format!("metric_hist_mismatch_{name}"),
-            vec![histogram_point(time, temporality, &[1, 2], &[0.5, 1.5])],
+            vec![histogram_point(10, temporality, &[1, 2, 0], &[0.5, 1.5])],
         );
-        let err = SqliteStore::open(&dir)
+        // Decodable protobuf whose two counts do not fit its two bounds.
+        let wire = wire::Histogram {
+            count: 3,
+            sum: None,
+            bucket_counts: vec![1, 2],
+            explicit_bounds: vec![0.5, 1.5],
+            min: None,
+            max: None,
+        };
+        let changed = Connection::open(dir.join("metrics").join("1970-01-01.sqlite"))
             .unwrap()
-            .scan_metrics(0..100)
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::Query(QueryError::BucketMismatch(m)) if m.metric == "m"),
-            "{name}: {err}"
-        );
+            .execute(
+                "UPDATE points SET value = ?1, flags = ?2",
+                rusqlite::params![wire.encode_to_vec(), flags],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        let scanned = SqliteStore::open(&dir).unwrap().scan_metrics(0..100);
         let query = metric_query(start, 100, 50, telemetry::Aggregation::P95);
-        let err = aggregate(&dir, &query, 100).unwrap_err();
-        assert!(
-            matches!(&err, Error::Query(QueryError::BucketMismatch(m)) if m.metric == "m"),
-            "{name}: {err}"
-        );
+        let aggregated = aggregate(&dir, &query, 100);
+        for (what, result) in [
+            ("scan", scanned.map(|_| ())),
+            ("aggregate", aggregated.map(|_| ())),
+        ] {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(&err, Error::Query(QueryError::BucketMismatch(m))
+                    if (m.metric.as_str(), m.bucket_counts, m.explicit_bounds) == ("m", 2, 2)),
+                "{name} {what}: {err}"
+            );
+        }
     }
 }
 
@@ -3207,8 +3222,8 @@ fn a_one_step_query_equals_that_step_of_a_wider_query() {
                         sum: None,
                         min: None,
                         max: None,
-                        bucket_counts: vec![value, 2, 1],
-                        explicit_bounds: vec![1.0, 5.0],
+                        buckets: telemetry::Buckets::new("m", vec![value, 2, 1], vec![1.0, 5.0])
+                            .unwrap(),
                     },
                     temporality: Temporality::Delta,
                 },
@@ -3363,8 +3378,7 @@ fn histogram_series_on_a_later_day_fails_a_sum_query() {
                     sum: None,
                     min: None,
                     max: None,
-                    bucket_counts: vec![1, 0],
-                    explicit_bounds: vec![1.0],
+                    buckets: telemetry::Buckets::new("m", vec![1, 0], vec![1.0]).unwrap(),
                 },
                 temporality: Temporality::Delta,
             },
@@ -3442,8 +3456,7 @@ fn metric_names_carry_kind_and_unit() {
             sum: None,
             min: None,
             max: None,
-            bucket_counts: vec![1],
-            explicit_bounds: Vec::new(),
+            buckets: telemetry::Buckets::new("m", vec![1], vec![]).unwrap(),
         },
         temporality: Temporality::Cumulative,
     };
@@ -3560,8 +3573,7 @@ fn p95_over_a_stored_cumulative_histogram() {
                     sum: None,
                     min: None,
                     max: None,
-                    bucket_counts: counts,
-                    explicit_bounds: vec![0.1, 0.5, 1.0],
+                    buckets: telemetry::Buckets::new("m", counts, vec![0.1, 0.5, 1.0]).unwrap(),
                 },
                 temporality: Temporality::Cumulative,
             },

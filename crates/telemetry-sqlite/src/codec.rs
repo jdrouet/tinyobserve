@@ -189,8 +189,8 @@ pub(crate) fn value_to_sql(value: &PointValue) -> rusqlite::types::Value {
             wire::Histogram {
                 count: histogram.count,
                 sum: histogram.sum,
-                bucket_counts: histogram.bucket_counts.clone(),
-                explicit_bounds: histogram.explicit_bounds.clone(),
+                bucket_counts: histogram.buckets.counts().to_vec(),
+                explicit_bounds: histogram.buckets.bounds().to_vec(),
                 min: histogram.min,
                 max: histogram.max,
             }
@@ -212,6 +212,7 @@ pub(crate) fn value_to_sql(value: &PointValue) -> rusqlite::types::Value {
 }
 
 pub(crate) fn read_value(
+    name: &str,
     kind: MetricKind,
     value: rusqlite::types::Value,
 ) -> Result<PointValue, Error> {
@@ -243,8 +244,12 @@ pub(crate) fn read_value(
                     sum: histogram.sum,
                     min: histogram.min,
                     max: histogram.max,
-                    bucket_counts: histogram.bucket_counts,
-                    explicit_bounds: histogram.explicit_bounds,
+                    buckets: telemetry::Buckets::new(
+                        name,
+                        histogram.bucket_counts,
+                        histogram.explicit_bounds,
+                    )
+                    .map_err(telemetry::QueryError::from)?,
                 },
                 temporality,
             }
@@ -270,13 +275,8 @@ pub(crate) fn read_value(
 pub(crate) fn read_point(row: &rusqlite::Row<'_>) -> Result<Point, Error> {
     let temporality = temporality_from_sql(row.get(4)?)?;
     let kind = kind_from_sql(row.get(2)?, row.get(3)?, temporality)?;
-    let value = read_value(kind, row.get(10)?)?;
     let name = row.get::<_, String>(0)?;
-    if let PointValue::Histogram { histogram, .. } = &value {
-        histogram
-            .check_buckets(&name)
-            .map_err(telemetry::QueryError::from)?;
-    }
+    let value = read_value(&name, kind, row.get(10)?)?;
     Ok(Point {
         name: name.into(),
         unit: row.get::<_, String>(1)?.into(),

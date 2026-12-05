@@ -165,10 +165,8 @@ pub struct Histogram {
     pub min: Option<f64>,
     /// Largest recorded value, if reported.
     pub max: Option<f64>,
-    /// Observations per bucket, one more than `explicit_bounds` for the final overflow bucket; both are empty for a count and sum only histogram.
-    pub bucket_counts: Vec<u64>,
-    /// Upper bucket bounds, finite and strictly ascending.
-    pub explicit_bounds: Vec<f64>,
+    /// Bucket counts and bounds, built only through [`Buckets::new`].
+    pub buckets: Buckets,
 }
 
 /// A histogram point whose bucket counts do not match its bounds.
@@ -185,18 +183,51 @@ pub struct BucketMismatch {
     pub explicit_bounds: usize,
 }
 
-impl Histogram {
-    /// Fails unless there is one more bucket count than bounds, or both are empty.
-    pub fn check_buckets(&self, metric: &str) -> Result<(), BucketMismatch> {
-        let (counts, bounds) = (self.bucket_counts.len(), self.explicit_bounds.len());
-        if counts == bounds + 1 || counts == 0 && bounds == 0 {
-            return Ok(());
+/// Bucket counts and the bounds they sit between.
+///
+/// Construction enforces that there is one more count than bounds, or that both are empty.
+/// Bounds are kept as sent: they are not checked to be finite or ascending.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Buckets {
+    counts: Vec<u64>,
+    bounds: Vec<f64>,
+}
+
+impl Buckets {
+    /// Fails with the metric's name unless there is one more count than bounds, or both are empty.
+    pub fn new(metric: &str, counts: Vec<u64>, bounds: Vec<f64>) -> Result<Self, BucketMismatch> {
+        if counts.len() == bounds.len() + 1 || counts.is_empty() && bounds.is_empty() {
+            return Ok(Self { counts, bounds });
         }
         Err(BucketMismatch {
             metric: metric.to_owned(),
-            bucket_counts: counts,
-            explicit_bounds: bounds,
+            bucket_counts: counts.len(),
+            explicit_bounds: bounds.len(),
         })
+    }
+
+    /// Observations per bucket, the last being the overflow bucket.
+    #[must_use]
+    pub fn counts(&self) -> &[u64] {
+        &self.counts
+    }
+
+    /// Upper bucket bounds as sent.
+    #[must_use]
+    pub fn bounds(&self) -> &[f64] {
+        &self.bounds
+    }
+
+    /// Splits into `(counts, bounds)`.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<u64>, Vec<f64>) {
+        (self.counts, self.bounds)
+    }
+
+    /// True for a count and sum only histogram.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
     }
 }
 
@@ -639,6 +670,29 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    #[test]
+    fn buckets_want_one_more_count_than_bounds_or_both_empty() {
+        for (counts, bounds) in [(vec![], vec![]), (vec![1], vec![]), (vec![1, 1], vec![1.0])] {
+            assert!(Buckets::new("m", counts, bounds).is_ok());
+        }
+        for (counts, bounds, got) in [
+            (vec![1], vec![1.0], (1, 1)),
+            (vec![1, 1, 1], vec![1.0], (3, 1)),
+            (vec![], vec![1.0], (0, 1)),
+        ] {
+            assert_eq!(
+                Buckets::new("m", counts, bounds),
+                Err(BucketMismatch {
+                    metric: "m".to_owned(),
+                    bucket_counts: got.0,
+                    explicit_bounds: got.1,
+                })
+            );
+        }
+        assert!(Buckets::new("m", vec![], vec![]).unwrap().is_empty());
+        assert!(!Buckets::new("m", vec![1], vec![]).unwrap().is_empty());
+    }
 
     #[test]
     fn nanos_convert_at_the_boundaries() {

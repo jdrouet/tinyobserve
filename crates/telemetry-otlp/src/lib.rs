@@ -821,17 +821,19 @@ pub fn into_points(
                 }
                 Some(metric::Data::Histogram(histogram)) => {
                     for point in histogram.data_points {
-                        let buckets = telemetry::Histogram {
+                        let point_histogram = telemetry::Histogram {
                             count: point.count,
                             sum: point.sum,
                             min: point.min,
                             max: point.max,
-                            bucket_counts: point.bucket_counts,
-                            explicit_bounds: point.explicit_bounds,
+                            buckets: telemetry::Buckets::new(
+                                &name,
+                                point.bucket_counts,
+                                point.explicit_bounds,
+                            )?,
                         };
-                        buckets.check_buckets(&name)?;
                         let value = telemetry::PointValue::Histogram {
-                            histogram: buckets,
+                            histogram: point_histogram,
                             temporality: temporality(histogram.aggregation_temporality),
                         };
                         out.push(build(
@@ -1733,8 +1735,7 @@ mod tests {
                 sum,
                 min,
                 max,
-                bucket_counts: vec![1, 2],
-                explicit_bounds: vec![0.5],
+                buckets: telemetry::Buckets::new("h", vec![1, 2], vec![0.5]).unwrap(),
             },
             temporality: telemetry::Temporality::Delta,
         };
