@@ -3,13 +3,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
-use http::uri::PathAndQuery;
+use http::uri::{Authority, PathAndQuery};
 use http::{HeaderValue, Method, Request, Uri};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
-use tinyobserve_alerting::{Connector, Error, Notification, Notifier, State};
+use tinyobserve_alerting::{Connector, Error, Notification, Notifier, State, WebhookConnector};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
@@ -60,6 +60,25 @@ impl WebhookNotifier {
         };
         let url: Uri = connector.url.parse()?;
         let authority = url.authority().ok_or("url has no host")?;
+        let request = self.request(connector, &url, authority, n)?;
+
+        let stream = TcpStream::connect((authority.host(), port(&url))).await?;
+        if url.scheme_str() == Some("https") {
+            let name = ServerName::try_from(authority.host().to_owned())?;
+            let stream = self.tls.connect(name, stream).await?;
+            post(stream, request).await
+        } else {
+            post(stream, request).await
+        }
+    }
+
+    fn request(
+        &self,
+        connector: &WebhookConnector,
+        url: &Uri,
+        authority: &Authority,
+        n: &Notification,
+    ) -> Result<Request<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
         let body = serde_json::to_vec(&Body::from(n))?;
         let mut request = Request::builder()
             .method(Method::POST)
@@ -73,15 +92,7 @@ impl WebhookNotifier {
             value.set_sensitive(true);
             request.headers_mut().insert(AUTHORIZATION, value);
         }
-
-        let stream = TcpStream::connect((authority.host(), port(&url))).await?;
-        if url.scheme_str() == Some("https") {
-            let name = ServerName::try_from(authority.host().to_owned())?;
-            let stream = self.tls.connect(name, stream).await?;
-            post(stream, request).await
-        } else {
-            post(stream, request).await
-        }
+        Ok(request)
     }
 }
 
@@ -167,7 +178,6 @@ mod tests {
     use std::thread::JoinHandle;
 
     use rcgen::{CertifiedKey, KeyPair};
-    use tinyobserve_alerting::WebhookConnector;
     use tokio_rustls::rustls::crypto::ring;
     use tokio_rustls::rustls::pki_types::PrivateKeyDer;
     use tokio_rustls::rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -366,6 +376,20 @@ mod tests {
         );
         let request = delivered("", Some("HOOK_TOKEN"), &n).to_lowercase();
         assert!(request.contains("authorization: bearer secret"));
+    }
+
+    #[test]
+    fn the_token_header_is_marked_sensitive() {
+        let Connector::Webhook(c) = connector("http://hook.local/x", Some("HOOK_TOKEN")) else {
+            unreachable!()
+        };
+        let url: Uri = c.url.parse().unwrap();
+        let n = notification(State::Ok, State::Firing, HOST_A);
+        let request = WebhookNotifier::new(env)
+            .request(&c, &url, url.authority().unwrap(), &n)
+            .unwrap();
+        assert!(request.headers()[AUTHORIZATION].is_sensitive());
+        assert!(!format!("{request:?}").contains("secret"));
     }
 
     #[test]
