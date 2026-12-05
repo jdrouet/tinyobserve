@@ -170,23 +170,11 @@ pub async fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
+    use crate::test_support::poll_ready;
+    use std::sync::{Arc, Mutex};
 
     const S: u64 = NANOS;
-
-    fn poll_ready<T>(future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("future did not finish in one poll");
-        };
-        result
-    }
 
     #[derive(Clone, Default)]
     struct Mock {

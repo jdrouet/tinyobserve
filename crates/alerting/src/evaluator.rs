@@ -496,7 +496,6 @@ mod tests {
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
 
     use tinyobserve_telemetry::{
         Aggregation, Cursor, LogCount, LogCountQuery, LogRecord, MAX_RANGE_NANOS, MetricGroup,
@@ -505,6 +504,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::poll_ready;
     use crate::{Comparison, Condition, LogMonitorQuery, MetricMonitorQuery};
 
     const S: u64 = NANOS;
@@ -646,17 +646,6 @@ mod tests {
     }
 
     type Ev = Evaluator<Metrics, Alerts>;
-
-    fn poll_ready<T>(future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("future did not finish in one poll");
-        };
-        result
-    }
 
     fn monitor(for_evaluations: u32) -> Monitor {
         Monitor {
