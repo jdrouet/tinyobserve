@@ -8,12 +8,9 @@ use tokio::sync::oneshot;
 
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 use crate::FAKE_DISK_USAGE;
-use crate::days::{day_index, day_name};
+use crate::days::{day_index, day_name, day_of};
 use crate::schema::{BATCHES_SCHEMA, METRICS_SCHEMA, SCHEMA, TRACES_SCHEMA};
-use crate::{
-    Dropped, DroppedOldest, Error, Job, NANOS_PER_DAY, STATEMENT_DEADLINE, SqliteLogStore,
-    SqliteStore,
-};
+use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
 use tinyobserve_telemetry::{self as telemetry, Signal};
 
 pub(crate) const MAIN_EXT: &str = "sqlite";
@@ -257,8 +254,8 @@ impl SqliteStore {
         let files = Arc::clone(&self.files);
         let _guard = lock(&files);
         let dir = self.root.join(signal.as_str());
-        let today = now_unix_nano / NANOS_PER_DAY;
-        let cut = cutoff_unix_nano / NANOS_PER_DAY;
+        let today = day_of(now_unix_nano);
+        let cut = day_of(cutoff_unix_nano);
         let days = owned_days(&dir, today)?;
 
         let expired: Vec<u64> = days.keys().copied().filter(|index| *index < cut).collect();
@@ -283,7 +280,7 @@ impl SqliteStore {
     pub fn drop_oldest(&mut self, now_unix_nano: u64) -> Result<DroppedOldest, Error> {
         let files = Arc::clone(&self.files);
         let _guard = lock(&files);
-        let today = now_unix_nano / NANOS_PER_DAY;
+        let today = day_of(now_unix_nano);
         let mut inventories = Vec::new();
         for signal in Signal::ALL {
             let dir = self.root.join(signal.as_str());
