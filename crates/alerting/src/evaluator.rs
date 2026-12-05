@@ -522,6 +522,7 @@ mod tests {
         fn append(
             &self,
             _: Vec<LogRecord>,
+            _: u64,
         ) -> impl Future<Output = Result<(), tinyobserve_telemetry::Error>> + Send {
             std::future::ready(Ok(()))
         }

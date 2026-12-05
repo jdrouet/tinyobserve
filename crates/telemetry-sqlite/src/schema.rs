@@ -82,6 +82,8 @@ pub(crate) const IS_ROOT: &str =
 pub(crate) const BATCHES_SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS batches(key INTEGER PRIMARY KEY) STRICT;";
 
+pub(crate) const RECEIPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS receipts(key INTEGER NOT NULL, received INTEGER NOT NULL, PRIMARY KEY(key, received)) STRICT;";
+
 pub(crate) const KIND_GAUGE: i64 = 1;
 pub(crate) const KIND_SUM: i64 = 2;
 pub(crate) const KIND_HISTOGRAM: i64 = 3;

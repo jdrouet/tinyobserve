@@ -132,7 +132,7 @@ fn reply_write(result: Result<(), Error>, failures: &mut usize, reply: Reply) ->
 }
 
 enum Job {
-    Append(Vec<LogRecord>, Reply),
+    Append(Vec<LogRecord>, u64, Reply),
     AppendMetrics(Vec<Point>, Reply),
     AppendTraces(Vec<Span>, Reply),
     Drop(Signal, u64, u64, Reply),
@@ -184,8 +184,12 @@ impl SqliteLogStore {
             let mut indexed = false;
             while let Some(job) = queue.blocking_recv() {
                 match job {
-                    Job::Append(records, reply) => {
-                        if !reply_write(store.append(&records), &mut failures, reply) {
+                    Job::Append(records, received, reply) => {
+                        if !reply_write(
+                            store.append_received(&records, received),
+                            &mut failures,
+                            reply,
+                        ) {
                             break;
                         }
                     }
@@ -292,10 +296,14 @@ impl SqliteLogStore {
 }
 
 impl telemetry::LogStore for SqliteLogStore {
-    async fn append(&self, records: Vec<LogRecord>) -> Result<(), telemetry::Error> {
+    async fn append(
+        &self,
+        records: Vec<LogRecord>,
+        received_unix_nano: u64,
+    ) -> Result<(), telemetry::Error> {
         let (reply, committed) = oneshot::channel();
         self.jobs
-            .try_send(Job::Append(records, reply))
+            .try_send(Job::Append(records, received_unix_nano, reply))
             .map_err(|_| telemetry::Error::StorageUnavailable)?;
         match committed.await {
             Ok(Ok(())) => Ok(()),

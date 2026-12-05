@@ -112,7 +112,16 @@ impl SqliteStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn append(&mut self, records: &[LogRecord]) -> Result<(), Error> {
+        self.append_received(records, 0)
+    }
+
+    pub(crate) fn append_received(
+        &mut self,
+        records: &[LogRecord],
+        received_unix_nano: u64,
+    ) -> Result<(), Error> {
         // Test-only triggers, absent from release builds.
         #[cfg(any(test, all(feature = "fault-injection", debug_assertions)))]
         for record in records {
@@ -124,6 +133,22 @@ impl SqliteStore {
                 return Err(std::io::Error::other("injected write failure").into());
             }
         }
+        let stamped: Vec<LogRecord>;
+        let records = if records.iter().any(|record| record.time_unix_nano == 0) {
+            stamped = records
+                .iter()
+                .cloned()
+                .map(|mut record| {
+                    if record.time_unix_nano == 0 {
+                        record.time_unix_nano = received_unix_nano;
+                    }
+                    record
+                })
+                .collect();
+            &stamped[..]
+        } else {
+            records
+        };
         self.write_days(
             Signal::Logs,
             records,
