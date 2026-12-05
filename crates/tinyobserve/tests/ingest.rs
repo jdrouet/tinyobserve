@@ -375,6 +375,19 @@ fn a_retried_multi_day_batch_stores_each_log_once() {
 }
 
 #[test]
+fn a_resent_batch_stores_a_timeless_log_once() {
+    let server = Server::start("resent_timeless_batch");
+    let id = unique_id();
+    let body = export(vec![timonier_record(0, &id, 0, 0)]);
+    assert_eq!(server.post_valid(&body).status, 200);
+    assert_eq!(server.post_valid(&body).status, 200);
+
+    let records = server.stored();
+    assert_eq!(correlation_ids(&records), [id]);
+    assert_ne!(records[0].time_unix_nano, 0);
+}
+
+#[test]
 fn out_of_window_logs_are_set_aside_and_the_rest_stored() {
     let server = Server::start("out_of_window_logs");
     let now = now_nanos();
