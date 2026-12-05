@@ -523,6 +523,7 @@ impl SqliteStore {
         budget: Budget,
         cancelled: impl Fn() -> bool,
     ) -> Result<Page, Error> {
+        let deadline = Deadline::new(self.statement_deadline);
         let _guard = lock(&self.files);
         let empty = Page {
             records: Vec::new(),
@@ -556,8 +557,8 @@ impl SqliteStore {
             if !path.exists() {
                 continue;
             }
-            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            conn.busy_timeout(SEARCH_BUSY_TIMEOUT)?;
+            let conn = open_read_only(&path, &deadline)?;
+            deadline.arm();
             let mut select = conn.prepare(
                 "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
                     body, attributes, resource_attributes, trace_id, span_id, flags, rowid,
@@ -577,7 +578,10 @@ impl SqliteStore {
                 cursor_time,
                 cursor_rowid
             ])?;
-            while let Some(row) = rows.next()? {
+            while let Some(row) = {
+                deadline.arm();
+                rows.next()?
+            } {
                 if cancelled() {
                     return Ok(empty);
                 }
