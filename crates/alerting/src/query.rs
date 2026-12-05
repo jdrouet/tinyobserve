@@ -24,6 +24,12 @@ impl MonitorQuery {
         }
     }
 
+    /// Step width in nanoseconds, saturating. The evaluator reads exactly one Step, so this is its query range.
+    #[must_use]
+    pub fn step_nanos(&self) -> u64 {
+        self.step_secs().saturating_mul(1_000_000_000)
+    }
+
     /// Attribute keys that split the result into groups.
     #[must_use]
     pub fn by(&self) -> &[String] {
@@ -94,7 +100,7 @@ pub(crate) fn monitors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Monitor>, 
 
 #[cfg(test)]
 mod tests {
-    use tinyobserve_telemetry::{Aggregation, Quantile};
+    use tinyobserve_telemetry::{Aggregation, MAX_RANGE_NANOS, Quantile};
 
     use crate::Config;
 
@@ -300,7 +306,7 @@ threshold = 1.5
     #[test]
     fn a_bad_log_query_is_refused_by_validation() {
         type Case = (&'static str, fn(&mut LogMonitorQuery), &'static str);
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
             (
                 "service",
                 |q| q.service = Some(String::new()),
@@ -310,6 +316,11 @@ threshold = 1.5
             (
                 "step overflow",
                 |q| q.step_secs = u64::MAX,
+                "monitors[0].query.step_secs",
+            ),
+            (
+                "step over the longest range",
+                |q| q.step_secs = MAX_RANGE_NANOS / 1_000_000_000 + 1,
                 "monitors[0].query.step_secs",
             ),
             (

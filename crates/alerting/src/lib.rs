@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
-use tinyobserve_telemetry::{Aggregation, AnyValue, MetricQuery, Scalar};
+use tinyobserve_telemetry::{Aggregation, AnyValue, MAX_RANGE_NANOS, MetricQuery, Scalar};
 
 mod evaluate;
 mod evaluator;
@@ -336,8 +336,14 @@ impl Config {
             if m.query.step_secs() == 0 {
                 return Err(refuse(at("query.step_secs"), "must be at least 1"));
             }
-            if m.query.step_secs().checked_mul(1_000_000_000).is_none() {
-                return Err(refuse(at("query.step_secs"), "is too large"));
+            if m.query.step_nanos() > MAX_RANGE_NANOS {
+                return Err(refuse(
+                    at("query.step_secs"),
+                    format!(
+                        "must be at most {}, the longest query range",
+                        MAX_RANGE_NANOS / 1_000_000_000
+                    ),
+                ));
             }
             match &m.query {
                 MonitorQuery::Metrics(q) if q.metric.is_empty() => {
@@ -659,7 +665,7 @@ token_env = "HOOK_TOKEN"
     #[test]
     fn refuses_invalid_settings() {
         type Case = (&'static str, fn(&mut Config), &'static str);
-        let cases: [Case; 25] = [
+        let cases: [Case; 26] = [
             (
                 "monitor name",
                 |c| c.monitors[0].name.clear(),
@@ -776,6 +782,11 @@ token_env = "HOOK_TOKEN"
                 |c| metric_mut(c).step_secs = u64::MAX,
                 "monitors[0].query.step_secs",
             ),
+            (
+                "step over the longest range",
+                |c| metric_mut(c).step_secs = MAX_RANGE_NANOS / 1_000_000_000 + 1,
+                "monitors[0].query.step_secs",
+            ),
             ("topic", |c| ntfy(c).topic.clear(), "connectors[0].topic"),
             (
                 "empty token_env",
@@ -834,6 +845,13 @@ token_env = "HOOK_TOKEN"
     fn accepts_monitor_without_connectors() {
         let mut config = full();
         config.monitors[0].connectors.clear();
+        config.validate(env_ok).unwrap();
+    }
+
+    #[test]
+    fn accepts_the_longest_step() {
+        let mut config = full();
+        metric_mut(&mut config).step_secs = MAX_RANGE_NANOS / 1_000_000_000;
         config.validate(env_ok).unwrap();
     }
 
