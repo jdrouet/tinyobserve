@@ -14,7 +14,7 @@ The design follows `POST /api/logs/search` as it exists today:
 - Optional filters: `service` (exact match on the `service.name` resource attribute, case sensitive), `min_severity` (`trace`, `debug`, `info`, `warn`, `error`, `fatal`; records with severity number 0 never match), `text` (case-insensitive substring of the message body, only matches string bodies), `attributes` (exact match on a log or resource attribute; values are strings, booleans or numbers, and the JSON type matters).
 - `limit`: default 100, clamped to 1000. The page uses 100.
 - Results come newest first. `next_cursor` is `null` when nothing older matches. A page can hold fewer than `limit` records, or none at all, while `next_cursor` is still set.
-- Errors: `401` (plain text), `400` with `{"error": "..."}`, `503` with `Retry-After: 1` and one of "too many requests in flight", "storage is not available", "search timed out", and `500` "search failed".
+- Errors: `401` (plain text), `400` with `{"error": "..."}`, `503` with `Retry-After: 1` and one of "too many requests in flight", "storage is not available", "search timed out", "storage read timed out", and `500` "search failed".
 - Each log has `time_unix_nano` (string), `observed_time_unix_nano`, `severity_number`, `severity_text`, `body` (any JSON value or `null`), `attributes`, `resource_attributes`, `scope_name`, `scope_version`, `trace_id`, `span_id` (hex, may be empty) and `flags`.
 
 There is no endpoint that lists services. The service field therefore stays free text, with suggestions taken from results already loaded.
@@ -282,7 +282,7 @@ Error panels have a heading and one sentence. The heading is the same for every 
 
 | Cause | Sentence |
 |---|---|
-| `503` "search timed out" | "The search took too long. Try a shorter time range or add a filter." |
+| `503` "search timed out" or "storage read timed out" | "The search took too long. Try a shorter time range or add a filter." |
 | `503` "too many requests in flight" | "The server is busy with other searches. Try again in a moment." |
 | `503` "storage is not available" | "The log storage is not available. Check that tinyobserve is running correctly, then try again." |
 | `400` | "The server refused the search: {error from the response}." |

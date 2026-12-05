@@ -2976,6 +2976,32 @@ fn interrupted_statement_is_a_timeout() {
 }
 
 #[test]
+fn an_interrupted_log_search_is_a_timeout() {
+    let (jobs, _) = mpsc::channel(1);
+    let (reads, mut queue) = mpsc::channel(1);
+    let store = SqliteLogStore {
+        jobs,
+        reads,
+        data_dir: Arc::from(Path::new("/nonexistent")),
+    };
+    let mut pending = Box::pin(telemetry::LogStore::scan(&store, query(0, 100), 10, None));
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    let Ok(Read::Logs(.., reply)) = queue.try_recv() else {
+        panic!("expected a log read");
+    };
+    let _ = reply.send(Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+        None,
+    ))));
+    assert!(matches!(block_on(pending), Err(QueryError::TimedOut)));
+}
+
+#[test]
 fn an_interrupted_trace_read_times_out_and_the_reader_survives() {
     let r = attrs("svc");
     let dir = temp_dir("trace_reader_timeout");
@@ -3941,6 +3967,27 @@ fn an_interrupted_count_times_out_and_the_reader_survives() {
     assert!(matches!(err, QueryError::TimedOut));
     let empty = block_on(telemetry::MetricStore::names(&store, 5 * DAY, 6 * DAY, 10));
     assert!(empty.unwrap().is_empty());
+}
+
+#[test]
+fn an_interrupted_log_search_times_out_and_the_reader_survives() {
+    let dir = temp_dir("search_logs_timeout");
+    let store = SqliteLogStore::start_with(&dir, Duration::ZERO).unwrap();
+    let r = attrs("a");
+    append_logs(&store, (0..5000).map(|n| record(10 + n, &r)).collect());
+    let q = Query {
+        min_severity_number: Some(10),
+        ..query(0, DAY)
+    };
+    let result = block_on(telemetry::LogStore::scan(&store, q, 10, None));
+    assert!(matches!(result, Err(QueryError::TimedOut)));
+    let empty = block_on(telemetry::LogStore::scan(
+        &store,
+        query(5 * DAY, 6 * DAY),
+        10,
+        None,
+    ));
+    assert!(empty.unwrap().records.is_empty());
 }
 
 #[test]
