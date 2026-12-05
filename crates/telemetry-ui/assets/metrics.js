@@ -133,6 +133,8 @@ window.routeMetrics = (() => {
     } catch (err) {
       failed = true;
     }
+    // A concurrent tags or chart 401 may have shown the sign-in screen while this resumed.
+    if (controller.signal.aborted) return false;
     showView("metrics");
     counts.clear();
     for (const { name, series } of state.metrics) counts.set(name, (counts.get(name) || 0) + series);
