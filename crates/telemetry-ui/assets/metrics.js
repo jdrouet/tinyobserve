@@ -123,22 +123,16 @@ window.routeMetrics = (() => {
     let truncated = false;
     try {
       const body = { start_unix_nano: nanos(span[0]), end_unix_nano: nanos(span[1]) };
-      const response = await post("/api/metrics/names", body, controller.signal);
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
-        return false;
-      }
-      failed = !response.ok;
+      const result = await request("/api/metrics/names", body, controller.signal);
+      if (!result) return false;
+      failed = !!result.error;
       if (!failed) {
-        const data = await response.json();
-        state.metrics = data.metrics;
-        truncated = data.truncated;
+        state.metrics = result.data.metrics;
+        truncated = result.data.truncated;
       }
     } catch (err) {
-      if (controller.signal.aborted) return false;
       failed = true;
     }
-    if (controller.signal.aborted) return false;
     showView("metrics");
     counts.clear();
     for (const { name, series } of state.metrics) counts.set(name, (counts.get(name) || 0) + series);
@@ -230,22 +224,17 @@ window.routeMetrics = (() => {
     $("metrics-error-heading").focus();
   }
 
-  async function queryFailure(response, signal, sent) {
-    if (response.status === 400) {
-      const message = await errorMessage(response.clone());
-      if (signal.aborted) return;
-      const hit = FIELD_ERRORS.find(([needle]) => message.includes(needle));
-      if (hit) {
-        if (snapshot() === sent) {
-          fieldError($(hit[1]), $(hit[1] + "-error"), hit[2].replace("{}", () => message));
-          $(hit[1]).focus();
-        }
-        setStatus("The chart did not load.");
-        return;
+  function queryFailure(error, sent) {
+    const hit = error.status === 400 && FIELD_ERRORS.find(([needle]) => error.message.includes(needle));
+    if (hit) {
+      if (snapshot() === sent) {
+        fieldError($(hit[1]), $(hit[1] + "-error"), hit[2].replace("{}", () => error.message));
+        $(hit[1]).focus();
       }
+      setStatus("The chart did not load.");
+      return;
     }
-    const sentence = await failure(response, "query");
-    if (!signal.aborted) showPanel(sentence);
+    showPanel(failure(error, "query"));
   }
 
   let chart = null;
@@ -348,28 +337,24 @@ window.routeMetrics = (() => {
     $("tags-summary").textContent = "Loading tags…";
     $("tags-retry").onclick = () => runTags(query);
     const fail = (sentence) => {
-      if (controller.signal.aborted) return;
       $("tags-list").replaceChildren();
       $("tags-summary").textContent = "";
       $("tags-error-text").textContent = sentence;
       $("tags-error").hidden = false;
     };
     try {
-      const response = await post("/api/metrics/tags", { name, start_unix_nano, end_unix_nano }, controller.signal);
-      if (controller.signal.aborted) return;
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
-        return;
+      const result = await request("/api/metrics/tags", { name, start_unix_nano, end_unix_nano }, controller.signal, (data) => {
+        for (const t of data.tags) for (const v of t.values) exact(v, "value");
+      });
+      if (!result) return;
+      const { error } = result;
+      if (error) {
+        const many = error.status === 400 && error.message.includes("too many series");
+        return fail(many ? "This metric has too many Series or tag values to list over this range. Pick a shorter range." : failure(error, "query"));
       }
-      if (response.status === 400 && (await errorMessage(response.clone())).includes("too many series")) {
-        return fail("This metric has too many Series or tag values to list over this range. Pick a shorter range.");
-      }
-      if (!response.ok) return fail(await failure(response, "query"));
-      const data = parseExact(await response.text());
-      for (const t of data.tags) for (const v of t.values) exact(v, "value");
-      if (!controller.signal.aborted) renderTags(data, name);
+      renderTags(result.data, name);
     } catch (err) {
-      if (!controller.signal.aborted) fail(NETWORK_ERROR);
+      fail(NETWORK_ERROR);
     } finally {
       if (state.tags === controller) $("tags").setAttribute("aria-busy", "false");
     }
@@ -389,14 +374,10 @@ window.routeMetrics = (() => {
     setStatus("Loading chart…");
     if (tags) runTags(query);
     try {
-      const response = await post("/api/metrics/query", query.body, controller.signal);
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
-        return;
-      }
-      if (!response.ok) return await queryFailure(response, controller.signal, sent);
-      const data = parseExact(await response.text());
-      for (const g of data.groups) exactKeys(g.labels);
+      const result = await request("/api/metrics/query", query.body, controller.signal, reviveGroups);
+      if (!result) return;
+      if (result.error) return queryFailure(result.error, sent);
+      const { data } = result;
       if (data.groups.length) await Promise.all([load("/uplot.js", LIB_ERROR), load("/charts.js", LIB_ERROR)]);
       if (controller.signal.aborted) return;
       history.replaceState(null, "", "?" + query.url);

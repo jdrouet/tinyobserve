@@ -291,17 +291,13 @@ window.routeTraces = (() => {
       setStatus("Searching…");
     }
     try {
-      const response = await post("/api/traces/search", body, controller.signal);
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
+      const result = await request("/api/traces/search", body, controller.signal);
+      if (!result) return;
+      if (result.error) {
+        fail(failure(result.error), more);
         return;
       }
-      if (!response.ok) {
-        const sentence = await failure(response);
-        if (!controller.signal.aborted) fail(sentence, more);
-        return;
-      }
-      const data = await response.json();
+      const { data } = result;
       if (!more) {
         query = body;
         state.last = [millis(body.start_unix_nano), millis(body.end_unix_nano)];
@@ -311,7 +307,7 @@ window.routeTraces = (() => {
       }
       render(data, body, more);
     } catch (err) {
-      if (!controller.signal.aborted) fail(NETWORK_ERROR, more);
+      fail(NETWORK_ERROR, more);
     } finally {
       if (state.controller === controller) {
         loading = false;
@@ -670,12 +666,11 @@ window.routeTraces = (() => {
     (hit ? hit.li : $("trace-title")).focus();
   }
 
-  async function traceFailure(response) {
-    const message = await errorMessage(response);
-    if (response.status === 404) return NOT_FOUND;
-    if (response.status === 503 && ["query timed out", "storage read timed out"].includes(message)) return SLOW;
-    if (response.status === 503 && BUSY_SENTENCES[message]) return BUSY_SENTENCES[message];
-    if (response.status === 400) return `The server refused the request: ${message}.`;
+  function traceFailure({ status, message }) {
+    if (status === 404) return NOT_FOUND;
+    if (status === 503 && ["query timed out", "storage read timed out"].includes(message)) return SLOW;
+    if (status === 503 && BUSY_SENTENCES[message]) return BUSY_SENTENCES[message];
+    if (status === 400) return `The server refused the request: ${message}.`;
     return "The server could not open the trace. Check the tinyobserve logs, then try again.";
   }
 
@@ -716,23 +711,19 @@ window.routeTraces = (() => {
     $("trace-status").textContent = "Loading trace…";
     const mine = (controller = new AbortController());
     try {
-      const response = await post("/api/traces/get", { trace_id: id }, mine.signal);
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
+      const result = await request("/api/traces/get", { trace_id: id }, mine.signal, (data) => {
+        for (const s of data.spans) {
+          exactKeys(s.attributes, s.resource_attributes, ...s.events.map((e) => e.attributes), ...s.links.map((l) => l.attributes));
+        }
+      });
+      if (!result) return;
+      if (result.error) {
+        traceFail(traceFailure(result.error), result.error.status !== 404);
         return;
       }
-      if (!response.ok) {
-        const sentence = await traceFailure(response);
-        if (!mine.signal.aborted) traceFail(sentence, response.status !== 404);
-        return;
-      }
-      const data = parseExact(await response.text());
-      for (const s of data.spans) {
-        exactKeys(s.attributes, s.resource_attributes, ...s.events.map((e) => e.attributes), ...s.links.map((l) => l.attributes));
-      }
-      draw(data);
+      draw(result.data);
     } catch (err) {
-      if (!mine.signal.aborted) traceFail(NETWORK_ERROR, true);
+      traceFail(NETWORK_ERROR, true);
     }
   }
 

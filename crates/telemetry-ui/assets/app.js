@@ -531,10 +531,9 @@ async function errorMessage(response) {
   }
 }
 
-async function failure(response, noun = "search") {
-  const message = await errorMessage(response);
-  if (response.status === 503 && BUSY_SENTENCES[message]) return BUSY_SENTENCES[message];
-  if (response.status === 400) return `The server refused the ${noun}: ${message}.`;
+function failure({ status, message }, noun = "search") {
+  if (status === 503 && BUSY_SENTENCES[message]) return BUSY_SENTENCES[message];
+  if (status === 400) return `The server refused the ${noun}: ${message}.`;
   return `The server could not run the ${noun}. Check the tinyobserve logs, then try again.`;
 }
 
@@ -603,6 +602,37 @@ async function post(url, body, signal) {
   return send();
 }
 
+// Resolves to null when the request was replaced or ended the session: the caller ignores it.
+async function request(path, body, signal, revive) {
+  try {
+    const response = await post(path, body, signal);
+    if (signal.aborted) return null;
+    if (response.status === 401) {
+      showSignin(flag() ? SESSION_ENDED : "");
+      return null;
+    }
+    const result = response.ok
+      ? { data: revive ? parseExact(await response.text()) : await response.json() }
+      : { error: { status: response.status, message: await errorMessage(response) } };
+    if (result.data) revive?.(result.data);
+    return signal.aborted ? null : result;
+  } catch (err) {
+    if (signal.aborted) return null;
+    throw err;
+  }
+}
+
+function reviveLogs(data) {
+  for (const log of data.logs) {
+    exact(log, "body");
+    exactKeys(log.attributes, log.resource_attributes);
+  }
+}
+
+function reviveGroups(data) {
+  for (const group of data.groups) exactKeys(group.labels);
+}
+
 async function search(more = false) {
   const body = more ? { ...state.query, cursor: state.cursor } : readFilters();
   if (!body || (more && (state.loading || state.cursor === null))) return;
@@ -623,22 +653,14 @@ async function search(more = false) {
     setStatus("Searching…");
   }
   try {
-    const response = await post("/api/logs/search", body, controller.signal);
-    if (response.status === 401) {
-      showSignin(flag() ? SESSION_ENDED : "");
-      return;
-    }
+    const result = await request("/api/logs/search", body, controller.signal, reviveLogs);
+    if (!result) return;
     showView("logs");
-    if (!response.ok) {
-      const sentence = await failure(response);
-      if (!controller.signal.aborted) showError(sentence, more);
+    if (result.error) {
+      showError(failure(result.error), more);
       return;
     }
-    const data = parseExact(await response.text());
-    for (const log of data.logs) {
-      exact(log, "body");
-      exactKeys(log.attributes, log.resource_attributes);
-    }
+    const { data } = result;
     if (!more) {
       state.query = body;
       state.last = [millis(body.start_unix_nano), millis(body.end_unix_nano)];
@@ -647,7 +669,6 @@ async function search(more = false) {
     }
     render(data, body, more);
   } catch (err) {
-    if (controller.signal.aborted) return;
     showView("logs");
     showError(NETWORK_ERROR, more);
   } finally {
