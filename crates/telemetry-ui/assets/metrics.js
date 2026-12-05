@@ -22,6 +22,7 @@ window.routeMetrics = (() => {
     return `${n} ${unit}${n === 1 ? "" : "s"}`;
   }
 
+  const MAX_TAGS = 50;
   const STEP_HINT = "Use a step at least as long as the collection interval, often 1 minute.";
   const AGG_ERROR = "Error: This metric can't use this aggregation (server said: {}). Pick another one.";
   const FIELD_ERRORS = [
@@ -316,14 +317,17 @@ window.routeMetrics = (() => {
   }
 
   function renderTags(data, name) {
-    const items = data.tags.map(tagItem);
-    $("tags-list").replaceChildren(...items);
+    const count = data.tags.length;
+    const more = count - MAX_TAGS;
+    $("tags-list").replaceChildren(...data.tags.slice(0, MAX_TAGS).map(tagItem));
+    $("tags-more").hidden = more <= 0;
+    $("tags-more").textContent = `and ${more.toLocaleString("en-US")} more ${more === 1 ? "key" : "keys"}`;
     const total = data.series.toLocaleString("en-US");
     const where = `of ${name} in this time range`;
     $("tags-summary").textContent = !data.series
       ? `No Series ${where}.`
-      : items.length
-        ? `${total} Series ${where}, ${items.length} ${items.length === 1 ? "tag" : "tags"}.`
+      : count
+        ? `${total} Series ${where}, ${count} ${count === 1 ? "tag" : "tags"}.`
         : `${total} Series ${where}. This metric has no tags.`;
     syncPressed();
   }
@@ -340,6 +344,7 @@ window.routeMetrics = (() => {
     $("tags-retry").onclick = () => runTags(query);
     const fail = (sentence) => {
       $("tags-list").replaceChildren();
+      $("tags-more").hidden = true;
       $("tags-summary").textContent = "";
       $("tags-error-text").textContent = sentence;
       $("tags-error").hidden = false;

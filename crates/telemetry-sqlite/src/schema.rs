@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS points(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS points_series_time ON points(series, time);";
 
+// Run after METRICS_SCHEMA, and alone on day files written before the index existed.
+pub(crate) const SERIES_NAME_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS series_name ON series(name);";
+
 // Attributes are high cardinality, so they are stored but not indexed.
 pub(crate) const TRACES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS spans(
     trace_id BLOB NOT NULL,

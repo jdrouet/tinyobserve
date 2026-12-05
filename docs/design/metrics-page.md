@@ -469,6 +469,7 @@ narrow (320 px)
 - Values: a `<table class="tag-values">` inside the details, reusing the `.table-box` cell rules (`--space-1` `--space-3` padding, `--color-border` bottom line, `--text-small`, `--font-mono` cells). Columns "Value" (left aligned, `white-space: normal; overflow-wrap: anywhere`) and "Series" (right aligned, numbers grouped as "1,204"). The table is `width: auto` with no scroll box: the value column wraps, so it never needs one. `<caption class="visually-hidden">` reads "Values of k8s.pod.name".
 - Value text: a string as is, an empty string as `(empty)` in `--color-text-muted`, an Int as its digits (`9007199254740993`), a Double that is a whole number with `.0` (`1.0`), any other JSON value as its JSON text.
 - More than 20 values: the 20 rows, then `<p class="hint">and 37 more</p>` under the table, where 37 is the distinct count minus 20. With 20 values or fewer there is no such line.
+- More than 50 tags: the first 50, then `<p class="hint" id="tags-more">and 4 more keys</p>` under the list (singular "key" for 1). The summary counts all tags. While loading it dims with the list; on failure it is hidden.
 
 ### States
 
@@ -538,6 +539,7 @@ Always-loaded assets were at 47,223 of 61,440 B, `metrics.js` at 15,188 of 20,48
 9. Light and dark themes both meet the README contrast table. Kinds are told apart by text only.
 10. With the keyboard alone, every tag opens. A screen reader hears the summary line when it changes.
 11. The asset budget test still passes.
+12. A metric with 54 tags lists 50 and then "and 4 more keys", and the summary says "54 tags". A metric with 50 tags or fewer shows no such line.
 
 ### Open questions (not blocking)
 

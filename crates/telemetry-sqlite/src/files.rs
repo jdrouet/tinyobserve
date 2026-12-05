@@ -3,13 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use tokio::sync::oneshot;
 
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name, day_of};
-use crate::schema::{BATCHES_SCHEMA, METRICS_SCHEMA, SCHEMA, TRACES_SCHEMA};
+use crate::schema::{BATCHES_SCHEMA, METRICS_SCHEMA, SCHEMA, SERIES_NAME_INDEX, TRACES_SCHEMA};
 use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
 use tinyobserve_telemetry::{self as telemetry, Signal};
 
@@ -183,6 +183,13 @@ pub(crate) fn lock(files: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
     files.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(conn)
+}
+
 impl SqliteStore {
     pub fn open(data_dir: &Path) -> Result<Self, Error> {
         let root = data_dir.to_owned();
@@ -314,6 +321,52 @@ impl SqliteStore {
         Ok(DroppedOldest::Day(oldest))
     }
 
+    // Day files written before the index existed get it here, once; ADR 0031.
+    pub(crate) fn index_old_series(&self) {
+        let dir = self.root.join(Signal::Metrics.as_str());
+        let days = match owned_days(&dir, u64::MAX) {
+            Ok(days) => days,
+            Err(err) => {
+                eprintln!("Series name index failed: {err}");
+                return;
+            }
+        };
+        let mut added = 0;
+        for (index, owned) in days {
+            if !owned.contains(&MAIN_EXT) {
+                continue;
+            }
+            let _guard = lock(&self.files);
+            match self.index_series_of(index) {
+                Ok(true) => added += 1,
+                Ok(false) => {}
+                Err(err) => eprintln!(
+                    "Series name index failed for metrics day file {}: {err}",
+                    day_name(index)
+                ),
+            }
+        }
+        if added > 0 {
+            eprintln!("Series name index added to metrics day files: {added}");
+        }
+    }
+
+    // Caller holds the files lock. Never creates the file.
+    fn index_series_of(&self, index: u64) -> Result<bool, Error> {
+        let path = self.path(Signal::Metrics, &day_name(index));
+        let conn = open_writer(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let has_index = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'series_name')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if has_index {
+            return Ok(false);
+        }
+        conn.execute_batch(SERIES_NAME_INDEX)?;
+        Ok(true)
+    }
+
     // Sidecars left by a deleted day would be replayed into a fresh file of the same name.
     fn clear_stale_sidecars(main: &Path) -> Result<(), Error> {
         match fs::symlink_metadata(main) {
@@ -355,10 +408,14 @@ impl SqliteStore {
         let _guard = lock(&files);
         let path = self.path(signal, day);
         Self::clear_stale_sidecars(&path)?;
-        let conn = Connection::open(path)?;
-        conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
+        let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
+        // The index is an optimisation and never blocks a write.
+        if signal == Signal::Metrics
+            && let Err(err) = conn.execute_batch(SERIES_NAME_INDEX)
+        {
+            eprintln!("Series name index failed for metrics day file {day}: {err}");
+        }
         conn.execute_batch(BATCHES_SCHEMA)?;
         self.connections.insert(key, conn);
         Ok(())
