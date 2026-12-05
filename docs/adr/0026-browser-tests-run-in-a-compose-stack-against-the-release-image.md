@@ -2,26 +2,22 @@
 
 Amended by ADR 0029: the one command is now scripts/e2e.sh, and CI builds the image with a layer cache before running it.
 
+Note: reworded for the three-service stack (#366); the decision is unchanged.
+
 Amends points 1 and 3 of ADR 0020. The browser tests no longer run against host-built binaries, and the seed is no longer a Rust example.
 
-Note: the stack now has a third service, `collector`, a pinned OpenTelemetry Collector that sends logs, metrics and traces to tinyobserve for e2e/tests/collector.spec.js (story #337). It joins as point 3 describes and keeps the one command.
+One command runs the suite locally and in CI. This ADR chose `E2E_USER="$(id -u):$(id -g)" docker compose -f e2e/compose.yaml up --build --exit-code-from playwright`; ADR 0029 replaced it with `scripts/e2e.sh up --build --exit-code-from playwright`.
 
-Note: the MCP Inspector named in point 3 is not a service. A one-shot container would abort `up --exit-code-from` for the reason point 2 gives, so e2e/tests/mcp.spec.js runs the pinned Inspector CLI inside `playwright` against /mcp (story #338).
-
-Note: the builder keeps the cargo registry and target directory in BuildKit cache mounts (#367). A persistent local builder reuses compiled dependencies after a source edit; CI runners start cold.
-
-One command runs the suite locally and in CI: `E2E_USER="$(id -u):$(id -g)" docker compose -f e2e/compose.yaml up --build --exit-code-from playwright`.
-
-1. **One stack.** `e2e/compose.yaml` holds two services. `tinyobserve` is built from the release Dockerfile, on its builder path. It is a build from source, not the bytes of the release job. `playwright` runs Playwright Test in the official image. The image tag is pinned to the `@playwright/test` version, and CI checks that they match.
+1. **One stack.** `e2e/compose.yaml` holds three services. `tinyobserve` is built from the release Dockerfile, on its builder path. It is a build from source, not the bytes of the release job. `collector` runs a pinned OpenTelemetry Collector that sends logs, metrics and traces to tinyobserve for e2e/tests/collector.spec.js (story #337). `playwright` runs Playwright Test in the official image. The image tag is pinned to the `@playwright/test` version, and CI checks that they match.
 2. **Seeding in the suite.** The first test polls read-only probes until tinyobserve answers. It then posts each OTLP Batch once, through the real ingest path, and requires 200 with an empty body. An empty body means the whole Batch was accepted. A separate seed service is not used, because `up --exit-code-from` aborts the stack when any container exits.
-3. **The default network.** The services share the Compose default network, and Playwright reaches tinyobserve by its service name. The e2e config listens on `0.0.0.0` and no port is published on the host. Later services, such as a Collector or the MCP Inspector, join the same way.
+3. **The default network.** The services share the Compose default network, and Playwright reaches tinyobserve by its service name. The e2e config listens on `0.0.0.0` and no port is published on the host. The Collector joins the same way. The MCP Inspector is not a service: a one-shot container would abort `up --exit-code-from` for the reason point 2 gives, so e2e/tests/mcp.spec.js runs the pinned Inspector CLI inside `playwright` against /mcp (story #338).
 4. **Fresh data.** The data directory is a tmpfs, so every start begins empty.
 
 Consequences:
 
-- Every CI run compiles the release workspace in the Alpine builder, with no layer cache. The duration is still to be measured.
+- The builder keeps the cargo registry and target directory in BuildKit cache mounts (#367), so a persistent local builder reuses compiled dependencies after a source edit. Cache mounts are not exported, so CI compiles cold whenever the builder layers miss the ADR 0029 layer cache.
 - Contributors need Docker only. They need no Rust toolchain, and the host glibc no longer matters.
-- Every `docker compose` command for this file needs `E2E_USER`, because Compose interpolates it for all commands.
+- Every `docker compose` command for this file needs `E2E_USER`, because Compose interpolates it for all commands. scripts/e2e.sh sets it (ADR 0029).
 - The suite sees the same binary layout, user and config path as an installed container.
 
 ## Considered Options
