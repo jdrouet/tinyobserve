@@ -20,8 +20,12 @@ test("seed the server", async ({ request }) => {
     headers: { authorization: "Bearer e2e-api-token" },
     data: { trace_id: SEEDED_TRACE_ID },
   });
+  expect(res.status(), "traces/get answered 401 to the e2e API token").not.toBe(401);
   expect([200, 404], "traces/get status before seeding").toContain(res.status());
   if (res.status() === 200) {
+    // The oldest seeded log leaves the 1h views about 46 min after seeding.
+    const age = Date.now() - Number(BigInt((await res.json()).start_unix_nano) / 1_000_000n);
+    expect(age, "the seed is over 30 min old: run scripts/e2e.sh down and start a fresh stack").toBeLessThan(30 * 60_000);
     console.log("seed skipped: the seeded trace is already stored");
     return;
   }
