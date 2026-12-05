@@ -1,5 +1,7 @@
 # Summaries are their own metric kind
 
+Amended by ADR 0030: histogram points with NaN, infinite or not strictly ascending bounds are set aside too, as `invalid_bucket_bounds`.
+
 Amends ADR 0005 and ADR 0014. OTLP summaries were set aside, so a Go or Prometheus-bridged service lost them. They are now stored (story #238, decision #86).
 
 1. **A fourth kind.** A Summary is a Series kind with stored discriminant 4 and temporality 0. A Point holds one blob in the layout of the OTLP `SummaryDataPoint`: count, sum and the `(quantile, value)` pairs as sent. Count and sum are cumulative, since OTLP summaries have no temporality.
