@@ -41,10 +41,11 @@ test("integer log bodies and nested values above 2^53 show exactly", async ({ pa
   const item = (text) => logs.getByRole("listitem").filter({ hasText: text });
 
   await expect(item("9007199254740999")).toHaveCount(1);
-  const production = item("9007199254740997");
+  await expect(item("9007199254741000")).toHaveCount(0);
+  const production = item("9007199254741001");
   await expect(production).toHaveCount(1);
   await production.click();
-  await expect(production.getByText("9007199254740997", { exact: true })).toHaveCount(2);
+  await expect(production.getByText("9007199254741001", { exact: true })).toHaveCount(2);
   await expect(production.getByText(/9007199254740995/)).toBeVisible();
   await expect(item('{"n":9007199254740995}')).toHaveCount(1);
 });

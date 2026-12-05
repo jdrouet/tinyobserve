@@ -100,7 +100,7 @@ function logsFor(now, env, parity) {
     ["order.id", id],
   ];
   records.push(
-    logRecord(now - 6n * MIN, 9, "INFO", production ? 9_007_199_254_740_997n : 9_007_199_254_740_999n, [
+    logRecord(now - 6n * MIN, 9, "INFO", production ? 9_007_199_254_741_001n : 9_007_199_254_740_999n, [
       ...ints,
       ["ids", [9_007_199_254_740_995n]],
     ]),
