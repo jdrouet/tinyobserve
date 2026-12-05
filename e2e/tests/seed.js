@@ -37,6 +37,7 @@ const message = (field, parts) => bytes(field, cat(parts));
 function anyValue(value) {
   if (typeof value === "string") return bytes(1, text.encode(value));
   if (typeof value === "bigint") return varintField(3, value);
+  if (value instanceof Uint8Array) return bytes(7, value);
   if (Array.isArray(value)) return message(5, value.map((item) => message(1, [anyValue(item)])));
   if (value.kv) return message(6, attributes(1, value.kv));
   return double(4, value.double);
@@ -205,7 +206,12 @@ export function metricsBatch(now) {
       latency("/pay", 0.2),
       depth,
       gc,
-      flagged("on", 9_007_199_254_740_993n, [["ids", [9_007_199_254_740_995n]]]),
+      flagged("on", 9_007_199_254_740_993n, [
+        ["ids", [9_007_199_254_740_995n]],
+        ["digest", hexBytes("ab01")],
+        ["blob", new Uint8Array()],
+        ["note", ""],
+      ]),
       ratio(dbl(1.0)),
       wide,
     ]),
