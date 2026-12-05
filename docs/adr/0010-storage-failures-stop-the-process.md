@@ -2,6 +2,8 @@
 
 Amended by ADR 0016: a retry does not store again the rows a day file already committed, except records stored with a receipt time.
 
+Note: `run` also watches the Alert evaluator, the notification task, the self-metrics task and the reload task (#431). When one of them stops unexpectedly, tinyobserve logs `error: evaluator task stopped`, `error: notification task stopped`, `error: self-metrics task stopped` or `error: reload task stopped` and exits with status 1. Once tinyobserve is serving, every exit with status 1, a storage thread stop included, waits at most 5 seconds for blocking work, such as a reload stuck reading its config file.
+
 A Batch is acknowledged with 200 only after its transaction is committed. When storage fails, tinyobserve refuses the Batch and, if a storage thread dies, exits so that the service manager brings it back with fresh threads.
 
 1. **Durable before acknowledged.** Each day file uses WAL and `synchronous=FULL`. The `storage-writer` thread commits a Batch and only then answers the request. Its queue holds `QUEUE_DEPTH` (4) jobs. A full queue or a stopped writer is `StorageUnavailable`, and a failed write is `WriteFailed`. Both reply 503 with OTLP code 14 and `Retry-After: 1`, so the collector retries from its sending queue.
