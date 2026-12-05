@@ -276,6 +276,20 @@ fn a_retried_batch_stores_each_timeless_log_once() {
 }
 
 #[test]
+fn a_late_retry_with_duplicates_stores_one_more_timeless_row() {
+    let dir = temp_dir("write_late_retry_duplicates");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let records = [log(10), timeless("x"), timeless("x")];
+    store.append_received(&records, RECEIVED).unwrap();
+    store
+        .append_received(&records, RECEIVED + 61 * SEC)
+        .unwrap();
+    let conn = day_conn(&store, Signal::Logs, 0);
+    assert_eq!(timed_and_timeless(&conn), (1, 2));
+    assert_eq!(count(&conn, "receipts"), 2);
+}
+
+#[test]
 fn a_mixed_batch_keeps_input_order_for_equal_times() {
     let dir = temp_dir("write_mixed_order");
     let mut store = SqliteStore::open(&dir).unwrap();
