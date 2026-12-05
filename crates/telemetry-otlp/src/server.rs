@@ -730,73 +730,77 @@ mod tests {
         assert!(logged.len() <= MAX_NAMED_SET_ASIDE);
     }
 
+    type Wrap = fn(Result<u64, IngestError>) -> Reply;
+
+    fn is_protobuf_ok(reply: &Reply) -> bool {
+        reply.status() == StatusCode::OK && reply.headers()[CONTENT_TYPE] == PROTOBUF
+    }
+
+    #[test]
+    fn each_reply_is_an_empty_ok_or_a_refusal_without_partial_success() {
+        for reply in [
+            logs_reply(Ok(0)),
+            traces_reply(Ok(0), 0),
+            metrics_reply(Ok(0), 0),
+        ] {
+            assert!(is_protobuf_ok(&reply));
+            assert!(reply.headers().get(RETRY_AFTER).is_none());
+            assert!(body_of(reply).is_empty());
+        }
+        let wrappers: [(&str, Wrap); 3] = [
+            ("logs", logs_reply),
+            ("traces", |r| traces_reply(r, 3)),
+            ("metrics", |r| metrics_reply(r, 3)),
+        ];
+        for (signal, wrap) in wrappers {
+            let refusals = [
+                (
+                    IngestError::StorageUnavailable,
+                    "1",
+                    "writer is not available",
+                ),
+                (IngestError::WriteFailed("x".into()), "1", "write failed"),
+                (IngestError::DiskFull, "10", "disk is above its cap"),
+            ];
+            for (error, retry, message) in refusals {
+                let reply = wrap(Err(error));
+                assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE, "{signal}");
+                assert_eq!(reply.headers()[CONTENT_TYPE], PROTOBUF, "{signal}");
+                assert_eq!(retry_after(&reply), retry, "{signal}");
+                let status = Status::decode(body_of(reply).as_slice()).unwrap();
+                let expected = Status {
+                    code: 14,
+                    message: message.to_owned(),
+                };
+                assert_eq!(status, expected, "{signal}");
+            }
+        }
+    }
+
     #[test]
     fn set_aside_points_are_reported_as_a_partial_success() {
         let reply = metrics_reply(Ok(0), 3);
-        assert_eq!(reply.status(), StatusCode::OK);
-        assert_eq!(reply.headers()[CONTENT_TYPE], PROTOBUF);
+        assert!(is_protobuf_ok(&reply));
         let response = ExportMetricsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
         assert_eq!(partial.rejected_data_points, 3);
-        assert!(!partial.error_message.is_empty());
-    }
-
-    #[test]
-    fn nothing_set_aside_is_an_empty_ok() {
-        let reply = metrics_reply(Ok(0), 0);
-        assert_eq!(reply.status(), StatusCode::OK);
-        assert!(body_of(reply).is_empty());
-    }
-
-    #[test]
-    fn a_failed_commit_never_reports_a_partial_success() {
-        let reply = metrics_reply(Err(IngestError::DiskFull), 3);
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(retry_after(&reply), "10");
+        assert_eq!(
+            partial.error_message,
+            "set aside 3 data points: 3 are exponential histograms, which are not supported"
+        );
     }
 
     #[test]
     fn set_aside_spans_are_reported_as_a_partial_success() {
-        let reply = traces_reply(Ok(0), 3);
-        assert_eq!(reply.status(), StatusCode::OK);
-        assert_eq!(reply.headers()[CONTENT_TYPE], PROTOBUF);
+        let reply = traces_reply(Ok(2), 3);
+        assert!(is_protobuf_ok(&reply));
         let response = ExportTraceServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
-        assert_eq!(partial.rejected_spans, 3);
-        assert!(!partial.error_message.is_empty());
-    }
-
-    #[test]
-    fn no_spans_set_aside_is_an_empty_ok() {
-        let reply = traces_reply(Ok(0), 0);
-        assert_eq!(reply.status(), StatusCode::OK);
-        assert!(body_of(reply).is_empty());
-    }
-
-    #[test]
-    fn a_failed_span_commit_never_reports_a_partial_success() {
-        let reply = traces_reply(Err(IngestError::DiskFull), 3);
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(retry_after(&reply), "10");
-    }
-
-    #[test]
-    fn disk_full_is_503_with_a_longer_retry() {
-        let reply = ingest_reply(Err(IngestError::DiskFull));
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(retry_after(&reply), "10");
-    }
-
-    #[test]
-    fn other_storage_errors_keep_the_short_retry() {
-        for err in [
-            IngestError::StorageUnavailable,
-            IngestError::WriteFailed("x".into()),
-        ] {
-            let reply = ingest_reply(Err(err));
-            assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(retry_after(&reply), "1");
-        }
+        assert_eq!(partial.rejected_spans, 5);
+        assert_eq!(
+            partial.error_message,
+            "set aside 5 spans: 3 have a missing or invalid trace or span ID; 2 have a timestamp older than the retention or more than 1h in the future"
+        );
     }
 
     #[test]
@@ -825,6 +829,7 @@ mod tests {
     #[test]
     fn the_message_names_every_non_zero_reason() {
         let reply = metrics_reply(Ok(2), 3);
+        assert!(is_protobuf_ok(&reply));
         let response = ExportMetricsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
         assert_eq!(partial.rejected_data_points, 5);
@@ -838,6 +843,7 @@ mod tests {
     #[test]
     fn a_zero_reason_is_left_out_of_the_message() {
         let reply = traces_reply(Ok(2), 0);
+        assert!(is_protobuf_ok(&reply));
         let response = ExportTraceServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
         assert_eq!(partial.rejected_spans, 2);
@@ -850,13 +856,26 @@ mod tests {
     #[test]
     fn out_of_window_logs_are_reported_as_a_partial_success() {
         let reply = logs_reply(Ok(4));
-        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(is_protobuf_ok(&reply));
         let response = ExportLogsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
-        assert_eq!(response.partial_success.unwrap().rejected_log_records, 4);
-        let reply = logs_reply(Ok(0));
-        assert!(body_of(reply).is_empty());
-        let reply = logs_reply(Err(IngestError::DiskFull));
-        assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let partial = response.partial_success.unwrap();
+        assert_eq!(partial.rejected_log_records, 4);
+        assert_eq!(
+            partial.error_message,
+            "set aside 4 log records: 4 have a timestamp older than the retention or more than 1h in the future"
+        );
+    }
+
+    #[test]
+    fn a_total_above_i64_max_is_clamped_but_shown_in_full() {
+        let parts = [(i64::MAX.unsigned_abs(), "a"), (1, "b")];
+        assert_eq!(
+            partial_success(Signal::Metrics, &parts),
+            Some((
+                i64::MAX,
+                "set aside 9223372036854775808 data points: 9223372036854775807 a; 1 b".to_owned()
+            ))
+        );
     }
 
     #[test]
