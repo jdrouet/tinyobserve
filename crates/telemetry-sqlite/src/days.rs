@@ -1,6 +1,36 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use crate::NANOS_PER_DAY;
+
+/// A non-empty half-open time range clamped to what a day file can hold, so `start <= last <= i64::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Window {
+    start: u64,
+    last: u64,
+}
+
+impl Window {
+    /// `None` when no storable time lies in `range`.
+    pub(crate) fn new(range: Range<u64>) -> Option<Self> {
+        let end = range.end.min(i64::MAX as u64 + 1);
+        (range.start < end).then(|| Self {
+            start: range.start,
+            last: end - 1,
+        })
+    }
+
+    pub(crate) fn days(self) -> RangeInclusive<u64> {
+        self.start / NANOS_PER_DAY..=self.last / NANOS_PER_DAY
+    }
+
+    pub(crate) fn sql(self) -> (i64, i64) {
+        (self.start.cast_signed(), self.last.cast_signed())
+    }
+
+    pub(crate) fn last(self) -> u64 {
+        self.last
+    }
+}
 
 pub(crate) fn day(time_unix_nano: u64) -> String {
     day_name(time_unix_nano / NANOS_PER_DAY)

@@ -11,7 +11,7 @@ use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name};
 use crate::schema::{BATCHES_SCHEMA, METRICS_SCHEMA, SCHEMA, TRACES_SCHEMA};
 use crate::{
-    Dropped, DroppedOldest, Error, Job, NANOS_PER_DAY, Read, STATEMENT_DEADLINE, SqliteLogStore,
+    Dropped, DroppedOldest, Error, Job, NANOS_PER_DAY, STATEMENT_DEADLINE, SqliteLogStore,
     SqliteStore,
 };
 use tinyobserve_telemetry::{self as telemetry, Signal};
@@ -54,7 +54,7 @@ impl telemetry::PartitionStore for SqliteLogStore {
 
 impl telemetry::StoredSize for SqliteLogStore {
     async fn stored_bytes(&self) -> Result<[u64; 3], telemetry::QueryError> {
-        self.ask(Read::StoredBytes).await?
+        self.read(|reader, _| reader.stored_bytes()).await
     }
 }
 
