@@ -9,7 +9,7 @@ One of the three kinds of telemetry: logs, metrics or traces.
 _Avoid_: data type, telemetry type
 
 **Batch**:
-One OTLP export request for one Signal. A Batch is acknowledged only after its data is durably stored. A retried Batch is stored once: rows a day file already committed for it are skipped. Log records, metric points and spans that cannot be stored are set aside and counted in a 200 reply: a metric kind that is not supported, a histogram whose bucket bounds are NaN, infinite or not strictly ascending, a missing or invalid span ID, or a timestamp older than the Retention of its Signal or more than 1 hour in the future.
+One OTLP export request for one Signal. A Batch is acknowledged only after its data is durably stored. A retried Batch is stored once: rows a day file already committed for it are skipped. Identical log records with no time that arrive within 60 seconds of each other are the same delivery and are stored once. A retry later than 60 seconds stores them again, and a retry whose such records cross midnight UTC stores its timed rows again (ADR 0032). Log records, metric points and spans that cannot be stored are set aside and counted in a 200 reply: a metric kind that is not supported, a histogram whose bucket bounds are NaN, infinite or not strictly ascending, a missing or invalid span ID, or a timestamp older than the Retention of its Signal or more than 1 hour in the future.
 _Avoid_: payload, chunk
 
 **Query**:

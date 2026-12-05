@@ -633,9 +633,9 @@ impl<S: TraceStore> Ingest<S> {
 }
 
 impl<S: LogStore> Ingest<S> {
-    /// Fills a zero time from the observed time, leaving the store to give a still-zero time
-    /// `received_unix_nano`, sets aside records outside the retention window or with an observed time above `i64::MAX`, then appends. Returns how many records were set aside.
-    /// Empty input is a no-op.
+    /// Fills a zero time from the observed time, and the store gives a still-zero time `received_unix_nano`.
+    /// Sets aside records outside the retention window (checked at the receipt time for a zero time)
+    /// or with an observed time above `i64::MAX`, then appends. Returns how many were set aside. Empty input is a no-op.
     pub async fn logs(
         &self,
         records: Vec<LogRecord>,
