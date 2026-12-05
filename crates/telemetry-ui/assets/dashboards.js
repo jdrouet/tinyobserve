@@ -304,7 +304,10 @@ window.routeDashboards = (() => {
     const response = await fetchPanel(p, "/api/logs/search", request, signal, "search");
     if (typeof response === "string") return response;
     const data = parseExact(await response.text());
-    for (const log of data.logs) exactKeys(log.attributes, log.resource_attributes);
+    for (const log of data.logs) {
+      exact(log, "body");
+      exactKeys(log.attributes, log.resource_attributes);
+    }
     if (signal.aborted) return "aborted";
     if (!data.logs.length) {
       p.notice.lastChild.textContent = `Nothing matches between ${between(nanos(win.start), nanos(win.end))}. Try a wider time range.`;

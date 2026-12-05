@@ -2,7 +2,7 @@
 
 Amends ADR 0020: the browser tests are no longer limited to Chromium.
 
-Note: Group labels, log details and trace details read integers through the same source-text reader. Below the floor they show a value beyond 2^53 rounded.
+Note: Group labels, log details and trace details read integers through the same source-text reader. Below the floor they show a value beyond 2^53 rounded. Log bodies and nested array or map values go through it too; their JSON text uses `JSON.rawJSON`, which ships together with reviver source text. The floor is unchanged.
 
 The web UI supports the current stable Firefox and Chrome. Safari and mobile browser engines are not supported: they are not tested and no fix is promised (decision on #311).
 
