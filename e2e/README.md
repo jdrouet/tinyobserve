@@ -8,7 +8,7 @@ This builds tinyobserve from the release Dockerfile, starts it, and runs the sui
 
 - `E2E_USER` keeps node_modules and test-results owned by you. Compose cannot run `id` itself.
 - `--build` rebuilds the image, so an edit to the source or to crates/telemetry-ui/assets is picked up.
-- The Playwright image tag in compose.yaml must match `@playwright/test` in package.json. CI checks it. Bump both together.
+- The Playwright image tag in compose.yaml must match `@playwright/test` in package.json. CI checks it. Bump both together. Both images are pinned by digest: a bump takes the new index digest from `docker buildx imagetools inspect <image>:<tag>`.
 
 Clean up with the same prefix, because Compose reads `E2E_USER` for every command:
 
@@ -22,7 +22,7 @@ The `collector` service runs a pinned OpenTelemetry Collector (contrib). It read
 
 - It is its own Playwright project and does not depend on the seed, so an ingest break still names the failing signal.
 - The fixture has no timestamps on purpose: tinyobserve stamps the receive time.
-- To test a newer Collector, bump the image tag in compose.yaml.
+- To test a newer Collector, change its tag and digest in compose.yaml and check that the alpha `otlp_json_file` receiver still exists and behaves the same.
 
 tests/mcp.spec.js runs the pinned MCP Inspector CLI from the `playwright` service against /mcp. It checks each tool's input schema and each call's arguments against it with the pinned Ajv (JSON Schema 2020-12), then lists and calls every tool on the seeded data. Each test is named after its tool.
 

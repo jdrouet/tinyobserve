@@ -12,14 +12,16 @@ services:
       - /var/lib/tinyobserve:uid=10001,gid=10001,mode=0700
 
   collector:
-    image: otel/opentelemetry-collector-contrib:0.165.0
+    # The otlp_json_file receiver is alpha: on an upgrade, check it still
+    # exists and behaves the same.
+    image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
     volumes:
       - ./collector:/etc/otelcol-contrib:ro
     depends_on:
       - tinyobserve
 
   playwright:
-    image: mcr.microsoft.com/playwright:v1.65.2-noble
+    image: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     init: true
     ipc: host
     user: ${E2E_USER:?set E2E_USER to "$$(id -u):$$(id -g)"}
