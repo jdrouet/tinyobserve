@@ -27,7 +27,7 @@ The two `docker run` lines run the shellcheck job and lint the workflows in thei
 
 The `coverage` job fails when workspace line coverage drops below `floor` in scripts/coverage.sh, and prints both values. The floor only goes up: raise it when coverage rises, never lower it to let a change pass. One-time local setup: `rustup component add llvm-tools` and `cargo install --locked cargo-llvm-cov@0.9.0`; the script also needs `jq`.
 
-The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down`.
+The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down --rmi local`, which also removes the checkout's tinyobserve image.
 
 `ui` is the default feature and serves the web UI. Cfg-gated code must pass with default features, `--no-default-features` and `fault-injection`.
 
