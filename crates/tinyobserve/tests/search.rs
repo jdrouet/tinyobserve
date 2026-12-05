@@ -1726,6 +1726,7 @@ fn mcp_answers_protocol_errors() {
         for headers in [&[READER_AUTH][..], &[]] {
             let response = exchange(server.api, method, "/mcp", headers, b"");
             assert_eq!(response.status, 405, "{method}");
+            assert_eq!(response.header("allow"), Some("POST"), "{method}");
         }
     }
     let response = exchange(

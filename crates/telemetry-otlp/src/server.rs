@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, RETRY_AFTER,
+    ALLOW, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, RETRY_AFTER,
     WWW_AUTHENTICATE,
 };
 use hyper::server::conn::http1;
@@ -116,7 +116,11 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
         _ => return refusal(StatusCode::NOT_FOUND, 5, "unknown path"),
     };
     if request.method() != Method::POST {
-        return refusal(StatusCode::METHOD_NOT_ALLOWED, 12, "use POST");
+        let mut response = refusal(StatusCode::METHOD_NOT_ALLOWED, 12, "use POST");
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("POST"));
+        return response;
     }
     let authorization = request.headers().get(AUTHORIZATION);
     if !state

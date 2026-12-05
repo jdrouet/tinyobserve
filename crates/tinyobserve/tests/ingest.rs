@@ -448,9 +448,12 @@ fn wrong_or_missing_token_is_unauthorized() {
 #[test]
 fn get_is_method_not_allowed() {
     let server = Server::start("get");
-    let response = exchange(server.addr, "GET", "/v1/logs", &[AUTH], &[]);
-    assert_eq!(response.status, 405);
-    assert_eq!(response.status_message().code, 12);
+    for path in ["/v1/logs", "/v1/metrics", "/v1/traces"] {
+        let response = exchange(server.addr, "GET", path, &[AUTH], &[]);
+        assert_eq!(response.status, 405, "{path}");
+        assert_eq!(response.status_message().code, 12, "{path}");
+        assert_eq!(response.header("allow"), Some("POST"), "{path}");
+    }
     server.expect_ok();
 }
 
@@ -893,6 +896,7 @@ fn method_wins_over_a_missing_token() {
     let response = exchange(server.addr, "GET", "/v1/logs", &[], &[]);
     assert_eq!(response.status, 405);
     assert_eq!(response.status_message().code, 12);
+    assert_eq!(response.header("allow"), Some("POST"));
     server.expect_ok();
 }
 
