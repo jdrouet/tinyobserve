@@ -1967,6 +1967,54 @@ fn corrupt_histogram_buckets_fail_the_read() {
     assert!(err.to_string().contains("bucket_counts"), "{err}");
 }
 
+#[test]
+fn corrupt_metric_kind_fails_the_name_list_and_the_query() {
+    let dir = stored("metric_kind_corrupt", vec![gauge("m", 10, &attrs("svc"))]);
+    let changed = Connection::open(dir.join("metrics").join("1970-01-01.sqlite"))
+        .unwrap()
+        .execute("UPDATE series SET kind = 9", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    let store = SqliteStore::open(&dir).unwrap();
+    let names = store.metric_names(0..100, 10, || false).map(drop);
+    let query = metric_query(0, 100, 100, telemetry::Aggregation::Max);
+    let aggregated = aggregate(&dir, &query, 100).map(drop);
+    let scanned = store.scan_metrics(0..100).map(drop);
+    let wrong: Vec<_> = [
+        ("names", names),
+        ("aggregate", aggregated),
+        ("scan", scanned),
+    ]
+    .into_iter()
+    .filter(|(_, outcome)| {
+        !matches!(outcome, Err(e) if e.to_string().contains("corrupt metrics row: kind"))
+    })
+    .collect();
+    assert!(wrong.is_empty(), "no kind error from {wrong:?}");
+}
+
+#[test]
+fn corrupt_metric_kind_on_a_later_day_fails_the_query() {
+    let dir = stored(
+        "metric_kind_corrupt_day_two",
+        vec![
+            gauge("m", 10, &attrs("svc")),
+            gauge("m", DAY + 10, &attrs("svc")),
+        ],
+    );
+    let changed = Connection::open(dir.join("metrics").join("1970-01-02.sqlite"))
+        .unwrap()
+        .execute("UPDATE series SET kind = 9", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    let query = metric_query(0, 2 * DAY, DAY, telemetry::Aggregation::Max);
+    let err = aggregate(&dir, &query, 100).unwrap_err();
+    assert!(
+        err.to_string().contains("corrupt metrics row: kind"),
+        "{err}"
+    );
+}
+
 fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: &[f64]) -> Point {
     metric(
         "m",

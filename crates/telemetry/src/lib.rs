@@ -1795,6 +1795,19 @@ mod tests {
     }
 
     #[test]
+    fn metric_batch_entirely_out_of_window_is_set_aside_without_touching_storage() {
+        let metrics = Ingest::new(
+            FailingMetrics(|| Error::StorageUnavailable),
+            DiskGate::open(),
+            Config::default(),
+        );
+        let points = vec![point(i64::MAX as u64 + 1, 0), point(9 + HOUR + 1, 0)];
+        assert_eq!(poll_ready(metrics.metrics(points, 0, 0, 9)).unwrap(), 2);
+        assert_eq!(set_aside_counts(&metrics.counts()), [0, 0, 0, 2]);
+        assert_eq!(refused_counts(&metrics.counts()), [0; 3]);
+    }
+
+    #[test]
     fn direct_ingest_of_an_empty_input_counts_its_set_aside_records_with_the_gate_closed() {
         let metrics = Ingest::new(
             MetricFake::default(),
