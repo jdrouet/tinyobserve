@@ -1271,8 +1271,12 @@ fn timonier_metrics_are_stored_with_none_set_aside() {
                 sum: Some(0.9),
                 min: Some(0.1),
                 max: Some(0.5),
-                bucket_counts: vec![1, 1, 1, 0],
-                explicit_bounds: vec![0.1, 0.5, 1.0],
+                buckets: telemetry::Buckets::new(
+                    "http.server.request.duration",
+                    vec![1, 1, 1, 0],
+                    vec![0.1, 0.5, 1.0],
+                )
+                .unwrap(),
             },
             temporality: telemetry::Temporality::Cumulative,
         }

@@ -318,9 +318,9 @@ struct PreviousHistogram {
 }
 
 fn well_formed(h: &Histogram) -> bool {
-    h.bucket_counts.len() == h.explicit_bounds.len() + 1
-        && h.explicit_bounds.iter().all(|b| b.is_finite())
-        && h.explicit_bounds.windows(2).all(|w| w[0] < w[1])
+    !h.buckets.is_empty()
+        && h.buckets.bounds().iter().all(|b| b.is_finite())
+        && h.buckets.bounds().windows(2).all(|w| w[0] < w[1])
 }
 
 /// Prometheus `histogram_quantile` with linear interpolation inside the bucket.
@@ -606,7 +606,7 @@ impl Aggregator {
         ids
     }
 
-    /// Feeds one point of a series accepted by `series`. Out-of-order, non-finite, flagged or out-of-range points are skipped, but a histogram whose bucket counts do not match its bounds fails the query; points before the range only seed baselines.
+    /// Feeds one point of a series accepted by `series`. Out-of-order, non-finite, flagged or out-of-range points are skipped; points before the range only seed baselines.
     pub fn point(
         &mut self,
         id: u64,
@@ -778,7 +778,6 @@ impl Aggregator {
         let Some(state) = self.series.get(&id) else {
             return Ok(());
         };
-        h.check_buckets(&self.query.name)?;
         if self.query.aggregation.quantile().is_none()
             || flags & 1 != 0
             || state.last_time.is_some_and(|t| time <= t)
@@ -808,19 +807,20 @@ impl Aggregator {
         }
         let group = state.group;
         let increase = if delta {
-            Some(h.bucket_counts.clone())
+            Some(h.buckets.counts().to_vec())
         } else {
             state.previous_histogram.as_ref().and_then(|p| {
-                let same_bounds = p.bounds == h.explicit_bounds;
-                let shrank =
-                    h.count < p.count || h.bucket_counts.iter().zip(&p.counts).any(|(a, b)| a < b);
+                let same_bounds = p.bounds == h.buckets.bounds();
+                let shrank = h.count < p.count
+                    || h.buckets.counts().iter().zip(&p.counts).any(|(a, b)| a < b);
                 if !continues(p.start_time, start_time) || (same_bounds && shrank) {
-                    Some(h.bucket_counts.clone())
+                    Some(h.buckets.counts().to_vec())
                 } else if !same_bounds {
                     None
                 } else {
                     Some(
-                        h.bucket_counts
+                        h.buckets
+                            .counts()
                             .iter()
                             .zip(&p.counts)
                             .map(|(a, b)| a - b)
@@ -830,7 +830,7 @@ impl Aggregator {
             })
         };
         if let Some(increase) = increase {
-            self.add_histogram(group, index, &h.explicit_bounds, increase)?;
+            self.add_histogram(group, index, h.buckets.bounds(), increase)?;
         }
         if delta {
             if let Some(state) = self.series.get_mut(&id) {
@@ -849,7 +849,8 @@ impl Aggregator {
         time: u64,
         h: Histogram,
     ) -> Result<(), QueryError> {
-        let buckets = h.bucket_counts.len();
+        let (counts, bounds) = h.buckets.into_parts();
+        let buckets = counts.len();
         let charged = self.series.get(&id).map_or(0, |s| s.charged_buckets);
         self.charge(buckets.saturating_sub(charged).saturating_mul(BUCKET_BYTES))?;
         if let Some(state) = self.series.get_mut(&id) {
@@ -858,8 +859,8 @@ impl Aggregator {
             state.previous_histogram = Some(PreviousHistogram {
                 start_time,
                 count: h.count,
-                bounds: h.explicit_bounds,
-                counts: h.bucket_counts,
+                bounds,
+                counts,
             });
         }
         Ok(())
@@ -949,6 +950,7 @@ impl Aggregator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Buckets;
 
     const GAUGE: MetricKind = MetricKind::Gauge;
     const COUNTER: MetricKind = MetricKind::Sum {
@@ -1616,8 +1618,7 @@ mod tests {
             sum: None,
             min: None,
             max: None,
-            bucket_counts: counts.to_vec(),
-            explicit_bounds: bounds.to_vec(),
+            buckets: Buckets::new("m", counts.to_vec(), bounds.to_vec()).unwrap(),
         }
     }
 
@@ -1805,67 +1806,6 @@ mod tests {
         hput(&mut a, 1, 1, 100, hist(&[], &[]));
         hput(&mut a, 1, 1, 105, hist(&[1.0], &[20, 10]));
         assert_close(rate_of(a)[0], 0.5);
-    }
-
-    #[test]
-    fn mismatched_bucket_counts_fail_the_query() {
-        for (kind, temporality, at, flags, bad) in [
-            (
-                DELTA,
-                Temporality::Delta,
-                101,
-                0,
-                hist(&[1.0, 2.0], &[1, 1]),
-            ),
-            (
-                DELTA,
-                Temporality::Delta,
-                101,
-                1,
-                hist(&[1.0, 2.0], &[1, 1]),
-            ),
-            (
-                CUMULATIVE,
-                Temporality::Cumulative,
-                95,
-                0,
-                hist(&[1.0], &[1]),
-            ),
-            (
-                CUMULATIVE,
-                Temporality::Cumulative,
-                101,
-                0,
-                hist(&[1.0], &[1]),
-            ),
-        ] {
-            let mut a = histogram_series(Aggregation::P50, kind);
-            let err = a
-                .point(
-                    1,
-                    0,
-                    at * SEC,
-                    flags,
-                    PointValue::Histogram {
-                        histogram: bad,
-                        temporality,
-                    },
-                )
-                .unwrap_err();
-            let QueryError::BucketMismatch(m) = err else {
-                panic!("{err:?}");
-            };
-            assert_eq!(m.metric, pq(Aggregation::P50).name);
-        }
-    }
-
-    #[test]
-    fn check_buckets_wants_one_more_count_than_bounds_or_both_empty() {
-        assert!(hist(&[1.0], &[1, 1]).check_buckets("m").is_ok());
-        assert!(hist(&[], &[]).check_buckets("m").is_ok());
-        assert!(hist(&[1.0], &[]).check_buckets("m").is_err());
-        let err = hist(&[1.0], &[1, 1, 1]).check_buckets("m").unwrap_err();
-        assert_eq!((err.bucket_counts, err.explicit_bounds), (3, 1));
     }
 
     #[test]
