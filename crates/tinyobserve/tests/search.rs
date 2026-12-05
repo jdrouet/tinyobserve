@@ -1,22 +1,20 @@
-use std::fmt::Write as _;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use prost::Message;
 use serde_json::{Value, json};
 use tinyobserve_telemetry_otlp::any_value::Value as Wire;
 use tinyobserve_telemetry_otlp::{
-    AnyValue, ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest,
-    Gauge, Histogram, HistogramDataPoint, InstrumentationScope, KeyValue, LogRecord, Metric,
-    NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs,
-    ScopeMetrics, ScopeSpans, Span, SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile,
-    metric, number_data_point,
+    AnyValue, ExportLogsServiceRequest, ExportTraceServiceRequest, Gauge, Histogram,
+    HistogramDataPoint, InstrumentationScope, KeyValue, LogRecord, Metric, NumberDataPoint,
+    Resource, ResourceLogs, ResourceSpans, ScopeLogs, ScopeSpans, Span, SpanStatus, Sum, Summary,
+    SummaryDataPoint, ValueAtQuantile, metric, number_data_point,
 };
 
 mod common;
+
+use common::{Response, attr, exchange, ingest_metrics, now_nanos, string};
 
 const DAY: u64 = 86_400_000_000_000;
 const INGEST_AUTH: (&str, &str) = ("authorization", "Bearer secret");
@@ -88,6 +86,7 @@ impl Server {
         let length = body.len().to_string();
         let response = exchange(
             self.ingest,
+            "POST",
             "/v1/logs",
             &[
                 INGEST_AUTH,
@@ -105,7 +104,13 @@ impl Server {
         let mut headers = headers.to_vec();
         headers.push(("content-type", "application/json"));
         headers.push(("content-length", &length));
-        exchange(self.api, "/api/logs/search", &headers, body.as_bytes())
+        exchange(
+            self.api,
+            "POST",
+            "/api/logs/search",
+            &headers,
+            body.as_bytes(),
+        )
     }
 
     fn mcp_with(&self, headers: &[(&str, &str)], body: &str) -> Response {
@@ -113,7 +118,7 @@ impl Server {
         let mut headers = headers.to_vec();
         headers.push(("content-type", "application/json"));
         headers.push(("content-length", &length));
-        exchange(self.api, "/mcp", &headers, body.as_bytes())
+        exchange(self.api, "POST", "/mcp", &headers, body.as_bytes())
     }
 
     fn search(&self, body: Value) -> Response {
@@ -123,20 +128,7 @@ impl Server {
     }
 }
 
-struct Response {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Response {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    }
-
+impl common::Response {
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
@@ -149,83 +141,6 @@ impl Response {
     fn next_cursor(&self) -> Option<String> {
         let json: Value = serde_json::from_slice(&self.body).unwrap();
         json["next_cursor"].as_str().map(str::to_owned)
-    }
-}
-
-fn exchange(addr: SocketAddr, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Response {
-    request("POST", addr, path, headers, body)
-}
-
-fn request(
-    method: &str,
-    addr: SocketAddr,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Response {
-    let mut head =
-        format!("{method} {path} HTTP/1.1\r\nhost: tinyobserve\r\nconnection: close\r\n");
-    for (name, value) in headers {
-        write!(head, "{name}: {value}\r\n").unwrap();
-    }
-    head.push_str("\r\n");
-    let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(common::TIMEOUT)).unwrap();
-    let _ = stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(body));
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    parse(&raw)
-}
-
-fn parse(raw: &[u8]) -> Response {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("response has no header block");
-    let text = std::str::from_utf8(&raw[..split]).unwrap();
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap()
-        .split(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let headers = lines
-        .map(|line| {
-            let (name, value) = line.split_once(':').unwrap();
-            (name.to_ascii_lowercase(), value.trim().to_owned())
-        })
-        .collect();
-    Response {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
-    }
-}
-
-fn now_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-        .try_into()
-        .unwrap()
-}
-
-fn string(value: &str) -> Option<AnyValue> {
-    Some(AnyValue {
-        value: Some(Wire::StringValue(value.into())),
-    })
-}
-
-fn attr(key: &str, value: Option<AnyValue>) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value,
     }
 }
 
@@ -433,6 +348,7 @@ fn missing_wrong_or_ingest_token_is_refused() {
 
     let refused = exchange(
         server.ingest,
+        "POST",
         "/v1/logs",
         &[
             READER_AUTH,
@@ -469,7 +385,7 @@ fn timestamps_are_strings_and_accept_both_forms() {
 #[test]
 fn root_serves_the_web_ui() {
     let server = Server::start("ui_root");
-    let response = request("GET", server.api, "/", &[], b"");
+    let response = exchange(server.api, "GET", "/", &[], b"");
     assert_eq!(response.status, 200);
     let content_type = response.header("content-type").unwrap();
     assert!(content_type.starts_with("text/html"));
@@ -480,7 +396,7 @@ fn root_serves_the_web_ui() {
 #[test]
 fn root_is_not_found_without_the_ui() {
     let server = Server::start("ui_root_off");
-    assert_eq!(request("GET", server.api, "/", &[], b"").status, 404);
+    assert_eq!(exchange(server.api, "GET", "/", &[], b"").status, 404);
 }
 
 #[test]
@@ -498,40 +414,13 @@ const SEC: u64 = 1_000_000_000;
 const CUMULATIVE: i32 = 2;
 
 impl Server {
-    fn ingest_metrics(&self, service: &str, metrics: Vec<Metric>) {
-        let body = ExportMetricsServiceRequest {
-            resource_metrics: vec![ResourceMetrics {
-                resource: Some(Resource {
-                    attributes: vec![attr("service.name", string(service))],
-                }),
-                scope_metrics: vec![ScopeMetrics {
-                    scope: None,
-                    metrics,
-                }],
-            }],
-        }
-        .encode_to_vec();
-        let length = body.len().to_string();
-        let response = exchange(
-            self.ingest,
-            "/v1/metrics",
-            &[
-                INGEST_AUTH,
-                ("content-type", "application/x-protobuf"),
-                ("content-length", &length),
-            ],
-            &body,
-        );
-        assert_eq!(response.status, 200);
-    }
-
     fn api_post(&self, path: &str, headers: &[(&str, &str)], body: &Value) -> Response {
         let body = body.to_string();
         let length = body.len().to_string();
         let mut headers = headers.to_vec();
         headers.push(("content-type", "application/json"));
         headers.push(("content-length", &length));
-        exchange(self.api, path, &headers, body.as_bytes())
+        exchange(self.api, "POST", path, &headers, body.as_bytes())
     }
 
     fn metric_query(&self, body: Value) -> Value {
@@ -712,7 +601,8 @@ fn p95_latency_per_route_for_one_service() {
     let base = yesterday();
     let latency = "http.server.request.duration";
     let at = |seconds: u64| base + seconds * SEC;
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "timonier",
         vec![histogram_of(
             latency,
@@ -726,7 +616,8 @@ fn p95_latency_per_route_for_one_service() {
             ],
         )],
     );
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "other",
         vec![histogram_of(
             latency,
@@ -810,7 +701,8 @@ fn summary_quantiles_return_stored_values_and_the_largest_per_step() {
     let base = yesterday();
     let at = |seconds: u64| base + seconds * SEC;
     let quantiles = |p50, p95, p99| [(0.5, p50), (0.95, p95), (0.99, p99)];
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![summary_of(
             "gc",
@@ -839,7 +731,8 @@ fn summary_quantiles_return_stored_values_and_the_largest_per_step() {
 fn a_summary_without_the_asked_quantile_is_a_bad_request_listing_its_quantiles() {
     let server = Server::start("metrics_summary_missing_quantile");
     let base = yesterday();
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![summary_of(
             "gc",
@@ -877,7 +770,8 @@ fn a_summary_without_the_asked_quantile_is_a_bad_request_listing_its_quantiles()
 fn summaries_reject_max() {
     let server = Server::start("metrics_summary_max");
     let base = yesterday();
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![summary_of(
             "gc",
@@ -894,7 +788,8 @@ fn summary_avg_and_rate_come_from_the_counts_and_sums() {
     let server = Server::start("metrics_summary_avg_rate");
     let base = yesterday();
     let at = |seconds: u64| base + seconds * SEC;
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![summary_of(
             "gc",
@@ -917,7 +812,8 @@ fn counter_restart_gives_no_negative_rate_and_no_spike() {
     let base = yesterday();
     let at = |seconds: u64| base + seconds * SEC;
     let point = |seconds, start, value| number(at(seconds), at(start), value, Vec::new());
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![sum_of(
             "requests",
@@ -943,7 +839,8 @@ fn up_down_counter_decrease_is_a_value_and_a_negative_rate() {
     let base = yesterday();
     let at = |seconds: u64| base + seconds * SEC;
     let point = |seconds, start, value| number(at(seconds), at(start), value, Vec::new());
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![sum_of(
             "queue.depth",
@@ -970,7 +867,8 @@ fn sparse_counter_uses_a_baseline_older_than_a_step() {
     let server = Server::start("metrics_sparse");
     let base = yesterday();
     let at = |seconds: u64| base + seconds * SEC;
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![sum_of(
             "jobs",
@@ -990,7 +888,8 @@ fn names_are_sorted_and_have_day_granularity() {
     let server = Server::start("metrics_names");
     let base = yesterday();
     let point = |time| number(time, base, 1, Vec::new());
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![
             gauge_of("zeta", vec![point(base - 10 * SEC)]),
@@ -1021,7 +920,11 @@ fn tags_count_each_series_once_across_days() {
                     .map(|time| number(time, base, 1, vec![attr("cpu", string(cpu))]))
             })
             .collect();
-        server.ingest_metrics(service, vec![gauge_of("system.cpu.usage", points)]);
+        ingest_metrics(
+            server.ingest,
+            service,
+            vec![gauge_of("system.cpu.usage", points)],
+        );
     }
     let tags = server.metric_tags("system.cpu.usage", base - DAY, base + DAY);
     assert_eq!(tags["series"], 4);
@@ -1061,7 +964,8 @@ fn names_report_kind_and_unit() {
         unit: unit.into(),
         ..metric
     };
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![
             unit("By", sum_of("bytes", true, point.clone())),
@@ -1114,7 +1018,8 @@ fn the_ingest_token_cannot_query_metrics() {
 fn one_series_across_two_days_is_one_group() {
     let server = Server::start("metrics_two_days");
     let base = yesterday();
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![gauge_of(
             "temperature",
@@ -1138,7 +1043,8 @@ fn one_series_across_two_days_is_one_group() {
 fn acknowledged_metric_point_survives_kill_and_restart() {
     let server = Server::start("metrics_restart");
     let base = yesterday();
-    server.ingest_metrics(
+    ingest_metrics(
+        server.ingest,
         "svc",
         vec![gauge_of(
             "m",
@@ -1166,6 +1072,7 @@ impl Server {
         let length = body.len().to_string();
         let response = exchange(
             self.ingest,
+            "POST",
             "/v1/traces",
             &[
                 INGEST_AUTH,
@@ -1668,7 +1575,11 @@ fn mcp_metric_tools_match_the_metrics_api() {
     let day = yesterday();
     for service in ["a", "b"] {
         let points = vec![number(day + SEC, day, 4, route("/pay"))];
-        server.ingest_metrics(service, vec![gauge_of("queue.depth", points)]);
+        ingest_metrics(
+            server.ingest,
+            service,
+            vec![gauge_of("queue.depth", points)],
+        );
     }
     let (start, end) = (day.to_string(), (day + DAY).to_string());
     let range = json!({"start_unix_nano": start, "end_unix_nano": end});
@@ -1791,6 +1702,7 @@ fn mcp_refuses_a_missing_or_wrong_token() {
 
     let response = exchange(
         server.api,
+        "POST",
         "/mcp",
         &[
             ("content-type", "application/json"),
@@ -1812,12 +1724,13 @@ fn mcp_answers_protocol_errors() {
     let now = now_nanos();
     for method in ["GET", "DELETE"] {
         for headers in [&[READER_AUTH][..], &[]] {
-            let response = request(method, server.api, "/mcp", headers, b"");
+            let response = exchange(server.api, method, "/mcp", headers, b"");
             assert_eq!(response.status, 405, "{method}");
         }
     }
     let response = exchange(
         server.api,
+        "POST",
         "/mcp",
         &[READER_AUTH, ("content-type", "text/plain")],
         b"{}",

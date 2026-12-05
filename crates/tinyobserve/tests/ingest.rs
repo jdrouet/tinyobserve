@@ -1,11 +1,9 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::Receiver;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -25,7 +23,7 @@ use tinyobserve_telemetry_sqlite::SqliteStore;
 
 mod common;
 
-use common::eventually;
+use common::{Response, attr, eventually, exchange, head, now_nanos, parse, string};
 
 const AUTH: (&str, &str) = ("authorization", "Bearer secret");
 const PROTO: (&str, &str) = ("content-type", "application/x-protobuf");
@@ -213,77 +211,9 @@ fn exit_log(server: &mut Server) -> String {
     server.lines.iter().collect::<Vec<_>>().join("\n")
 }
 
-struct Response {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Response {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.as_str())
-    }
-
+impl common::Response {
     fn status_message(&self) -> Status {
         Status::decode(self.body.as_slice()).unwrap()
-    }
-}
-
-fn head(method: &str, path: &str, headers: &[(&str, &str)]) -> String {
-    let mut head =
-        format!("{method} {path} HTTP/1.1\r\nhost: tinyobserve\r\nconnection: close\r\n");
-    for (name, value) in headers {
-        write!(head, "{name}: {value}\r\n").unwrap();
-    }
-    head.push_str("\r\n");
-    head
-}
-
-fn exchange(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> Response {
-    let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(common::TIMEOUT)).unwrap();
-    let _ = stream
-        .write_all(head(method, path, headers).as_bytes())
-        .and_then(|()| stream.write_all(body));
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    parse(&raw)
-}
-
-fn parse(raw: &[u8]) -> Response {
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .expect("response has no header block");
-    let text = std::str::from_utf8(&raw[..split]).unwrap();
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap()
-        .split(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let headers = lines
-        .map(|line| {
-            let (name, value) = line.split_once(':').unwrap();
-            (name.to_ascii_lowercase(), value.trim().to_owned())
-        })
-        .collect();
-    Response {
-        status,
-        headers,
-        body: raw[split + 4..].to_vec(),
     }
 }
 
@@ -291,21 +221,6 @@ fn unique_id() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{}-{n}", std::process::id())
-}
-
-fn string(value: &str) -> Option<AnyValue> {
-    Some(AnyValue {
-        value: Some(Value::StringValue(value.into())),
-    })
-}
-
-fn now_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-        .try_into()
-        .unwrap()
 }
 
 fn timonier_record(index: usize, id: &str, time: u64, observed: u64) -> LogRecord {
@@ -1033,19 +948,12 @@ fn declared_length_wins_over_the_in_flight_limit() {
     assert_eq!(response.status_message().code, 8);
 }
 
-fn attribute(key: &str, value: &str) -> KeyValue {
-    KeyValue {
-        key: key.into(),
-        value: string(value),
-    }
-}
-
 fn number_point(time: u64, value: i64) -> NumberDataPoint {
     NumberDataPoint {
         start_time_unix_nano: time - 1_000,
         time_unix_nano: time,
         value: Some(number_data_point::Value::AsInt(value)),
-        attributes: vec![attribute("http.route", "/health")],
+        attributes: vec![attr("http.route", string("/health"))],
         ..Default::default()
     }
 }
@@ -1061,7 +969,7 @@ fn named(name: &str, unit: &str, data: metric::Data) -> Metric {
 fn resource_metrics(service: &str, metrics: Vec<Metric>) -> ResourceMetrics {
     ResourceMetrics {
         resource: Some(Resource {
-            attributes: vec![attribute("service.name", service)],
+            attributes: vec![attr("service.name", string(service))],
         }),
         scope_metrics: vec![ScopeMetrics {
             scope: None,
@@ -1088,7 +996,7 @@ fn timonier_metrics(now: u64) -> Vec<u8> {
             sum: Some(0.9),
             bucket_counts: vec![1, 1, 1, 0],
             explicit_bounds: vec![0.1, 0.5, 1.0],
-            attributes: vec![attribute("http.route", "/health")],
+            attributes: vec![attr("http.route", string("/health"))],
             min: Some(0.1),
             max: Some(0.5),
             ..Default::default()
@@ -1162,7 +1070,7 @@ fn summary_metric(name: &str, points: usize) -> Metric {
                     value: q * 10.0,
                 })
                 .collect(),
-            attributes: vec![attribute("http.route", "/health")],
+            attributes: vec![attr("http.route", string("/health"))],
             flags: 0,
         })
         .collect();
@@ -1660,17 +1568,13 @@ fn one_span_batch(trace: u8, id: u8, start: u64) -> Vec<u8> {
 fn timonier_trace_is_stored_whole() {
     let server = Server::start("traces_stored");
     let now = now_nanos();
-    let attr = |key: &str, value: &str| KeyValue {
-        key: key.into(),
-        value: string(value),
-    };
     let root = Span {
         kind: 2,
         trace_state: "vendor=1".into(),
         flags: 257,
         attributes: vec![
-            attr("client.address", "10.0.0.7"),
-            attr("http.route", "/health"),
+            attr("client.address", string("10.0.0.7")),
+            attr("http.route", string("/health")),
         ],
         status: Some(SpanStatus {
             message: "upstream failed".into(),
@@ -1680,17 +1584,17 @@ fn timonier_trace_is_stored_whole() {
     };
     let child = Span {
         kind: 3,
-        attributes: vec![attr("peer.service", "db")],
+        attributes: vec![attr("peer.service", string("db"))],
         events: vec![SpanEvent {
             time_unix_nano: now + 1002,
             name: "retry".into(),
-            attributes: vec![attr("attempt", "2")],
+            attributes: vec![attr("attempt", string("2"))],
         }],
         links: vec![SpanLink {
             trace_id: vec![9; 16],
             span_id: vec![8; 8],
             trace_state: "l=1".into(),
-            attributes: vec![attr("why", "batch")],
+            attributes: vec![attr("why", string("batch"))],
             flags: 513,
         }],
         ..span(1, 2, 1, now + 1000)
