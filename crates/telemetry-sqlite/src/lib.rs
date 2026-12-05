@@ -62,7 +62,7 @@ const MAX_WRITE_FAILURES: usize = 6;
 // Bounds how long an abandoned search can hold the reader thread, so it must stay
 // at or below the API search timeout minimum of 1s.
 const SEARCH_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
-// Interrupts a trace read statement so a large sort or aggregate cannot hold the reader
+// Interrupts a read statement so a large scan, sort or aggregate cannot hold the reader
 // thread. Keep it aligned with the default API search timeout.
 const STATEMENT_DEADLINE: Duration = Duration::from_secs(10);
 /// Spans one trace lookup returns.

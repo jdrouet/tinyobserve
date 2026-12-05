@@ -3970,6 +3970,27 @@ fn an_interrupted_count_times_out_and_the_reader_survives() {
 }
 
 #[test]
+fn an_interrupted_log_search_times_out_and_the_reader_survives() {
+    let dir = temp_dir("search_logs_timeout");
+    let store = SqliteLogStore::start_with(&dir, Duration::ZERO).unwrap();
+    let r = attrs("a");
+    append_logs(&store, (0..5000).map(|n| record(10 + n, &r)).collect());
+    let q = Query {
+        min_severity_number: Some(10),
+        ..query(0, DAY)
+    };
+    let result = block_on(telemetry::LogStore::scan(&store, q, 10, None));
+    assert!(matches!(result, Err(QueryError::TimedOut)));
+    let empty = block_on(telemetry::LogStore::scan(
+        &store,
+        query(5 * DAY, 6 * DAY),
+        10,
+        None,
+    ));
+    assert!(empty.unwrap().records.is_empty());
+}
+
+#[test]
 #[ignore = "cost measurement, run with --release --ignored --nocapture"]
 fn count_logs_cost() {
     const STEP: u64 = 10_000_000;
