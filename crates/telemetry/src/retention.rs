@@ -102,10 +102,9 @@ impl<S: PartitionStore> Retention<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
+    use crate::test_support::poll_ready;
+    use std::sync::Mutex;
 
     const DAY: u64 = NANOS_PER_DAY;
 
@@ -151,16 +150,7 @@ mod tests {
             },
             config,
         );
-        let result = {
-            let mut future = std::pin::pin!(retention.run(now));
-            let Poll::Ready(result) = future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            else {
-                panic!("retention did not finish in one poll");
-            };
-            result
-        };
+        let result = poll_ready(retention.run(now));
         (result, retention.store.calls.into_inner().unwrap())
     }
 

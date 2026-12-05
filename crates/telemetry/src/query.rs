@@ -482,13 +482,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-
-    fn kv(key: &str, value: AnyValue) -> KeyValue {
-        KeyValue {
-            key: key.into(),
-            value: Some(value),
-        }
-    }
+    use crate::test_support::kv;
 
     fn s(value: &str) -> AnyValue {
         AnyValue::String(value.into())
