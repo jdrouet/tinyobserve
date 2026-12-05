@@ -19,6 +19,8 @@ mod tokens;
 pub use tokens::*;
 mod traces;
 pub use traces::*;
+#[cfg(test)]
+mod test_support;
 
 use serde::{Deserialize, Serialize};
 use std::num::TryFromIntError;
@@ -676,10 +678,9 @@ impl<S: LogStore> Ingest<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
+    use crate::test_support::{poll_ready, unused_reads};
+    use std::sync::Mutex;
 
     #[test]
     fn buckets_bounds_ascend_only_when_finite_and_strictly_increasing() {
@@ -797,13 +798,7 @@ mod tests {
     ) -> (Result<Page, QueryError>, Vec<Scan>) {
         let scans = Scans::default();
         let search = Search::new(Fake(Mutex::default(), Arc::clone(&scans)));
-        let mut future = std::pin::pin!(search.logs(query, limit, after));
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("search did not finish in one poll");
-        };
+        let result = poll_ready(search.logs(query, limit, after));
         let seen = scans.lock().unwrap().clone();
         (result, seen)
     }
@@ -887,16 +882,7 @@ mod tests {
         received: u64,
     ) -> (Result<u64, Error>, Vec<LogRecord>) {
         let ingest = Ingest::new(Fake::default(), gate, Config::default());
-        let result = {
-            let mut future = std::pin::pin!(ingest.logs(records, received));
-            let Poll::Ready(result) = future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            else {
-                panic!("ingest did not finish in one poll");
-            };
-            result
-        };
+        let result = poll_ready(ingest.logs(records, received));
         (result, ingest.store.0.into_inner().unwrap())
     }
 
@@ -1012,31 +998,7 @@ mod tests {
             self.0.lock().unwrap().extend(points);
             std::future::ready(Ok(()))
         }
-
-        fn aggregate(
-            &self,
-            _: MetricQuery,
-        ) -> impl Future<Output = Result<MetricResult, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
-
-        fn names(
-            &self,
-            _: u64,
-            _: u64,
-            _: usize,
-        ) -> impl Future<Output = Result<Vec<MetricName>, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
-
-        fn tags(
-            &self,
-            _: String,
-            _: u64,
-            _: u64,
-        ) -> impl Future<Output = Result<MetricTags, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
+        unused_reads!();
     }
 
     #[derive(Default)]
@@ -1089,17 +1051,6 @@ mod tests {
             self.tags.lock().unwrap().push((name, start, end));
             std::future::ready(Ok(MetricTags::default()))
         }
-    }
-
-    fn poll_ready<T>(future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("future did not finish in one poll");
-        };
-        result
     }
 
     fn metric_query() -> MetricQuery {
@@ -1315,16 +1266,7 @@ mod tests {
         received: u64,
     ) -> (Result<u64, Error>, Vec<Point>) {
         let ingest = Ingest::new(MetricFake::default(), gate, Config::default());
-        let result = {
-            let mut future = std::pin::pin!(ingest.metrics(points, 0, 0, received));
-            let Poll::Ready(result) = future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            else {
-                panic!("ingest did not finish in one poll");
-            };
-            result
-        };
+        let result = poll_ready(ingest.metrics(points, 0, 0, received));
         (result, ingest.store.0.into_inner().unwrap())
     }
 
@@ -1581,16 +1523,7 @@ mod tests {
         received: u64,
     ) -> (Result<u64, Error>, Vec<Span>) {
         let ingest = Ingest::new(TraceFake::default(), gate, Config::default());
-        let result = {
-            let mut future = std::pin::pin!(ingest.traces(spans, 0, received));
-            let Poll::Ready(result) = future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            else {
-                panic!("ingest did not finish in one poll");
-            };
-            result
-        };
+        let result = poll_ready(ingest.traces(spans, 0, received));
         (result, ingest.store.spans.into_inner().unwrap())
     }
 
@@ -1661,31 +1594,7 @@ mod tests {
         fn append(&self, _: Vec<Point>) -> impl Future<Output = Result<(), Error>> + Send {
             std::future::ready(Err((self.0)()))
         }
-
-        fn aggregate(
-            &self,
-            _: MetricQuery,
-        ) -> impl Future<Output = Result<MetricResult, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
-
-        fn names(
-            &self,
-            _: u64,
-            _: u64,
-            _: usize,
-        ) -> impl Future<Output = Result<Vec<MetricName>, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
-
-        fn tags(
-            &self,
-            _: String,
-            _: u64,
-            _: u64,
-        ) -> impl Future<Output = Result<MetricTags, QueryError>> + Send {
-            std::future::ready(Err(QueryError::StorageUnavailable))
-        }
+        unused_reads!();
     }
 
     /// Refused counts, one per reason, in the order of `REFUSED_REASONS`.

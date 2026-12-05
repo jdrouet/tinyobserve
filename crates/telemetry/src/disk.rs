@@ -145,12 +145,11 @@ impl<S: PartitionStore, D: DiskSpace> DiskCap<S, D> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
     use crate::Signal;
+    use crate::test_support::poll_ready;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
 
     fn usage(used: u64, available: u64) -> Result<DiskUsage, Error> {
         Ok(DiskUsage {
@@ -235,14 +234,7 @@ mod tests {
     }
 
     fn enforce(cap: &DiskCap<Store, Space>) -> Result<(), Error> {
-        let mut future = std::pin::pin!(cap.enforce(0));
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("enforce did not finish in one poll");
-        };
-        result
+        poll_ready(cap.enforce(0))
     }
 
     fn calls(cap: &DiskCap<Store, Space>) -> usize {

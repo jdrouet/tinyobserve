@@ -235,11 +235,10 @@ pub(crate) fn count_of(points: &[Point], name: &str, reason: &str) -> Option<i64
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
     use super::*;
-    use crate::{MetricName, MetricQuery, MetricResult, MetricTags, QueryError};
+    use crate::QueryError;
+    use crate::test_support::{poll_ready, unused_reads};
+    use std::sync::Mutex;
 
     /// `sizes` is what the stored size port reports; `None` makes the read fail.
     #[derive(Default)]
@@ -265,35 +264,6 @@ mod tests {
         }
     }
 
-    macro_rules! unused_reads {
-        () => {
-            fn aggregate(
-                &self,
-                _: MetricQuery,
-            ) -> impl Future<Output = Result<MetricResult, QueryError>> + Send {
-                std::future::ready(Err(QueryError::StorageUnavailable))
-            }
-
-            fn names(
-                &self,
-                _: u64,
-                _: u64,
-                _: usize,
-            ) -> impl Future<Output = Result<Vec<MetricName>, QueryError>> + Send {
-                std::future::ready(Err(QueryError::StorageUnavailable))
-            }
-
-            fn tags(
-                &self,
-                _: String,
-                _: u64,
-                _: u64,
-            ) -> impl Future<Output = Result<MetricTags, QueryError>> + Send {
-                std::future::ready(Err(QueryError::StorageUnavailable))
-            }
-        };
-    }
-
     impl MetricStore for Recorder {
         fn append(&self, points: Vec<Point>) -> impl Future<Output = Result<(), Error>> + Send {
             self.points.lock().unwrap().extend(points);
@@ -308,17 +278,6 @@ mod tests {
             std::future::ready(Err(Error::StorageUnavailable))
         }
         unused_reads!();
-    }
-
-    fn poll_ready<T>(future: impl Future<Output = T>) -> T {
-        let mut future = std::pin::pin!(future);
-        let Poll::Ready(result) = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("future did not finish in one poll");
-        };
-        result
     }
 
     fn assert_all_zero(points: &[Point]) {

@@ -949,19 +949,13 @@ impl Aggregator {
 mod tests {
     use super::*;
     use crate::Buckets;
+    use crate::test_support::kv;
 
     const GAUGE: MetricKind = MetricKind::Gauge;
     const COUNTER: MetricKind = MetricKind::Sum {
         monotonic: true,
         temporality: Temporality::Cumulative,
     };
-
-    fn kv(key: &str, value: AnyValue) -> KeyValue {
-        KeyValue {
-            key: key.into(),
-            value: Some(value),
-        }
-    }
 
     fn s(value: &str) -> AnyValue {
         AnyValue::String(value.into())
