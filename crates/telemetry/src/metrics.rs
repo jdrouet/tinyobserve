@@ -1800,14 +1800,44 @@ mod tests {
             hput(&mut a, 1, 0, 101, bad);
             assert!(rate_of(a).is_empty());
         }
+        let mut a = histogram_series(Aggregation::P50, CUMULATIVE);
+        hput(&mut a, 1, 1, 95, hist(&[1.0], &[10, 10]));
+        hput(&mut a, 1, 1, 100, hist(&[], &[]));
+        hput(&mut a, 1, 1, 105, hist(&[1.0], &[20, 10]));
+        assert_close(rate_of(a)[0], 0.5);
     }
 
     #[test]
     fn mismatched_bucket_counts_fail_the_query() {
-        for (kind, temporality, at, bad) in [
-            (DELTA, Temporality::Delta, 101, hist(&[1.0, 2.0], &[1, 1])),
-            (CUMULATIVE, Temporality::Cumulative, 95, hist(&[1.0], &[1])),
-            (CUMULATIVE, Temporality::Cumulative, 101, hist(&[1.0], &[1])),
+        for (kind, temporality, at, flags, bad) in [
+            (
+                DELTA,
+                Temporality::Delta,
+                101,
+                0,
+                hist(&[1.0, 2.0], &[1, 1]),
+            ),
+            (
+                DELTA,
+                Temporality::Delta,
+                101,
+                1,
+                hist(&[1.0, 2.0], &[1, 1]),
+            ),
+            (
+                CUMULATIVE,
+                Temporality::Cumulative,
+                95,
+                0,
+                hist(&[1.0], &[1]),
+            ),
+            (
+                CUMULATIVE,
+                Temporality::Cumulative,
+                101,
+                0,
+                hist(&[1.0], &[1]),
+            ),
         ] {
             let mut a = histogram_series(Aggregation::P50, kind);
             let err = a
@@ -1815,7 +1845,7 @@ mod tests {
                     1,
                     0,
                     at * SEC,
-                    0,
+                    flags,
                     PointValue::Histogram {
                         histogram: bad,
                         temporality,
