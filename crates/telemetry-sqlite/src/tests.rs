@@ -2016,6 +2016,66 @@ fn corrupt_histogram_buckets_fail_the_read() {
     assert!(err.to_string().contains("bucket_counts"), "{err}");
 }
 
+fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: &[f64]) -> Point {
+    metric(
+        "m",
+        time,
+        &attrs("svc"),
+        PointValue::Histogram {
+            histogram: telemetry::Histogram {
+                count: counts.iter().sum(),
+                sum: None,
+                min: None,
+                max: None,
+                bucket_counts: counts.to_vec(),
+                explicit_bounds: bounds.to_vec(),
+            },
+            temporality,
+        },
+    )
+}
+
+#[test]
+fn mismatched_histogram_buckets_fail_the_read_and_the_aggregation() {
+    let cases = [
+        ("delta", Temporality::Delta, 10, 0),
+        ("baseline", Temporality::Cumulative, 10, 50),
+    ];
+    for (name, temporality, time, start) in cases {
+        let dir = stored(
+            &format!("metric_hist_mismatch_{name}"),
+            vec![histogram_point(time, temporality, &[1, 2], &[0.5, 1.5])],
+        );
+        let err = SqliteStore::open(&dir)
+            .unwrap()
+            .scan_metrics(0..100)
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Query(QueryError::BucketMismatch(m)) if m.metric == "m"),
+            "{name}: {err}"
+        );
+        let query = metric_query(start, 100, 50, telemetry::Aggregation::P95);
+        let err = aggregate(&dir, &query, 100).unwrap_err();
+        assert!(
+            matches!(&err, Error::Query(QueryError::BucketMismatch(m)) if m.metric == "m"),
+            "{name}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_histogram_without_buckets_reads_back_and_aggregates() {
+    let point = histogram_point(10, Temporality::Delta, &[], &[]);
+    let dir = stored("metric_hist_no_buckets", vec![point.clone()]);
+    let read = SqliteStore::open(&dir)
+        .unwrap()
+        .scan_metrics(0..100)
+        .unwrap();
+    assert_eq!(read, vec![point]);
+    let query = metric_query(0, 100, 100, telemetry::Aggregation::P95);
+    aggregate(&dir, &query, 100).unwrap();
+}
+
 #[test]
 fn batch_across_midnight_writes_a_series_in_each_day() {
     let dir = temp_dir("metric_midnight");

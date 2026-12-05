@@ -165,10 +165,39 @@ pub struct Histogram {
     pub min: Option<f64>,
     /// Largest recorded value, if reported.
     pub max: Option<f64>,
-    /// Observations per bucket, one more than `explicit_bounds` for the final overflow bucket.
+    /// Observations per bucket, one more than `explicit_bounds` for the final overflow bucket; both are empty for a count and sum only histogram.
     pub bucket_counts: Vec<u64>,
     /// Upper bucket bounds, finite and strictly ascending.
     pub explicit_bounds: Vec<f64>,
+}
+
+/// A histogram point whose bucket counts do not match its bounds.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "metric {metric:?} has a histogram point with {bucket_counts} bucket counts for {explicit_bounds} bounds"
+)]
+pub struct BucketMismatch {
+    /// Name of the metric.
+    pub metric: String,
+    /// Number of bucket counts in the point.
+    pub bucket_counts: usize,
+    /// Number of explicit bounds in the point.
+    pub explicit_bounds: usize,
+}
+
+impl Histogram {
+    /// Fails unless there is one more bucket count than bounds, or both are empty.
+    pub fn check_buckets(&self, metric: &str) -> Result<(), BucketMismatch> {
+        let (counts, bounds) = (self.bucket_counts.len(), self.explicit_bounds.len());
+        if counts == bounds + 1 || counts == 0 && bounds == 0 {
+            return Ok(());
+        }
+        Err(BucketMismatch {
+            metric: metric.to_owned(),
+            bucket_counts: counts,
+            explicit_bounds: bounds,
+        })
+    }
 }
 
 /// A summary of recorded values; `count` and `sum` are cumulative (OTLP summaries have no temporality).

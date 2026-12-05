@@ -244,6 +244,9 @@ async fn read_request<S>(
 }
 
 fn read_failure(kind: &str, err: &QueryError) -> Option<String> {
+    if matches!(err, QueryError::BucketMismatch(_)) {
+        return Some(format!("{kind} failed: {err}"));
+    }
     if !matches!(err, QueryError::ReadFailed(_)) {
         return None;
     }
@@ -266,6 +269,9 @@ fn query_error(kind: &str, err: QueryError) -> Reply {
         QueryError::ReadFailed(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "search failed"),
         QueryError::NotFound(message) => error(StatusCode::NOT_FOUND, message),
         QueryError::TimedOut => unavailable("storage read timed out"),
+        err @ QueryError::BucketMismatch(_) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string())
+        }
         err @ QueryError::MissingQuantile { .. } => {
             error(StatusCode::BAD_REQUEST, &err.to_string())
         }
@@ -592,6 +598,23 @@ mod tests {
         );
         assert_eq!(
             query_error("log search", QueryError::ReadFailed("x".into())).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[test]
+    fn bucket_mismatches_are_logged_and_answer_500() {
+        let mismatch = || {
+            QueryError::from(tinyobserve_telemetry::BucketMismatch {
+                metric: "m".into(),
+                bucket_counts: 1,
+                explicit_bounds: 2,
+            })
+        };
+        let line = read_failure("metric query", &mismatch()).unwrap();
+        assert_eq!(line, format!("metric query failed: {}", mismatch()));
+        assert_eq!(
+            query_error("metric query", mismatch()).status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }

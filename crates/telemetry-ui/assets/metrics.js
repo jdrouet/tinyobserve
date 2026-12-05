@@ -286,7 +286,7 @@ window.routeMetrics = (() => {
     thead.append(head);
     for (const { value, series } of tag.values) {
       const row = el("tr");
-      const text = typeof value === "string" ? value : value === null || typeof value === "object" ? JSON.stringify(value) : scalarText(value);
+      const text = typeof value === "string" ? value : value === null || typeof value === "object" ? jsonText(value) : scalarText(value);
       const cell = el("td", "", text);
       const line = `${keyText(tag.key)}=${typeof value === "string" ? `"${value}"` : text}`;
       const parsed = parseAttrs(line).attrs;

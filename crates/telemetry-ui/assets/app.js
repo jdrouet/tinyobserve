@@ -182,7 +182,7 @@ function severity(log) {
 }
 
 function pretty(value) {
-  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  return typeof value === "string" ? value : jsonText(value, 2);
 }
 
 function valueNode(value) {
@@ -256,7 +256,7 @@ function row(log) {
   const svc = service === undefined ? el("span", "svc muted", "(no service)") : el("span", "svc", String(service));
   let message;
   if (log.body === null) message = el("span", "msg muted", "(no message)");
-  else message = el("span", "msg", (typeof log.body === "string" ? log.body : JSON.stringify(log.body)).replace(/\s*[\r\n]+\s*/g, " "));
+  else message = el("span", "msg", (typeof log.body === "string" ? log.body : jsonText(log.body)).replace(/\s*[\r\n]+\s*/g, " "));
 
   const summary = el("summary");
   summary.append(chev, time, el("span", "sev sev-" + level, label), svc, message);
@@ -342,8 +342,15 @@ function parseExact(text) {
   });
 }
 
+// Writes BigInts as exact digits. Without JSON.rawJSON, values were already rounded when parsed.
+function jsonText(value, space) {
+  const raw = JSON.rawJSON ? (x) => JSON.rawJSON(String(x)) : Number;
+  return JSON.stringify(value, (k, v) => (typeof v === "bigint" ? raw(v) : v), space);
+}
+
 function exact(holder, key) {
   const n = holder[key];
+  if (n !== null && typeof n === "object") return exactKeys(n);
   if (typeof n !== "number") return;
   const source = SOURCES.get(holder)?.get(key);
   if (source) holder[key] = BigInt(source);
@@ -628,7 +635,10 @@ async function search(more = false) {
       return;
     }
     const data = parseExact(await response.text());
-    for (const log of data.logs) exactKeys(log.attributes, log.resource_attributes);
+    for (const log of data.logs) {
+      exact(log, "body");
+      exactKeys(log.attributes, log.resource_attributes);
+    }
     if (!more) {
       state.query = body;
       state.last = [millis(body.start_unix_nano), millis(body.end_unix_nano)];
