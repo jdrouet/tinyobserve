@@ -4,6 +4,33 @@ import { expect, test } from "@playwright/test";
 // land after a few retries while tinyobserve starts.
 test.describe.configure({ timeout: 120_000 });
 
+// The Collector sends once at startup, stamped on receipt, so its rows leave the
+// 1h views an hour later. Its trace stands in for all three Signals of that export.
+test.beforeAll(async ({ playwright }) => {
+  const api = await playwright.request.newContext();
+  try {
+    let res;
+    // The collector project does not wait for the seed, so tinyobserve may still be starting.
+    const lookup = async () => {
+      res = await api
+        .post("http://tinyobserve:18080/api/traces/get", {
+          headers: { authorization: "Bearer e2e-api-token" },
+          data: { trace_id: "5b8efff798038103d269b633813fc60c" },
+          timeout: 2_000,
+        })
+        .catch(() => null);
+      return res?.status() ?? 0;
+    };
+    await expect.poll(lookup, { message: "tinyobserve did not answer traces/get", timeout: 60_000, intervals: [500] }).not.toBe(0);
+    expect([200, 404], "traces/get status for the Collector trace").toContain(res.status());
+    if (res.status() === 404) return; // not exported yet: the tests poll for it
+    const age = Date.now() - Number(BigInt((await res.json()).start_unix_nano) / 1_000_000n);
+    expect(age, "the Collector data is over 50 min old: run scripts/e2e.sh down and start a fresh stack").toBeLessThan(50 * 60_000);
+  } finally {
+    await api.dispose();
+  }
+});
+
 function lastHour() {
   const now = BigInt(Date.now()) * 1_000_000n;
   return {

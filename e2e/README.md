@@ -26,6 +26,7 @@ The `collector` service runs a pinned OpenTelemetry Collector (contrib). It read
 
 - It is its own Playwright project and does not depend on the seed, so an ingest break still names the failing signal.
 - The fixture has no timestamps on purpose: tinyobserve stamps the receive time.
+- The Collector sends once, at startup, so its rows leave the 1h views an hour later. If its trace is more than 50 minutes old, collector.spec.js fails: run `scripts/e2e.sh down` and start a fresh stack.
 - To test a newer Collector, change its tag and digest in compose.yaml and check that the alpha `otlp_json_file` receiver still exists and behaves the same.
 
 tests/mcp.spec.js runs the pinned MCP Inspector CLI from the `playwright` service against /mcp. It checks each tool's input schema and each call's arguments against it with the pinned Ajv (JSON Schema 2020-12), then lists and calls every tool on the seeded data. Each test is named after its tool.
