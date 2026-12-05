@@ -523,7 +523,7 @@ Logs Panel rows use the same rule as the logs page and as a fresh load: `rowTime
 3. A value Panel with `by` and `thresholds` keeps its loading height when its single tile arrives.
 4. A Dashboard with zero Panels shows no Variable, Time range, From, To or Update charts, only the back link, the title and the "No panels" notice. Tab goes from All dashboards straight to the end of the page.
 5. Load a Dashboard with a logs Panel at 1280 px, resize to 320 px: row times switch to the narrow format and the page has no horizontal scroll. Resize back: the full format returns.
-6. The asset tests pass. `dashboards.js` with `dashboards.css` was at 23,579 B of 24,576 B before this work, and #199 spent from the same headroom; the cap is now 32 KiB (32,768 B). The `app.js` change counts against the always-loaded budget (49,743 B of 61,440 B at the time; 51,860 B now).
+6. The asset tests pass. `dashboards.js` with `dashboards.css` was at 23,579 B of 24,576 B before this work, and #199 spent from the same headroom; the cap is now 32 KiB (32,768 B). The `app.js` change counts against the always-loaded budget (49,743 B of 61,440 B at the time).
 
 ### Open question
 
@@ -566,7 +566,7 @@ Hints for the architect to verify:
 
 - `telemetry-ui` `asset()`: `/dashboards` serving `INDEX`, and its test lists.
 - `index.html`: the fourth nav link in every header, a `dashboards-view` shell (header, hidden or visible `<h1>`, status line, notice, error panel, empty list and grid containers). Panel cards are built with DOM calls, no `innerHTML`, no inline `style`.
-- The always-loaded files were at 60,385 B of the 61,440 B budget at the time, so there was about 1 KB left (51,860 B now). Dashboard code and CSS most likely belong in a lazy-loaded `dashboards.js` and `dashboards.css` with their own cap, loaded like `traces.js`, plus `uplot.js`. The chart code in `app.js` (`draw()`, `showResult()`, legend `item()`, data table) works on one global `view`, `plot` and fixed IDs; it must take a Panel context to draw several charts. The architect decides where that shared code lives.
+- The always-loaded files were at 60,385 B of the 61,440 B budget at the time, so there was about 1 KB left. Dashboard code and CSS most likely belong in a lazy-loaded `dashboards.js` and `dashboards.css` with their own cap, loaded like `traces.js`, plus `uplot.js`. The chart code in `app.js` (`draw()`, `showResult()`, legend `item()`, data table) works on one global `view`, `plot` and fixed IDs; it must take a Panel context to draw several charts. The architect decides where that shared code lives.
 - `app.js`: `PAGE` and `TITLES` learn `dashboards`, `showView()` a fifth view, `updateNav()` skips the range on the Dashboards link.
 - `README.md`: the Constraints paragraph (new per-page assets and budget), the nav component row, the feature spec list. `CONTEXT.md` per the issue.
 
@@ -808,7 +808,7 @@ Hints for the architect to verify:
 - `app.js`: `row()` is reused. `group()` (or `details()`) takes the heading level so Panel rows use `<h3>`. `row()` also adds services to the logs page suggestions; that side effect is harmless.
 - `dashboards.css`: `.panel-logs`, the card header row, the link (can share the `.dashboard-back` rule), the list top line, and `.panel[aria-busy="true"] .logs` for the dimmed list.
 - `deploy/config.example.toml`, and `CONTEXT.md` ("`timeseries`, `value` and `logs` are built").
-- Budgets: `dashboards.js` with `dashboards.css` stayed under 24 KiB (14,220 B at the time; 24,943 B now against a 32 KiB cap); any `app.js` change counts against the always-loaded 60 KiB.
+- Budgets: `dashboards.js` with `dashboards.css` stayed under 24 KiB (14,220 B at the time; the cap is now 32 KiB); any `app.js` change counts against the always-loaded 60 KiB.
 
 ### UI acceptance criteria
 
@@ -916,7 +916,7 @@ The logs Panel link carries the Variable as one more `attr` (or `qattr`), built 
 
 ### Byte budget
 
-`dashboards.js` (17,229 B) plus `dashboards.css` (3,608 B) was 20,837 B at the time against the 24 KiB cap (24,576 B), so 3,739 B were left. They are now 24,943 B against a 32 KiB cap (32,768 B), so 7,825 B are left. This design should cost about 600 to 800 B of JS (build the field, read and write `var`, merge the attribute in one place shared by the three kinds) and under 50 B of CSS. Native `<select>` and existing classes keep it there.
+`dashboards.js` (17,229 B) plus `dashboards.css` (3,608 B) was 20,837 B at the time against the 24 KiB cap (24,576 B), so 3,739 B were left. The cap is now 32 KiB (32,768 B). This design should cost about 600 to 800 B of JS (build the field, read and write `var`, merge the attribute in one place shared by the three kinds) and under 50 B of CSS. Native `<select>` and existing classes keep it there.
 
 ### Affected surfaces
 
