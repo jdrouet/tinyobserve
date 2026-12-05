@@ -195,7 +195,7 @@ Accessibility: WCAG 1.4.4 and 1.4.10, as in the #197 section. At 320 px and any 
 | Message contains | `<input type="search">` | `text` | Empty sends nothing. Not trimmed (spaces can matter). |
 | Attributes (in More filters) | `<textarea rows="3">`, one `key=value` per line | `attributes` | See below. |
 
-Attribute lines: the key is the text before the first `=`, trimmed. A key in double quotes is read up to the closing quote instead: `\"` and `\\` stand for `"` and `\`, and whitespace inside the quotes is kept. Quote a key that contains `=`, starts or ends with spaces, or starts with `"` (`"flag=checkout.v2"=on`). The value is the rest, trimmed, and its type is read this way: `true` and `false` become booleans, a whole number (`200`, `-1`) becomes an Int when it fits 64 bits, a decimal (`1.5`, `1.0`) becomes a Double, text in double quotes becomes the string inside the quotes (so `"200"` searches the string `200`), anything else is a string. Blank lines are ignored.
+Attribute lines: the key is the text before the first `=`, trimmed. A key in double quotes is read up to the closing quote instead: `\"` and `\\` stand for `"` and `\`, and whitespace inside the quotes is kept. Quote a key that contains `=`, starts or ends with spaces, or starts with `"` (`"flag=checkout.v2"=on`). The value is the rest, trimmed, and its type is read this way: `true` and `false` become booleans, a whole number (`200`, `-1`) becomes an Int when it fits 64 bits, a decimal or exponent number (`1.5`, `1.0`, `1e-7`, `2.5E+3`) becomes a Double when it is finite (one too large for a Double, such as `1e400`, stays a string), text in double quotes becomes the string inside the quotes (so `"200"` searches the string `200`), anything else is a string. Blank lines are ignored.
 
 "More filters" opens by itself on page load when the URL holds attribute filters, so active filters are never hidden. Its summary shows the count when filters are set: "More filters (2 active)".
 
@@ -212,7 +212,7 @@ The page checks these before sending, shows a field error, moves focus to the fi
 
 ### URL state
 
-After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their meaning. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
+After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their key reading. An unquoted exponent value in an older URL, such as `tiny=1e-7`, now reads as a Double; quote it, `tiny="1e-7"`, to search the text. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
 
 ### Result rows
 

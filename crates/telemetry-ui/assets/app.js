@@ -285,7 +285,7 @@ function typed(text) {
     const int = BigInt(text);
     return BigInt.asIntN(64, int) === int ? int : Number(text);
   }
-  if (/^-?\d+\.\d+$/.test(text)) return Number(text);
+  if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(text) && Number.isFinite(Number(text))) return Number(text);
   const quoted = /^"(.*)"$/.exec(text);
   return quoted ? quoted[1] : text;
 }
@@ -351,6 +351,10 @@ function exact(holder, key) {
     const t = typed(String(n));
     if (typeof t === "bigint") holder[key] = t;
   }
+}
+
+function exactKeys(...objects) {
+  for (const o of objects) for (const k of Object.keys(o ?? {})) exact(o, k);
 }
 
 // `attr` keeps the plain key=value rule for saved URLs; quoted-key lines go to `qattr`.
@@ -623,7 +627,8 @@ async function search(more = false) {
       if (!controller.signal.aborted) showError(sentence, more);
       return;
     }
-    const data = await response.json();
+    const data = parseExact(await response.text());
+    for (const log of data.logs) exactKeys(log.attributes, log.resource_attributes);
     if (!more) {
       state.query = body;
       state.last = [millis(body.start_unix_nano), millis(body.end_unix_nano)];

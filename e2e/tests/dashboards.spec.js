@@ -347,8 +347,15 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   await expect(intRatio.getByRole("heading", { name: "No logs found" })).toBeVisible();
   await expect(intRatio).not.toContainText("card expired");
 
+  const flagged = page.getByRole("region", { name: "Flagged by id", exact: true });
+  await expect(flagged.getByText("order.id=9007199254740993", { exact: true })).toBeVisible();
+  const production = lines(byId).getByRole("listitem").filter({ hasText: "card expired (production)" });
+  await production.click();
+  await expect(production.getByText("9007199254740993", { exact: true })).toHaveCount(2);
+
   await page.getByLabel("order.id").selectOption({ label: "9007199254740992" });
   await expect(page).toHaveURL(/var=9007199254740992/);
+  await expect(flagged.getByText("order.id=9007199254740992", { exact: true })).toBeVisible();
   for (const panel of [expired, byId]) {
     await expect(lines(panel)).toContainText("card expired (staging)");
     await expect(lines(panel)).not.toContainText("(production)");
@@ -366,6 +373,34 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   const logs = page.getByRole("list", { name: "Logs, newest first" });
   await expect(logs).toContainText("card expired (staging)");
   await expect(logs).not.toContainText("(production)");
+});
+
+test("Open in Logs reads an exponent Double back as a number", async ({ page }) => {
+  await signIn(page, "/dashboards");
+  await page.getByRole("link", { name: /Orders/ }).click();
+  const region = page.getByRole("region", { name: "Tiny ratio", exact: true });
+  const lines = region.getByRole("list", { name: "Log lines, newest first" });
+  await expect(lines).toContainText("card expired (production)");
+  await expect(lines).not.toContainText("tiny as text");
+
+  await region.getByRole("link", { name: "Open in Logs" }).click();
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue("tiny=1e-7\norder.id=9007199254740993");
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  await expect(logs).toContainText("card expired (production)");
+  await expect(logs).not.toContainText("tiny as text");
+  await expect(logs).not.toContainText("(staging)");
+
+  const attributes = page.getByLabel("Attributes", { exact: true });
+  const search = page.getByRole("button", { name: "Search", exact: true });
+  await attributes.fill('tiny="1e-7"\norder.id=9007199254740993');
+  await search.click();
+  await expect(logs).toContainText("tiny as text (production)");
+  await expect(logs).not.toContainText("card expired");
+
+  await attributes.fill("tiny=1e400\norder.id=9007199254740993");
+  await search.click();
+  await expect(page.getByRole("heading", { name: "No logs found" })).toBeVisible();
+  await expect(page.getByRole("alert")).toBeHidden();
 });
 
 test("without JSON source text a Dashboard Variable keeps today's rounding", async ({ page }) => {

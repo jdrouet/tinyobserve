@@ -47,11 +47,12 @@ const attributes = (field, list) =>
     message(field, [string(1, name), message(2, [anyValue(value)])]),
   );
 
-const resourceEntry = (env) => (items) =>
+const resourceEntry = (env, extra = []) => (items) =>
   message(1, [
     message(1, attributes(1, [
       ["service.name", "checkout"],
       ["deployment.environment", env],
+      ...extra,
     ])),
     message(2, items.map((item) => bytes(2, item))),
   ]);
@@ -84,9 +85,13 @@ function logsFor(now, env, parity) {
       ['"tier"', "gold"],
       ["order.id", id],
       ["ratio", dbl(1.0)],
+      ["tiny", dbl(1e-7)],
     ]),
   );
-  return resourceEntry(env)(records);
+  if (parity === 1) {
+    records.push(error(4, "tiny as text", "on", [["order.id", id], ["tiny", "1e-7"]]));
+  }
+  return resourceEntry(env, [["build.id", id]])(records);
 }
 
 export function logsBatch(now) {
@@ -106,8 +111,19 @@ export function tracesBatch(now) {
     varintField(6, 2),
     fixed64(7, start),
     fixed64(8, start + SEC),
+    ...attributes(9, [["order.id", 9_007_199_254_740_993n]]),
+    message(11, [
+      fixed64(1, start + SEC / 2n),
+      string(2, "checkpoint"),
+      ...attributes(3, [["order.id", 9_007_199_254_740_993n]]),
+    ]),
+    message(13, [
+      bytes(1, hexBytes("1".repeat(32))),
+      bytes(2, hexBytes("1".repeat(16))),
+      ...attributes(4, [["order.id", 9_007_199_254_740_993n]]),
+    ]),
   ]);
-  return resourceEntry("production")([span]);
+  return resourceEntry("production", [["build.id", 9_007_199_254_740_993n]])([span]);
 }
 
 const point = (time, attrs, value) =>

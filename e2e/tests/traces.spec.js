@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { parkFirstJson } from "./park.js";
+import { SEEDED_TRACE_ID } from "./seed.js";
 import { signIn } from "./sign-in.js";
 
 test("a Traces search replaced by a newer one shows no stale error", async ({ page }) => {
@@ -67,4 +68,10 @@ test("a trace opened then replaced by another shows no stale error", async ({ pa
   await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
   await expect(page.getByRole("heading", { name: "Can't open the trace" })).toBeHidden();
   await expect(title).toBeVisible();
+});
+
+test("span details show integers above 2^53 exactly", async ({ page }) => {
+  await signIn(page, `/traces#trace=${SEEDED_TRACE_ID}&span=${"5eed".repeat(4)}`);
+  const span = page.getByRole("region", { name: "seeded span", exact: true });
+  await expect(span.getByText("9007199254740993", { exact: true })).toHaveCount(4);
 });

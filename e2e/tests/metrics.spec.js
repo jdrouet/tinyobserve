@@ -238,6 +238,12 @@ test("a Tag value above 2^53 filters exactly", async ({ page }) => {
   await expect(page.getByRole("checkbox", { name: /flag=checkout\.v2=off/ })).toHaveCount(0);
 });
 
+test("Group labels show integers above 2^53 exactly", async ({ page }) => {
+  await showChart(page, "checkout.flagged", "order.id");
+  await expect(page.getByRole("checkbox", { name: /order\.id=9007199254740993/ })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /order\.id=9007199254740992/ })).toBeVisible();
+});
+
 test("without JSON source text a rounded Tag value is not clickable", async ({ page }) => {
   await page.addInitScript(() => {
     const parse = JSON.parse;
@@ -392,6 +398,35 @@ test("changing the Step or Group by clears its error", async ({ page }) => {
   await expect(by).toHaveAccessibleDescription(
     "Attribute keys separated by commas, for example http.route, service.name. The chart draws one line per combination of values.",
   );
+});
+
+test("editing the Metric or Quantile clears its own error", async ({ page }) => {
+  await signIn(page, "/metrics");
+  await expect(page.getByText(/metrics in this time range/)).toBeVisible();
+  await page.getByLabel("Aggregation").selectOption({ label: "Other quantile" });
+  const metric = page.getByLabel("Metric", { exact: true });
+  const quantile = page.getByLabel("Quantile", { exact: true });
+  await quantile.fill("2");
+  await page.getByRole("button", { name: "Show chart" }).click();
+  const noMetric = page.getByText("Enter a metric name");
+  const noQuantile = page.getByText("Enter a quantile from 0 to 1");
+  await expect(noMetric).toBeVisible();
+  await expect(noQuantile).toBeVisible();
+  await expect(metric).toHaveAttribute("aria-invalid", "true");
+  await expect(quantile).toHaveAttribute("aria-invalid", "true");
+
+  await metric.fill("go_gc_duration_seconds");
+  await expect(noMetric).toBeHidden();
+  await expect(metric).not.toHaveAttribute("aria-invalid");
+  await expect(noQuantile).toBeVisible();
+  await expect(quantile).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByLabel("Aggregation")).toHaveValue("quantile");
+  await expect(quantile).toBeVisible();
+
+  await quantile.fill("0.75");
+  await expect(noQuantile).toBeHidden();
+  await expect(quantile).not.toHaveAttribute("aria-invalid");
+  await expect(quantile).toBeVisible();
 });
 
 test("a Group by error that arrives after the Attributes changed is not shown", async ({ page }) => {

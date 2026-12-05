@@ -395,7 +395,8 @@ window.routeMetrics = (() => {
         return;
       }
       if (!response.ok) return await queryFailure(response, controller.signal, sent);
-      const data = await response.json();
+      const data = parseExact(await response.text());
+      for (const g of data.groups) exactKeys(g.labels);
       if (data.groups.length) await Promise.all([load("/uplot.js", LIB_ERROR), load("/charts.js", LIB_ERROR)]);
       if (controller.signal.aborted) return;
       history.replaceState(null, "", "?" + query.url);
@@ -444,8 +445,7 @@ window.routeMetrics = (() => {
   $("name").addEventListener("input", () => syncAgg());
   $("agg").addEventListener("change", () => syncAgg());
   $("metrics-form").addEventListener("input", ({ target: { id } }) => {
-    const own = id === "name" || id === "quantile" ? "agg" : id;
-    if (FIELDS.includes(own)) fieldError($(own), $(own + "-error"), "");
+    for (const own of id === "name" || id === "quantile" ? [id, "agg"] : [id]) if (FIELDS.includes(own)) fieldError($(own), $(own + "-error"), "");
   });
   $("metric-sort").addEventListener("change", renderMetricList);
   for (const id of ["range", "from", "to"]) $(id).addEventListener("change", () => {
