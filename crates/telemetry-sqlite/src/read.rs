@@ -890,13 +890,16 @@ fn next_series(rows: &mut rusqlite::Rows<'_>) -> Result<Option<SeriesRow>, Error
 fn metric_name(
     ((name, kind, monotonic, unit), series, _): (SeriesKey, u64, i64),
 ) -> Result<telemetry::MetricName, Error> {
-    let kind = match (kind, monotonic) {
-        (KIND_GAUGE, _) => telemetry::MetricNameKind::Gauge,
-        (KIND_SUM, true) => telemetry::MetricNameKind::Counter,
-        (KIND_SUM, false) => telemetry::MetricNameKind::UpDownCounter,
-        (KIND_HISTOGRAM, _) => telemetry::MetricNameKind::Histogram,
-        (KIND_SUMMARY, _) => telemetry::MetricNameKind::Summary,
-        _ => return Err(corrupt("kind")),
+    let kind = match kind_from_sql(kind, monotonic, Temporality::Unspecified)? {
+        MetricKind::Gauge => telemetry::MetricNameKind::Gauge,
+        MetricKind::Sum {
+            monotonic: true, ..
+        } => telemetry::MetricNameKind::Counter,
+        MetricKind::Sum {
+            monotonic: false, ..
+        } => telemetry::MetricNameKind::UpDownCounter,
+        MetricKind::Histogram { .. } => telemetry::MetricNameKind::Histogram,
+        MetricKind::Summary => telemetry::MetricNameKind::Summary,
     };
     Ok(telemetry::MetricName {
         name,
