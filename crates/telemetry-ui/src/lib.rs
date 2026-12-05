@@ -157,12 +157,46 @@ mod tests {
 
     #[test]
     fn assets_stay_within_budget() {
-        assert!(INDEX.len() + CSS.len() + JS.len() + FAVICON.len() < 60 * 1024);
-        assert!(TRACES_JS.len() + TRACES_CSS.len() < 40 * 1024);
-        assert!(METRICS_JS.len() < 20 * 1024);
-        assert!(CHARTS_JS.len() < 12 * 1024);
-        assert!(DASHBOARDS_JS.len() + DASHBOARDS_CSS.len() < 32 * 1024);
-        assert!(UPLOT.len() < 56 * 1024);
+        let groups: [(&[(&str, usize)], usize); 6] = [
+            (
+                &[
+                    ("index.html", INDEX.len()),
+                    ("app.css", CSS.len()),
+                    ("app.js", JS.len()),
+                    ("favicon.svg", FAVICON.len()),
+                ],
+                60,
+            ),
+            (
+                &[
+                    ("traces.js", TRACES_JS.len()),
+                    ("traces.css", TRACES_CSS.len()),
+                ],
+                40,
+            ),
+            (&[("metrics.js", METRICS_JS.len())], 20),
+            (&[("charts.js", CHARTS_JS.len())], 12),
+            (
+                &[
+                    ("dashboards.js", DASHBOARDS_JS.len()),
+                    ("dashboards.css", DASHBOARDS_CSS.len()),
+                ],
+                32,
+            ),
+            (&[("uplot.js", UPLOT.len())], 56),
+        ];
+        let mut within = true;
+        let mut lines = Vec::new();
+        for (files, kib) in groups {
+            let sizes: Vec<String> = files.iter().map(|(n, b)| format!("{n} {b}")).collect();
+            let total: usize = files.iter().map(|(_, b)| b).sum();
+            let cap = kib * 1024;
+            within &= total < cap;
+            lines.push(format!("{} = {total} B, cap {cap} B", sizes.join(" + ")));
+        }
+        let report = lines.join("\n");
+        println!("{report}");
+        assert!(within, "asset over budget:\n{report}");
         assert!(UPLOT.starts_with(b"/*! uPlot 1.6.32"));
     }
 }
