@@ -43,6 +43,7 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 
 - A change to reload or startup behaviour needs a smoke test that proves the running service applied it: InvocationID unchanged (`systemctl show -p InvocationID --value tinyobserve`), the new content served, the journal line asserted. `--check` passing is not enough.
 - Add it to release.yml `smoke-deb`. Copy the block "Reload applies [alerting] without a restart", or for a rejected reload the block "A reload that fails the config check is refused and the old dashboards stay".
+- A new Config validation error is not a reload change: the block "A reload that fails the config check is refused and the old dashboards stay" already proves a refused reload under systemd. Cover the new error with `--check` and SIGHUP tests in-process.
 - In-process coverage: crates/tinyobserve/tests/config.rs (for example `sighup_reloads_alerting_and_keeps_it_on_error`) and the `hangup`, `reload` and `signal` helpers in crates/tinyobserve/tests/alerting.rs.
 - release.yml and docs/install.md quote log lines exactly. Grep both when you change a log line's text.
 
