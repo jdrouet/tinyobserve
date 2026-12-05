@@ -17,8 +17,8 @@ use crate::schema::{
     IS_ROOT, KIND_GAUGE, KIND_HISTOGRAM, KIND_SUM, KIND_SUMMARY, SPAN_COLUMNS, SPAN_SIZE,
 };
 use crate::{
-    BASELINE_DAYS, Budget, DEFAULT_BUDGET, Error, MAX_TRACE_SPANS, NANOS_PER_DAY,
-    SEARCH_BUSY_TIMEOUT, SqliteStore, wire,
+    BASELINE_DAYS, Budget, DEFAULT_BUDGET, Error, MAX_TRACE_SPANS, SEARCH_BUSY_TIMEOUT,
+    SqliteStore, wire,
 };
 use tinyobserve_telemetry::{
     self as telemetry, Aggregator, AnyValue, Cursor, KeyValue, LogCount, LogCountQuery, LogCounter,
@@ -527,9 +527,6 @@ impl SqliteStore {
             return Ok(empty);
         };
         let after = after.filter(|cursor| cursor.time_unix_nano <= window.last());
-        let top = after.map_or(window.last(), |cursor| {
-            window.last().min(cursor.time_unix_nano)
-        });
         let (start, last) = window.sql();
         let min_severity = query.min_severity_number.unwrap_or(i32::MIN);
         let (cursor_time, cursor_rowid) = after.map_or((i64::MAX, i64::MAX), |cursor| {
@@ -544,7 +541,10 @@ impl SqliteStore {
         let mut last_returned = None;
         let (mut examined_rows, mut examined_bytes, mut kept_bytes) = (0, 0, 0);
         // ponytail: one exists() per day in range; the domain caps the range at 31 days
-        for day_index in (*window.days().start()..=top / NANOS_PER_DAY).rev() {
+        for day_index in window
+            .days_until(after.map(|cursor| cursor.time_unix_nano))
+            .rev()
+        {
             if cancelled() {
                 return Ok(empty);
             }
@@ -667,7 +667,7 @@ impl SqliteStore {
         &self,
         query: &TraceQuery,
         trace_id: &[u8],
-        last: u64,
+        window: Window,
         cursor: Cursor,
         cancelled: &impl Fn() -> bool,
         work: &mut Work,
@@ -677,7 +677,7 @@ impl SqliteStore {
             i64::try_from(cursor.sequence).unwrap_or(i64::MAX),
         );
         // The day of a span comes from its start time, so the cursor day is the first to check.
-        for day_index in cursor.time_unix_nano / NANOS_PER_DAY..=last / NANOS_PER_DAY {
+        for day_index in window.days_from(cursor.time_unix_nano) {
             if cancelled() {
                 return Ok(None);
             }
@@ -695,12 +695,8 @@ impl SqliteStore {
                  WHERE trace_id = ?1 AND start_time <= ?2
                    AND (start_time > ?3 OR (start_time = ?3 AND rowid >= ?4))",
             )?;
-            let mut rows = select.query(params![
-                trace_id,
-                i64::try_from(last)?,
-                cursor_time,
-                cursor_rowid
-            ])?;
+            let mut rows =
+                select.query(params![trace_id, window.sql().1, cursor_time, cursor_rowid])?;
             while let Some(row) = {
                 work.deadline.arm();
                 rows.next()?
@@ -746,9 +742,6 @@ impl SqliteStore {
             return Ok(empty);
         };
         let after = after.filter(|cursor| cursor.time_unix_nano <= window.last());
-        let top = after.map_or(window.last(), |cursor| {
-            window.last().min(cursor.time_unix_nano)
-        });
         let (start, last) = window.sql();
         let (cursor_time, cursor_rowid) = after.map_or((i64::MAX, i64::MAX), |cursor| {
             (
@@ -762,7 +755,10 @@ impl SqliteStore {
         let mut last_returned = None;
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut work = Work::new(self.statement_deadline);
-        for day_index in (*window.days().start()..=top / NANOS_PER_DAY).rev() {
+        for day_index in window
+            .days_until(after.map(|cursor| cursor.time_unix_nano))
+            .rev()
+        {
             if cancelled() {
                 return Ok(empty);
             }
@@ -814,12 +810,7 @@ impl SqliteStore {
                         None => false,
                         Some(cursor) => {
                             match self.handled_above(
-                                query,
-                                &trace_id,
-                                window.last(),
-                                cursor,
-                                &cancelled,
-                                &mut work,
+                                query, &trace_id, window, cursor, &cancelled, &mut work,
                             )? {
                                 Some(handled) => handled,
                                 None => return Ok(empty),

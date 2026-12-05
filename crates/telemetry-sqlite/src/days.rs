@@ -20,7 +20,18 @@ impl Window {
     }
 
     pub(crate) fn days(self) -> RangeInclusive<u64> {
-        self.start / NANOS_PER_DAY..=self.last / NANOS_PER_DAY
+        day_of(self.start)..=day_of(self.last)
+    }
+
+    /// Days from the window's first day through the day of `cursor` capped at the window; all of it when `None`.
+    pub(crate) fn days_until(self, cursor: Option<u64>) -> RangeInclusive<u64> {
+        let top = cursor.map_or(self.last, |time| time.min(self.last));
+        day_of(self.start)..=day_of(top)
+    }
+
+    /// Days a span at or above `cursor` can be filed in.
+    pub(crate) fn days_from(self, cursor: u64) -> RangeInclusive<u64> {
+        day_of(cursor)..=day_of(self.last)
     }
 
     pub(crate) fn sql(self) -> (i64, i64) {
@@ -32,8 +43,12 @@ impl Window {
     }
 }
 
+pub(crate) fn day_of(time_unix_nano: u64) -> u64 {
+    time_unix_nano / NANOS_PER_DAY
+}
+
 pub(crate) fn day(time_unix_nano: u64) -> String {
-    day_name(time_unix_nano / NANOS_PER_DAY)
+    day_name(day_of(time_unix_nano))
 }
 
 pub(crate) fn day_name(days_since_epoch: u64) -> String {
