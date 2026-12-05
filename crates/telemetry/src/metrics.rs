@@ -606,7 +606,7 @@ impl Aggregator {
         ids
     }
 
-    /// Feeds one point of a series accepted by `series`. Out-of-order, non-finite, flagged or out-of-range points are skipped; points before the range only seed baselines.
+    /// Feeds one point of a series accepted by `series`. Out-of-order, non-finite, flagged or out-of-range points are skipped, but a histogram whose bucket counts do not match its bounds fails the query; points before the range only seed baselines.
     pub fn point(
         &mut self,
         id: u64,
@@ -778,6 +778,7 @@ impl Aggregator {
         let Some(state) = self.series.get(&id) else {
             return Ok(());
         };
+        h.check_buckets(&self.query.name)?;
         if self.query.aggregation.quantile().is_none()
             || flags & 1 != 0
             || state.last_time.is_some_and(|t| time <= t)
@@ -1789,21 +1790,52 @@ mod tests {
     #[test]
     fn malformed_histograms_are_skipped_and_not_remembered() {
         for bad in [
-            hist(&[1.0, 2.0], &[1, 1]),
             hist(&[2.0, 1.0], &[1, 1, 1]),
             hist(&[1.0, 1.0], &[1, 1, 1]),
             hist(&[f64::NAN], &[1, 1]),
             hist(&[f64::INFINITY], &[1, 1]),
+            hist(&[], &[]),
         ] {
             let mut a = histogram_series(Aggregation::P50, DELTA);
             hput(&mut a, 1, 0, 101, bad);
             assert!(rate_of(a).is_empty());
         }
-        let mut a = histogram_series(Aggregation::P50, CUMULATIVE);
-        hput(&mut a, 1, 1, 95, hist(&[1.0], &[10, 10]));
-        hput(&mut a, 1, 1, 100, hist(&[1.0], &[1]));
-        hput(&mut a, 1, 1, 105, hist(&[1.0], &[20, 10]));
-        assert_close(rate_of(a)[0], 0.5);
+    }
+
+    #[test]
+    fn mismatched_bucket_counts_fail_the_query() {
+        for (kind, temporality, at, bad) in [
+            (DELTA, Temporality::Delta, 101, hist(&[1.0, 2.0], &[1, 1])),
+            (CUMULATIVE, Temporality::Cumulative, 95, hist(&[1.0], &[1])),
+            (CUMULATIVE, Temporality::Cumulative, 101, hist(&[1.0], &[1])),
+        ] {
+            let mut a = histogram_series(Aggregation::P50, kind);
+            let err = a
+                .point(
+                    1,
+                    0,
+                    at * SEC,
+                    0,
+                    PointValue::Histogram {
+                        histogram: bad,
+                        temporality,
+                    },
+                )
+                .unwrap_err();
+            let QueryError::BucketMismatch(m) = err else {
+                panic!("{err:?}");
+            };
+            assert_eq!(m.metric, pq(Aggregation::P50).name);
+        }
+    }
+
+    #[test]
+    fn check_buckets_wants_one_more_count_than_bounds_or_both_empty() {
+        assert!(hist(&[1.0], &[1, 1]).check_buckets("m").is_ok());
+        assert!(hist(&[], &[]).check_buckets("m").is_ok());
+        assert!(hist(&[1.0], &[]).check_buckets("m").is_err());
+        let err = hist(&[1.0], &[1, 1, 1]).check_buckets("m").unwrap_err();
+        assert_eq!((err.bucket_counts, err.explicit_bounds), (3, 1));
     }
 
     #[test]

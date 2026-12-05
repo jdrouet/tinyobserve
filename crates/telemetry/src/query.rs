@@ -94,6 +94,9 @@ pub enum QueryError {
     /// The read hit its time limit.
     #[error("storage read timed out")]
     TimedOut,
+    /// A histogram point has bucket counts that do not match its bounds.
+    #[error(transparent)]
+    BucketMismatch(#[from] crate::BucketMismatch),
     /// A summary lacks the requested quantile.
     #[error("summary has no {wanted} quantile, it has {}", quantile_list(.available))]
     MissingQuantile {
