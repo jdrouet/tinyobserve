@@ -1993,6 +1993,28 @@ fn corrupt_metric_kind_fails_the_name_list_and_the_query() {
     assert!(wrong.is_empty(), "no kind error from {wrong:?}");
 }
 
+#[test]
+fn corrupt_metric_kind_on_a_later_day_fails_the_query() {
+    let dir = stored(
+        "metric_kind_corrupt_day_two",
+        vec![
+            gauge("m", 10, &attrs("svc")),
+            gauge("m", DAY + 10, &attrs("svc")),
+        ],
+    );
+    let changed = Connection::open(dir.join("metrics").join("1970-01-02.sqlite"))
+        .unwrap()
+        .execute("UPDATE series SET kind = 9", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    let query = metric_query(0, 2 * DAY, DAY, telemetry::Aggregation::Max);
+    let err = aggregate(&dir, &query, 100).unwrap_err();
+    assert!(
+        err.to_string().contains("corrupt metrics row: kind"),
+        "{err}"
+    );
+}
+
 fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: &[f64]) -> Point {
     metric(
         "m",

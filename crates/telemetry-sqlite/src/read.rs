@@ -220,12 +220,12 @@ impl SqliteStore {
                     return empty();
                 }
                 let id = row.get::<_, i64>(0)?.cast_unsigned();
+                let temporality = temporality_from_sql(row.get(3)?)?;
+                let kind = kind_from_sql(row.get(1)?, row.get(2)?, temporality)?;
                 if aggregator.tracks(id) {
                     ids.push(id);
                     continue;
                 }
-                let temporality = temporality_from_sql(row.get(3)?)?;
-                let kind = kind_from_sql(row.get(1)?, row.get(2)?, temporality)?;
                 let resource = decode_attributes(&row.get::<_, Vec<u8>>(4)?)?;
                 let attributes = decode_attributes(&row.get::<_, Vec<u8>>(5)?)?;
                 if aggregator.series(id, kind, &resource, &attributes)? {
