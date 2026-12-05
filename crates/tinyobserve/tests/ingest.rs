@@ -1325,6 +1325,60 @@ fn too_many_data_points_are_refused() {
 }
 
 #[test]
+fn a_histogram_with_mismatched_buckets_refuses_the_whole_batch() {
+    let server = Server::start("metrics_bucket_mismatch");
+    let now = now_nanos();
+    let histogram = |name: &str, bucket_counts, explicit_bounds| {
+        named(
+            name,
+            "1",
+            metric::Data::Histogram(Histogram {
+                data_points: vec![HistogramDataPoint {
+                    start_time_unix_nano: now - 1_000,
+                    time_unix_nano: now,
+                    count: 2,
+                    sum: Some(1.0),
+                    bucket_counts,
+                    explicit_bounds,
+                    ..Default::default()
+                }],
+                aggregation_temporality: 1,
+            }),
+        )
+    };
+    let refused = export_metrics(vec![resource_metrics(
+        "timonier",
+        vec![
+            gauge_metric("bucket.gauge", now, 1),
+            histogram("bucket.mismatched", vec![1, 1], vec![0.1, 0.5, 1.0]),
+        ],
+    )]);
+    let response = server.post_metrics(&refused);
+    assert_eq!(response.status, 400);
+    let status = response.status_message();
+    assert_eq!(status.code, 3);
+    assert!(
+        status.message.contains("bucket.mismatched"),
+        "{}",
+        status.message
+    );
+
+    let accepted = export_metrics(vec![resource_metrics(
+        "timonier",
+        vec![histogram("bucket.empty", vec![], vec![])],
+    )]);
+    assert_eq!(server.post_metrics(&accepted).status, 200);
+
+    let points = server.stored_points();
+    let names: Vec<&str> = points
+        .iter()
+        .map(|point| &*point.name)
+        .filter(|name| name.starts_with("bucket."))
+        .collect();
+    assert_eq!(names, ["bucket.empty"]);
+}
+
+#[test]
 fn mixed_batch_stores_summaries_and_sets_aside_exponential_histograms() {
     let server = Server::start("metrics_set_aside");
     let now = now_nanos();

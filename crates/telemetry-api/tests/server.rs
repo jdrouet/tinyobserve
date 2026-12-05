@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tinyobserve_telemetry::{
-    Aggregation, AnyValue, Cursor, Dashboard, Error, KeyValue, LogCount, LogCountQuery, LogRecord,
-    LogStore, MetricGroup, MetricName, MetricNameKind, MetricQuery, MetricResult, MetricStore,
-    MetricTags, Page, Panel, PanelQuery, Point, Query, QueryError, Scalar, Search, Span, Tag,
-    TagKind, TagValue, TimeRange, TimeseriesPanel, Trace, TracePage, TraceQuery, TraceRoot,
-    TraceStore, TraceSummary,
+    Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, KeyValue, LogCount,
+    LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind, MetricQuery,
+    MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query, QueryError,
+    Scalar, Search, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel, Trace, TracePage,
+    TraceQuery, TraceRoot, TraceStore, TraceSummary,
 };
 use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
 
@@ -107,6 +107,12 @@ impl MetricStore for Fake {
             }
             "down" => Err(QueryError::StorageUnavailable),
             "broken" => Err(QueryError::ReadFailed("boom".into())),
+            "mismatched" => Err(BucketMismatch {
+                metric: "mismatched".into(),
+                bucket_counts: 1,
+                explicit_bounds: 2,
+            }
+            .into()),
             _ => Ok(MetricResult {
                 timestamps_unix_nano: vec![9007199254740993],
                 groups: vec![MetricGroup {
@@ -1167,6 +1173,18 @@ fn metric_storage_errors_map_to_503_and_500() {
     let broken = post_to(METRICS, addr, &[AUTH, JSON], &metrics_body("broken", 100));
     assert_eq!(broken.status, 500);
     assert_eq!(broken.error(), "search failed");
+    let mismatched = post_to(
+        METRICS,
+        addr,
+        &[AUTH, JSON],
+        &metrics_body("mismatched", 100),
+    );
+    assert_eq!(mismatched.status, 500);
+    assert!(
+        mismatched.error().contains("mismatched"),
+        "{}",
+        mismatched.error()
+    );
 }
 
 const TRACES: &str = "/api/traces/search";

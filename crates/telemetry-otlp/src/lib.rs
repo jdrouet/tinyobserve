@@ -446,6 +446,8 @@ pub enum DecodeError {
     Protobuf(#[from] prost::DecodeError),
     #[error("malformed payload: {0}")]
     Malformed(&'static str),
+    #[error("malformed payload: {0}")]
+    BucketMismatch(#[from] telemetry::BucketMismatch),
 }
 
 pub fn decode(body: &[u8], gzip: bool) -> Result<ExportLogsServiceRequest, DecodeError> {
@@ -819,15 +821,17 @@ pub fn into_points(
                 }
                 Some(metric::Data::Histogram(histogram)) => {
                     for point in histogram.data_points {
+                        let buckets = telemetry::Histogram {
+                            count: point.count,
+                            sum: point.sum,
+                            min: point.min,
+                            max: point.max,
+                            bucket_counts: point.bucket_counts,
+                            explicit_bounds: point.explicit_bounds,
+                        };
+                        buckets.check_buckets(&name)?;
                         let value = telemetry::PointValue::Histogram {
-                            histogram: telemetry::Histogram {
-                                count: point.count,
-                                sum: point.sum,
-                                min: point.min,
-                                max: point.max,
-                                bucket_counts: point.bucket_counts,
-                                explicit_bounds: point.explicit_bounds,
-                            },
+                            histogram: buckets,
                             temporality: temporality(histogram.aggregation_temporality),
                         };
                         out.push(build(
@@ -1736,6 +1740,31 @@ mod tests {
         };
         assert_eq!(points[0].value, expected(Some(4.5), Some(0.25), Some(9.5)));
         assert_eq!(points[1].value, expected(None, None, None));
+    }
+
+    #[test]
+    fn mismatched_bucket_counts_are_refused_and_empty_ones_are_not() {
+        let request = |bucket_counts, explicit_bounds| {
+            let histogram = Histogram {
+                data_points: vec![HistogramDataPoint {
+                    time_unix_nano: 5,
+                    bucket_counts,
+                    explicit_bounds,
+                    ..Default::default()
+                }],
+                aggregation_temporality: 1,
+            };
+            metrics_request(vec![resource_metrics(
+                "svc",
+                vec![metric_of("h", Some(metric::Data::Histogram(histogram)))],
+            )])
+        };
+        let err = into_points(request(vec![1, 1], vec![0.1, 0.5, 1.0])).unwrap_err();
+        assert!(
+            matches!(&err, DecodeError::BucketMismatch(m) if m.metric == "h"),
+            "{err}"
+        );
+        assert!(into_points(request(vec![], vec![])).is_ok());
     }
 
     #[test]
