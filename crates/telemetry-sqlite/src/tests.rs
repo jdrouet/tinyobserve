@@ -467,25 +467,6 @@ fn dead_reader_is_unavailable() {
 }
 
 #[test]
-fn full_reader_queue_is_unavailable() {
-    let (jobs, _) = mpsc::channel(1);
-    let (reads, _queue) = mpsc::channel(1);
-    let (reply, _) = oneshot::channel();
-    reads
-        .try_send(Read::Logs(query(0, 100), 1, None, reply))
-        .unwrap();
-    let store = SqliteLogStore {
-        jobs,
-        reads,
-        data_dir: Arc::from(Path::new(".")),
-    };
-    assert!(matches!(
-        scan_all(&store),
-        Err(QueryError::StorageUnavailable)
-    ));
-}
-
-#[test]
 fn scan_round_trips_through_the_reader_thread() {
     let dir = temp_dir("scan_round_trip");
     let store = SqliteLogStore::start(&dir).unwrap();
@@ -518,26 +499,6 @@ fn scan_returns_a_record_stamped_i64_max() {
     ))
     .unwrap();
     assert_eq!(page.records.len(), 1);
-}
-
-#[test]
-fn abandoned_scan_does_not_block_a_later_one() {
-    let dir = temp_dir("scan_abandoned");
-    let store = SqliteLogStore::start(&dir).unwrap();
-    block_on(telemetry::LogStore::append(
-        &store,
-        vec![record(10, &attrs("svc"))],
-    ))
-    .unwrap();
-
-    // The requester is gone before the reader answers.
-    let (reply, _) = oneshot::channel();
-    store
-        .reads
-        .try_send(Read::Logs(query(0, 100), 10, None, reply))
-        .unwrap();
-
-    assert_eq!(scan_all(&store).unwrap().records.len(), 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -643,14 +604,6 @@ fn a_read_error_keeps_its_cause() {
         source.downcast_ref::<Error>(),
         Some(Error::Sqlite(_))
     ));
-}
-
-#[test]
-fn query_error_keeps_the_cause() {
-    let err = query_error(Error::Io(std::io::Error::other("disk gone")));
-    assert!(matches!(err, QueryError::ReadFailed(_)));
-    let source = std::error::Error::source(&err).unwrap();
-    assert!(matches!(source.downcast_ref::<Error>(), Some(Error::Io(_))));
 }
 
 fn tagged(time: u64, tag: &str) -> LogRecord {
@@ -2967,41 +2920,6 @@ fn trace_search_creates_no_files() {
 }
 
 #[test]
-fn interrupted_statement_is_a_timeout() {
-    let err = Error::Sqlite(rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
-        None,
-    ));
-    assert!(matches!(query_error(err), QueryError::TimedOut));
-}
-
-#[test]
-fn an_interrupted_log_search_is_a_timeout() {
-    let (jobs, _) = mpsc::channel(1);
-    let (reads, mut queue) = mpsc::channel(1);
-    let store = SqliteLogStore {
-        jobs,
-        reads,
-        data_dir: Arc::from(Path::new("/nonexistent")),
-    };
-    let mut pending = Box::pin(telemetry::LogStore::scan(&store, query(0, 100), 10, None));
-    assert!(
-        pending
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending()
-    );
-    let Ok(Read::Logs(.., reply)) = queue.try_recv() else {
-        panic!("expected a log read");
-    };
-    let _ = reply.send(Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
-        None,
-    ))));
-    assert!(matches!(block_on(pending), Err(QueryError::TimedOut)));
-}
-
-#[test]
 fn an_interrupted_trace_read_times_out_and_the_reader_survives() {
     let r = attrs("svc");
     let dir = temp_dir("trace_reader_timeout");
@@ -3706,42 +3624,6 @@ fn aggregate_errors_keep_their_kind() {
 }
 
 #[test]
-fn a_dropped_aggregate_does_not_stop_the_reader() {
-    let dir = temp_dir("port_aggregate_drop");
-    let store = SqliteLogStore::start(&dir).unwrap();
-    write_points(&store, vec![gauge("m", 10, &attrs("svc"))]);
-    let query = metric_query(0, 100, 100, telemetry::Aggregation::Sum);
-    // The requester is gone before the reader answers.
-    let (reply, _) = oneshot::channel();
-    store
-        .reads
-        .try_send(Read::Metrics(query.clone(), reply))
-        .unwrap();
-    let result = block_on(telemetry::MetricStore::aggregate(&store, query)).unwrap();
-    assert_eq!(first_values(&result), vec![Some(3.0)]);
-}
-
-#[test]
-fn a_stopped_reader_is_a_read_failure() {
-    let (jobs, _) = mpsc::channel(1);
-    let (reads, queue) = mpsc::channel(1);
-    let store = SqliteLogStore {
-        jobs,
-        reads,
-        data_dir: Arc::from(Path::new("/nonexistent")),
-    };
-    let query = metric_query(0, 100, 100, telemetry::Aggregation::Sum);
-    let pending = telemetry::MetricStore::aggregate(&store, query);
-    let mut pending = Box::pin(pending);
-    let _ = pending
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()));
-    drop(queue);
-    let err = block_on(pending).unwrap_err();
-    assert!(matches!(err, QueryError::ReadFailed(_)));
-}
-
-#[test]
 fn many_non_matching_series_do_not_hit_the_series_limit() {
     let points = (0..5)
         .map(|i| gauge("m", 10 + i, &attrs(&format!("s{i}"))))
@@ -3848,17 +3730,17 @@ fn stored_bytes_through_the_port_follow_appends_and_retention() {
 #[test]
 fn full_reader_queue_rejects_a_stored_size_read() {
     let (jobs, _) = mpsc::channel(1);
-    let (reads, _queue) = mpsc::channel(1);
-    let (reply, _) = oneshot::channel();
-    reads.try_send(Read::StoredBytes(reply)).unwrap();
+    let (reads, _queue) = mpsc::channel::<ReadJob>(1);
+    reads.try_send(Box::new(|_: &SqliteStore| {})).unwrap();
     let store = SqliteLogStore {
         jobs,
         reads,
         data_dir: Arc::from(Path::new(".")),
     };
+    let mut refused = Box::pin(telemetry::StoredSize::stored_bytes(&store));
     assert!(matches!(
-        block_on(telemetry::StoredSize::stored_bytes(&store)),
-        Err(QueryError::StorageUnavailable)
+        poll_once(&mut refused),
+        std::task::Poll::Ready(Err(QueryError::StorageUnavailable))
     ));
 }
 
@@ -4208,4 +4090,376 @@ fn cancelled_metric_tags_are_empty() {
         .metric_tags("m", 0..DAY, 20, 1 << 20, || true)
         .unwrap();
     assert_eq!(tags, telemetry::MetricTags::default());
+}
+
+const MAX: u64 = i64::MAX as u64;
+
+fn at_max(tag: &str) -> LogRecord {
+    LogRecord {
+        observed_time_unix_nano: 0,
+        ..tagged(MAX, tag)
+    }
+}
+
+fn max_trace(trace: u8) -> Span {
+    tspan(trace, 1, MAX, MAX, 0, &attrs("svc"))
+}
+
+fn scanned_times(store: &SqliteStore, range: Range<u64>) -> Vec<u64> {
+    let found = store.scan(range).unwrap();
+    found.iter().map(|r| r.time_unix_nano).collect()
+}
+
+fn name_list(names: Vec<telemetry::MetricName>) -> Vec<String> {
+    names.into_iter().map(|m| m.name).collect()
+}
+
+#[test]
+fn log_scan_at_i64_max_is_half_open() {
+    let dir = temp_dir("window_log_scan");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append(&[tagged(1, "x"), at_max("x")]).unwrap();
+    assert_eq!(scanned_times(&store, 0..MAX), [1]);
+    assert_eq!(scanned_times(&store, 0..MAX + 1), [1, MAX]);
+    assert_eq!(scanned_times(&store, 0..u64::MAX), [1, MAX]);
+    assert!(scanned_times(&store, MAX + 1..u64::MAX).is_empty());
+}
+
+#[test]
+fn metric_scan_above_i64_max_is_empty() {
+    let dir = stored(
+        "window_metric_scan",
+        vec![
+            gauge("m", 10, &attrs("svc")),
+            gauge("m", MAX, &attrs("svc")),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    assert!(reader.scan_metrics(MAX + 1..u64::MAX).unwrap().is_empty());
+    assert_eq!(reader.scan_metrics(0..u64::MAX).unwrap().len(), 2);
+    assert_eq!(reader.scan_metrics(0..MAX).unwrap().len(), 1);
+}
+
+#[test]
+fn aggregate_bounds_rows_in_sql_at_i64_max() {
+    let dir = stored(
+        "window_aggregate",
+        vec![
+            gauge("m", MAX - 1, &attrs("svc")),
+            gauge("m", MAX, &attrs("svc")),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    let run = |start, end, step| {
+        let query = metric_query(start, end, step, telemetry::Aggregation::Sum);
+        reader.aggregate_metrics(&query, telemetry::DEFAULT_METRIC_LIMITS, 1, || false)
+    };
+    let inside = run(MAX - 1, MAX, 1).unwrap();
+    assert_eq!(inside.groups.len(), 1);
+    assert_eq!(first_values(&inside), [Some(3.0)]);
+    let above = run(MAX + 1, u64::MAX, u64::MAX).unwrap();
+    assert_eq!(above.timestamps_unix_nano, [MAX + 1]);
+    assert!(above.groups.is_empty());
+    assert!(matches!(
+        run(MAX + 1, u64::MAX, 0),
+        Err(Error::Query(QueryError::InvalidQuery(_)))
+    ));
+}
+
+#[test]
+fn cursor_above_the_window_is_absent() {
+    let dir = temp_dir("window_cursor");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append(&[tagged(1, "c"), at_max("a"), at_max("b")])
+        .unwrap();
+    let above = Cursor {
+        time_unix_nano: MAX + 1,
+        sequence: 0,
+    };
+    let all = query(0, u64::MAX);
+    let page = store.search(&all, 10, Some(above), DEFAULT_BUDGET, || false);
+    assert_eq!(tags(&[page.unwrap()]), ["b", "a", "c"]);
+    assert_eq!(tags(&pages(&store, &all, 1)), ["b", "a", "c"]);
+
+    let (_dir, store) = trace_store("window_cursor_traces", vec![max_trace(1), max_trace(2)]);
+    let all = tquery(0, u64::MAX);
+    let page = store.search_traces(&all, 10, Some(above), DEFAULT_BUDGET, || false);
+    assert_eq!(trace_ids(&[page.unwrap()]), [2, 1]);
+    assert_eq!(
+        trace_ids(&trace_pages(&store, &all, 1, DEFAULT_BUDGET)),
+        [2, 1]
+    );
+}
+
+#[test]
+fn metric_names_and_tags_stop_at_the_last_storable_day() {
+    let dir = stored("window_names_tags", vec![gauge("m", MAX, &attrs("svc"))]);
+    let beyond = format!("{}.sqlite", day_name(MAX / DAY + 1));
+    fs::write(dir.join("metrics").join(beyond), b"not a database").unwrap();
+    let reader = SqliteStore::open(&dir).unwrap();
+    let range = (MAX / DAY) * DAY..u64::MAX;
+    let names = reader.metric_names(range.clone(), 10, || false).unwrap();
+    assert_eq!(name_list(names), ["m"]);
+    let found = reader
+        .metric_tags("m", range, 20, 1 << 20, || false)
+        .unwrap();
+    assert_eq!(found.series, 1);
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day() {
+    let dir = temp_dir("window_midnight");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append(&[tagged(DAY - 1, "x"), tagged(DAY, "x")])
+        .unwrap();
+    assert_eq!(scanned_times(&store, 0..DAY), [DAY - 1]);
+    assert_eq!(scanned_times(&store, DAY..2 * DAY), [DAY]);
+    assert_eq!(times(&pages(&store, &query(0, DAY), 10)), [DAY - 1]);
+    let counts = store
+        .count_logs(
+            &LogCountQuery {
+                query: query(0, DAY),
+                by: Vec::new(),
+            },
+            || false,
+        )
+        .unwrap();
+    assert_eq!(counts.iter().map(|c| c.count).sum::<u64>(), 1);
+}
+
+fn host_point(name: &str, time: u64, host: &str) -> Point {
+    Point {
+        attributes: vec![kv("host", Some(AnyValue::String(host.into())))],
+        ..gauge(name, time, &attrs("svc"))
+    }
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day_of_metrics() {
+    let dir = stored(
+        "window_midnight_metrics",
+        vec![
+            host_point("m", DAY - 1, "a"),
+            host_point("m", DAY, "b"),
+            host_point("n", DAY, "a"),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    let hosts = |range| {
+        let found = reader
+            .metric_tags("m", range, 20, 1 << 20, || false)
+            .unwrap();
+        let host = found.tags.iter().find(|tag| tag.key == "host").unwrap();
+        let values = host.values.iter().map(|v| v.value.clone());
+        (found.series, values.collect::<Vec<_>>())
+    };
+    let host = |name: &str| vec![AnyValue::String(name.into())];
+    assert_eq!(hosts(0..DAY), (1, host("a")));
+    assert_eq!(hosts(DAY..2 * DAY), (1, host("b")));
+
+    let mut query = metric_query(0, DAY, DAY, telemetry::Aggregation::Sum);
+    query.by = vec!["host".into()];
+    let result = reader
+        .aggregate_metrics(&query, telemetry::DEFAULT_METRIC_LIMITS, 100, || false)
+        .unwrap();
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(
+        result.groups[0].labels,
+        [("host".into(), Some(AnyValue::String("a".into())))]
+    );
+    let names = reader.metric_names(0..DAY, 10, || false).unwrap();
+    assert_eq!(name_list(names), ["m"]);
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day_of_traces() {
+    let r = attrs("svc");
+    let spans = vec![
+        tspan(1, 1, DAY - 1, DAY - 1, 0, &r),
+        tspan(2, 1, DAY, DAY, 0, &r),
+    ];
+    let (_dir, store) = trace_store("window_midnight_traces", spans);
+    let found = trace_pages(&store, &tquery(0, DAY), 10, DEFAULT_BUDGET);
+    assert_eq!(trace_ids(&found), [1]);
+}
+
+#[test]
+fn window_is_half_open_and_stops_at_i64_max() {
+    for empty in [5..5, Range { start: 6, end: 5 }, MAX + 1..u64::MAX] {
+        assert_eq!(Window::new(empty), None);
+    }
+    let wide = Window::new(0..u64::MAX).unwrap();
+    assert_eq!(wide.last(), MAX);
+    assert_eq!(wide.days(), 0..=MAX / DAY);
+    assert_eq!(wide.sql(), (0, i64::MAX));
+    assert_eq!(Window::new(0..MAX).unwrap().last(), MAX - 1);
+    let top = Window::new(MAX..MAX + 1).unwrap();
+    assert_eq!((top.last(), top.sql().0), (MAX, i64::MAX));
+    let first_day = Window::new(0..DAY).unwrap();
+    assert_eq!((first_day.days(), first_day.last()), (0..=0, DAY - 1));
+    assert_eq!(Window::new(DAY..DAY + 1).unwrap().days(), 1..=1);
+}
+
+fn runner_store(reads: mpsc::Sender<ReadJob>) -> SqliteLogStore {
+    let (jobs, _) = mpsc::channel(1);
+    SqliteLogStore {
+        jobs,
+        reads,
+        data_dir: Arc::from(Path::new(".")),
+    }
+}
+
+fn started_store(name: &str) -> (TempDir, SqliteLogStore) {
+    let dir = temp_dir(name);
+    let store = SqliteLogStore::start(&dir).unwrap();
+    (dir, store)
+}
+
+fn poll_once<T>(future: &mut std::pin::Pin<Box<impl Future<Output = T>>>) -> std::task::Poll<T> {
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+}
+
+const RUNNER_WAIT: Duration = Duration::from_secs(10);
+
+/// Polls `future` until it is ready, failing the test once `deadline` has passed.
+fn poll_until<T>(future: impl Future<Output = T>, deadline: std::time::Instant) -> T {
+    let mut future = Box::pin(future);
+    loop {
+        if let std::task::Poll::Ready(value) = poll_once(&mut future) {
+            return value;
+        }
+        assert!(std::time::Instant::now() < deadline, "the runner stalled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_read_passes_a_query_error_through() {
+    let (_dir, store) = started_store("runner_query_error");
+    let err = block_on(
+        store.read(|_, _| -> Result<(), Error> { Err(QueryError::InvalidQuery("x").into()) }),
+    )
+    .unwrap_err();
+    assert!(matches!(err, QueryError::InvalidQuery("x")));
+}
+
+#[test]
+fn an_interrupted_read_is_a_timeout() {
+    let (_dir, store) = started_store("runner_interrupted");
+    let err = block_on(store.read(|_, _| -> Result<(), Error> {
+        Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            None,
+        )))
+    }))
+    .unwrap_err();
+    assert!(matches!(err, QueryError::TimedOut));
+}
+
+#[test]
+fn a_failed_read_keeps_its_cause() {
+    let (_dir, store) = started_store("runner_cause");
+    let err =
+        block_on(store.read(|_, _| -> Result<(), Error> {
+            Err(Error::Io(std::io::Error::other("disk gone")))
+        }))
+        .unwrap_err();
+    assert!(matches!(err, QueryError::ReadFailed(_)));
+    let source = std::error::Error::source(&err).unwrap();
+    assert!(matches!(source.downcast_ref::<Error>(), Some(Error::Io(_))));
+}
+
+#[test]
+fn an_abandoned_queued_read_never_runs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (_dir, store) = started_store("runner_abandoned");
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    store
+        .reads
+        .try_send(Box::new(move |_| {
+            let _ = wait.recv();
+        }))
+        .unwrap();
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ran);
+    let mut abandoned = Box::pin(store.read(move |_, _| {
+        flag.store(true, Ordering::SeqCst);
+        Ok::<(), Error>(())
+    }));
+    assert!(poll_once(&mut abandoned).is_pending());
+    drop(abandoned);
+    go.send(()).unwrap();
+    let deadline = std::time::Instant::now() + RUNNER_WAIT;
+    poll_until(store.read(|_, _| Ok::<(), Error>(())), deadline).unwrap();
+    assert!(!ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_read_dropped_while_running_sees_cancelled() {
+    let (_dir, store) = started_store("runner_dropped_running");
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<bool>();
+    let mut running = Box::pin(store.read(move |_, cancelled| {
+        started_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        seen_tx.send(cancelled()).unwrap();
+        Ok::<(), Error>(())
+    }));
+    assert!(poll_once(&mut running).is_pending());
+    started_rx.recv_timeout(RUNNER_WAIT).unwrap();
+    drop(running);
+    go_tx.send(()).unwrap();
+    assert!(seen_rx.recv_timeout(RUNNER_WAIT).unwrap());
+}
+
+#[test]
+fn a_full_read_queue_is_unavailable() {
+    let (reads, _queue) = mpsc::channel::<ReadJob>(1);
+    reads.try_send(Box::new(|_: &SqliteStore| {})).unwrap();
+    let store = runner_store(reads);
+    let mut refused = Box::pin(store.read(|_, _| Ok::<(), Error>(())));
+    assert!(matches!(
+        poll_once(&mut refused),
+        std::task::Poll::Ready(Err(QueryError::StorageUnavailable))
+    ));
+}
+
+#[test]
+fn a_read_on_a_stopped_reader_fails() {
+    let (reads, queue) = mpsc::channel::<ReadJob>(1);
+    let store = runner_store(reads);
+    let mut pending = Box::pin(store.read(|_, _| Ok::<(), Error>(())));
+    assert!(poll_once(&mut pending).is_pending());
+    drop(queue);
+    let err = block_on(pending).unwrap_err();
+    assert!(matches!(err, QueryError::ReadFailed(_)));
+    let source = std::error::Error::source(&err).unwrap();
+    assert_eq!(source.to_string(), "reader stopped");
+}
+
+#[test]
+fn a_panicking_read_stops_the_reader() {
+    let (_dir, store) = started_store("runner_panic");
+    let deadline = std::time::Instant::now() + RUNNER_WAIT;
+    let panicking = store.read(|_, _| -> Result<(), Error> { panic!("boom") });
+    let err = poll_until(panicking, deadline).unwrap_err();
+    assert!(matches!(err, QueryError::ReadFailed(_)));
+    while !store.reads.is_closed() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reader outlived a panicking read"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut next = Box::pin(store.read(|_, _| Ok::<(), Error>(())));
+    assert!(matches!(
+        poll_once(&mut next),
+        std::task::Poll::Ready(Err(QueryError::StorageUnavailable))
+    ));
 }

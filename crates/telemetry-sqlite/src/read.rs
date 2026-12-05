@@ -11,7 +11,7 @@ use crate::codec::{
     any_from_wire, corrupt, decode_attributes, read_point, read_record, read_span, read_value,
     temporality_from_sql,
 };
-use crate::days::day_name;
+use crate::days::{Window, day_name};
 use crate::files::{MAIN_EXT, lock, owned_days};
 use crate::schema::{
     IS_ROOT, KIND_GAUGE, KIND_HISTOGRAM, KIND_SUM, KIND_SUMMARY, SPAN_COLUMNS, SPAN_SIZE,
@@ -134,15 +134,12 @@ impl SqliteStore {
     /// Points with `time_unix_nano` in `range`, ascending by time.
     pub fn scan_metrics(&self, range: Range<u64>) -> Result<Vec<Point>, Error> {
         let _guard = lock(&self.files);
-        if range.start >= range.end {
+        let Some(window) = Window::new(range) else {
             return Ok(Vec::new());
-        }
-        let start = i64::try_from(range.start).unwrap_or(i64::MAX);
-        let last = i64::try_from(range.end - 1).unwrap_or(i64::MAX);
+        };
+        let (start, last) = window.sql();
         let mut out = Vec::new();
-        for day_index in
-            range.start / NANOS_PER_DAY..=telemetry::nanos_from_sql(last)? / NANOS_PER_DAY
-        {
+        for day_index in window.days() {
             let path = self.path(Signal::Metrics, &day_name(day_index));
             if !path.exists() {
                 continue;
@@ -187,16 +184,17 @@ impl SqliteStore {
         let mut aggregator = Aggregator::new(query, limits)?;
         let empty =
             || -> Result<MetricResult, Error> { Ok(Aggregator::new(query, limits)?.finish()) };
-        let start = i64::try_from(query.start_unix_nano).unwrap_or(i64::MAX);
-        let last = (query.end_unix_nano - 1).min(i64::MAX as u64);
-        let first_day = query.start_unix_nano / NANOS_PER_DAY;
-        let last_day = last / NANOS_PER_DAY;
+        let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
+            return Ok(aggregator.finish());
+        };
+        let (start, last) = window.sql();
+        let first_day = *window.days().start();
         let mut kinds: HashMap<u64, MetricKind> = HashMap::new();
         // Tracked ids per day file, ascending. Bounded by the aggregator's series limit.
         let mut tracked: Vec<(u64, Vec<u64>)> = Vec::new();
         let mut rows_read = 0usize;
 
-        for day_index in first_day..=last_day {
+        for day_index in window.days() {
             if cancelled() {
                 return empty();
             }
@@ -288,11 +286,7 @@ impl SqliteStore {
                 if cancelled() {
                     return empty();
                 }
-                let mut rows = select.query(params![
-                    id.cast_signed(),
-                    start,
-                    telemetry::nanos_to_sql(last)?
-                ])?;
+                let mut rows = select.query(params![id.cast_signed(), start, last])?;
                 while let Some(row) = rows.next()? {
                     if cancelled() {
                         return empty();
@@ -313,14 +307,14 @@ impl SqliteStore {
         limit: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<telemetry::MetricName>, Error> {
-        if range.start >= range.end || limit == 0 {
+        let Some(window) = Window::new(range).filter(|_| limit != 0) else {
             return Ok(Vec::new());
-        }
+        };
         let deadline = Deadline::new(self.statement_deadline);
         // Held for the whole merge so a day file cannot be dropped under the open statements.
         let _guard = lock(&self.files);
         let mut conns = Vec::new();
-        for day_index in range.start / NANOS_PER_DAY..=(range.end - 1) / NANOS_PER_DAY {
+        for day_index in window.days() {
             if let Some(conn) = self.open_metrics_day(day_index, &deadline)? {
                 conn.pragma_update(None, "cache_size", -256)?;
                 conns.push(conn);
@@ -399,15 +393,15 @@ impl SqliteStore {
         max_bytes: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<telemetry::MetricTags, Error> {
-        if range.start >= range.end {
+        let Some(window) = Window::new(range) else {
             return Ok(telemetry::MetricTags::default());
-        }
+        };
         let deadline = Deadline::new(self.statement_deadline);
         let mut seen = HashSet::new();
         let mut counts: HashMap<(telemetry::TagKind, String), HashMap<Vec<u8>, u64>> =
             HashMap::new();
         let mut bytes = 0usize;
-        for day_index in range.start / NANOS_PER_DAY..=(range.end - 1) / NANOS_PER_DAY {
+        for day_index in window.days() {
             if cancelled() {
                 return Ok(telemetry::MetricTags::default());
             }
@@ -489,13 +483,12 @@ impl SqliteStore {
     /// Records with `time_unix_nano` in `range`, ascending by time.
     pub fn scan(&self, range: Range<u64>) -> Result<Vec<LogRecord>, Error> {
         let _guard = lock(&self.files);
-        if range.start >= range.end {
+        let Some(window) = Window::new(range) else {
             return Ok(Vec::new());
-        }
-        let start = i64::try_from(range.start).unwrap_or(i64::MAX);
-        let end = i64::try_from(range.end).unwrap_or(i64::MAX);
+        };
+        let (start, last) = window.sql();
         let mut out = Vec::new();
-        for day_index in range.start / NANOS_PER_DAY..=(range.end - 1) / NANOS_PER_DAY {
+        for day_index in window.days() {
             let path = self.path(Signal::Logs, &day_name(day_index));
             if !path.exists() {
                 continue;
@@ -504,9 +497,9 @@ impl SqliteStore {
             let mut select = conn.prepare(
                 "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
                     body, attributes, resource_attributes, trace_id, span_id, flags
-                 FROM logs WHERE time >= ?1 AND time < ?2 ORDER BY time, rowid",
+                 FROM logs WHERE time >= ?1 AND time <= ?2 ORDER BY time, rowid",
             )?;
-            let mut rows = select.query(params![start, end])?;
+            let mut rows = select.query(params![start, last])?;
             while let Some(row) = rows.next()? {
                 out.push(read_record(row)?);
             }
@@ -530,12 +523,14 @@ impl SqliteStore {
             cursors: Vec::new(),
             next: None,
         };
-        if query.start_unix_nano >= query.end_unix_nano {
+        let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
             return Ok(empty);
-        }
-        let last = (query.end_unix_nano - 1).min(i64::MAX as u64);
-        let top = after.map_or(last, |cursor| last.min(cursor.time_unix_nano));
-        let start = i64::try_from(query.start_unix_nano).unwrap_or(i64::MAX);
+        };
+        let after = after.filter(|cursor| cursor.time_unix_nano <= window.last());
+        let top = after.map_or(window.last(), |cursor| {
+            window.last().min(cursor.time_unix_nano)
+        });
+        let (start, last) = window.sql();
         let min_severity = query.min_severity_number.unwrap_or(i32::MIN);
         let (cursor_time, cursor_rowid) = after.map_or((i64::MAX, i64::MAX), |cursor| {
             (
@@ -549,7 +544,7 @@ impl SqliteStore {
         let mut last_returned = None;
         let (mut examined_rows, mut examined_bytes, mut kept_bytes) = (0, 0, 0);
         // ponytail: one exists() per day in range; the domain caps the range at 31 days
-        for day_index in (query.start_unix_nano / NANOS_PER_DAY..=top / NANOS_PER_DAY).rev() {
+        for day_index in (*window.days().start()..=top / NANOS_PER_DAY).rev() {
             if cancelled() {
                 return Ok(empty);
             }
@@ -573,7 +568,7 @@ impl SqliteStore {
             )?;
             let mut rows = select.query(params![
                 start,
-                i64::try_from(last)?,
+                last,
                 min_severity,
                 cursor_time,
                 cursor_rowid
@@ -635,14 +630,13 @@ impl SqliteStore {
     ) -> Result<Vec<LogCount>, Error> {
         let deadline = Deadline::new(self.statement_deadline);
         let filter = &query.query;
-        if filter.start_unix_nano >= filter.end_unix_nano {
+        let Some(window) = Window::new(filter.start_unix_nano..filter.end_unix_nano) else {
             return Ok(Vec::new());
-        }
-        let last = (filter.end_unix_nano - 1).min(i64::MAX as u64);
-        let start = i64::try_from(filter.start_unix_nano).unwrap_or(i64::MAX);
+        };
+        let (start, last) = window.sql();
         let min_severity = filter.min_severity_number.unwrap_or(i32::MIN);
         let mut counter = LogCounter::new(query.clone());
-        for day_index in filter.start_unix_nano / NANOS_PER_DAY..=last / NANOS_PER_DAY {
+        for day_index in window.days() {
             if cancelled() {
                 return Ok(Vec::new());
             }
@@ -657,7 +651,7 @@ impl SqliteStore {
                     body, attributes, resource_attributes, trace_id, span_id, flags
                  FROM logs WHERE time >= ?1 AND time <= ?2 AND severity_number >= ?3",
             )?;
-            let mut rows = select.query(params![start, i64::try_from(last)?, min_severity])?;
+            let mut rows = select.query(params![start, last, min_severity])?;
             while let Some(row) = rows.next()? {
                 if cancelled() {
                     return Ok(Vec::new());
@@ -748,12 +742,14 @@ impl SqliteStore {
             cursors: Vec::new(),
             next: None,
         };
-        if query.start_unix_nano >= query.end_unix_nano {
+        let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
             return Ok(empty);
-        }
-        let last = (query.end_unix_nano - 1).min(i64::MAX as u64);
-        let top = after.map_or(last, |cursor| last.min(cursor.time_unix_nano));
-        let start = i64::try_from(query.start_unix_nano).unwrap_or(i64::MAX);
+        };
+        let after = after.filter(|cursor| cursor.time_unix_nano <= window.last());
+        let top = after.map_or(window.last(), |cursor| {
+            window.last().min(cursor.time_unix_nano)
+        });
+        let (start, last) = window.sql();
         let (cursor_time, cursor_rowid) = after.map_or((i64::MAX, i64::MAX), |cursor| {
             (
                 i64::try_from(cursor.time_unix_nano).unwrap_or(i64::MAX),
@@ -766,7 +762,7 @@ impl SqliteStore {
         let mut last_returned = None;
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut work = Work::new(self.statement_deadline);
-        for day_index in (query.start_unix_nano / NANOS_PER_DAY..=top / NANOS_PER_DAY).rev() {
+        for day_index in (*window.days().start()..=top / NANOS_PER_DAY).rev() {
             if cancelled() {
                 return Ok(empty);
             }
@@ -787,12 +783,7 @@ impl SqliteStore {
                    AND (start_time < ?3 OR (start_time = ?3 AND rowid < ?4))
                  ORDER BY start_time DESC, rowid DESC",
             )?;
-            let mut rows = select.query(params![
-                start,
-                i64::try_from(last)?,
-                cursor_time,
-                cursor_rowid
-            ])?;
+            let mut rows = select.query(params![start, last, cursor_time, cursor_rowid])?;
             while let Some(row) = {
                 work.deadline.arm();
                 rows.next()?
@@ -823,7 +814,12 @@ impl SqliteStore {
                         None => false,
                         Some(cursor) => {
                             match self.handled_above(
-                                query, &trace_id, last, cursor, &cancelled, &mut work,
+                                query,
+                                &trace_id,
+                                window.last(),
+                                cursor,
+                                &cancelled,
+                                &mut work,
                             )? {
                                 Some(handled) => handled,
                                 None => return Ok(empty),

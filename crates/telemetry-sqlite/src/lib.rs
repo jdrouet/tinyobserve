@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 #[cfg(test)]
 use std::fs;
+#[cfg(test)]
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::codec::{any_to_wire, encode_attributes, encode_sorted, series_id};
 use crate::days::day_name;
 #[cfg(test)]
-use crate::days::{day, day_index};
+use crate::days::{Window, day, day_index};
 #[cfg(test)]
 use crate::files::{SIDECAR_EXTS, statvfs_usage, usage_from_counters};
 #[cfg(test)]
@@ -138,40 +139,7 @@ enum Job {
     DropOldest(u64, oneshot::Sender<Result<bool, Error>>),
 }
 
-enum Read {
-    Logs(
-        Query,
-        usize,
-        Option<Cursor>,
-        oneshot::Sender<Result<Page, Error>>,
-    ),
-    LogCount(
-        LogCountQuery,
-        oneshot::Sender<Result<Vec<LogCount>, QueryError>>,
-    ),
-    Metrics(
-        MetricQuery,
-        oneshot::Sender<Result<MetricResult, QueryError>>,
-    ),
-    MetricNames(
-        Range<u64>,
-        usize,
-        oneshot::Sender<Result<Vec<telemetry::MetricName>, QueryError>>,
-    ),
-    MetricTags(
-        String,
-        Range<u64>,
-        oneshot::Sender<Result<telemetry::MetricTags, QueryError>>,
-    ),
-    Traces(
-        TraceQuery,
-        usize,
-        Option<Cursor>,
-        oneshot::Sender<Result<TracePage, QueryError>>,
-    ),
-    Trace(Vec<u8>, oneshot::Sender<Result<Option<Trace>, QueryError>>),
-    StoredBytes(oneshot::Sender<Result<[u64; 3], QueryError>>),
-}
+type ReadJob = Box<dyn FnOnce(&SqliteStore) + Send>;
 
 fn query_error(err: Error) -> QueryError {
     match err {
@@ -188,7 +156,7 @@ fn query_error(err: Error) -> QueryError {
 #[derive(Clone)]
 pub struct SqliteLogStore {
     jobs: mpsc::Sender<Job>,
-    reads: mpsc::Sender<Read>,
+    reads: mpsc::Sender<ReadJob>,
     data_dir: Arc<Path>,
 }
 
@@ -201,72 +169,12 @@ impl SqliteLogStore {
         let mut store = SqliteStore::open(data_dir)?;
         store.statement_deadline = statement_deadline;
         let reader = store.reader();
-        let (reads, mut read_queue) = mpsc::channel::<Read>(READ_QUEUE_DEPTH);
+        let (reads, mut read_queue) = mpsc::channel::<ReadJob>(READ_QUEUE_DEPTH);
         thread::Builder::new()
             .name("storage-reader".into())
             .spawn(move || {
-                while let Some(read) = read_queue.blocking_recv() {
-                    match read {
-                        Read::Logs(query, limit, after, reply) => {
-                            let result =
-                                reader.search(&query, limit, after, DEFAULT_BUDGET, || {
-                                    reply.is_closed()
-                                });
-                            let _ = reply.send(result);
-                        }
-                        Read::LogCount(query, reply) => {
-                            let result = reader
-                                .count_logs(&query, || reply.is_closed())
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::Metrics(query, reply) => {
-                            let result = reader
-                                .aggregate_metrics(
-                                    &query,
-                                    telemetry::DEFAULT_METRIC_LIMITS,
-                                    MAX_METRIC_ROWS,
-                                    || reply.is_closed(),
-                                )
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::MetricNames(range, limit, reply) => {
-                            let result = reader
-                                .metric_names(range, limit, || reply.is_closed())
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::MetricTags(name, range, reply) => {
-                            let result = reader
-                                .metric_tags(
-                                    &name,
-                                    range,
-                                    telemetry::MAX_TAG_VALUES,
-                                    telemetry::DEFAULT_METRIC_LIMITS.bytes,
-                                    || reply.is_closed(),
-                                )
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::Traces(query, limit, after, reply) => {
-                            let result = reader
-                                .search_traces(&query, limit, after, DEFAULT_BUDGET, || {
-                                    reply.is_closed()
-                                })
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::Trace(trace_id, reply) => {
-                            let result = reader
-                                .trace(&trace_id, || reply.is_closed())
-                                .map_err(query_error);
-                            let _ = reply.send(result);
-                        }
-                        Read::StoredBytes(reply) => {
-                            let _ = reply.send(reader.stored_bytes().map_err(query_error));
-                        }
-                    }
+                while let Some(job) = read_queue.blocking_recv() {
+                    job(&reader);
                 }
             })?;
         let (jobs, mut queue) = mpsc::channel::<Job>(QUEUE_DEPTH);
@@ -347,15 +255,27 @@ impl SqliteLogStore {
         self.jobs.closed().await;
     }
 
-    /// Queues one read for the reader thread and waits for its reply.
-    async fn ask<T>(&self, read: impl FnOnce(oneshot::Sender<T>) -> Read) -> Result<T, QueryError> {
+    /// Queues `run` for the reader thread and waits for its result. `run` gets a probe that
+    /// turns true once the caller stops waiting; a job whose caller is already gone is skipped.
+    async fn read<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&SqliteStore, &dyn Fn() -> bool) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, QueryError> {
         let (reply, answer) = oneshot::channel();
+        let job: ReadJob = Box::new(move |reader| {
+            if reply.is_closed() {
+                return;
+            }
+            let result = run(reader, &|| reply.is_closed());
+            let _ = reply.send(result);
+        });
         self.reads
-            .try_send(read(reply))
+            .try_send(job)
             .map_err(|_| QueryError::StorageUnavailable)?;
         answer
             .await
-            .map_err(|_| QueryError::ReadFailed("reader stopped".into()))
+            .map_err(|_| QueryError::ReadFailed("reader stopped".into()))?
+            .map_err(query_error)
     }
 
     /// Resolves once the reader thread is gone.
@@ -383,13 +303,15 @@ impl telemetry::LogStore for SqliteLogStore {
         limit: usize,
         after: Option<Cursor>,
     ) -> Result<Page, QueryError> {
-        self.ask(|reply| Read::Logs(query, limit, after, reply))
-            .await?
-            .map_err(query_error)
+        self.read(move |reader, cancelled| {
+            reader.search(&query, limit, after, DEFAULT_BUDGET, cancelled)
+        })
+        .await
     }
 
     async fn count(&self, query: LogCountQuery) -> Result<Vec<LogCount>, QueryError> {
-        self.ask(|reply| Read::LogCount(query, reply)).await?
+        self.read(move |reader, cancelled| reader.count_logs(&query, cancelled))
+            .await
     }
 }
 
@@ -407,7 +329,15 @@ impl telemetry::MetricStore for SqliteLogStore {
     }
 
     async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
-        self.ask(|reply| Read::Metrics(query, reply)).await?
+        self.read(move |reader, cancelled| {
+            reader.aggregate_metrics(
+                &query,
+                telemetry::DEFAULT_METRIC_LIMITS,
+                MAX_METRIC_ROWS,
+                cancelled,
+            )
+        })
+        .await
     }
 
     async fn names(
@@ -416,8 +346,10 @@ impl telemetry::MetricStore for SqliteLogStore {
         end_unix_nano: u64,
         limit: usize,
     ) -> Result<Vec<telemetry::MetricName>, QueryError> {
-        self.ask(|reply| Read::MetricNames(start_unix_nano..end_unix_nano, limit, reply))
-            .await?
+        self.read(move |reader, cancelled| {
+            reader.metric_names(start_unix_nano..end_unix_nano, limit, cancelled)
+        })
+        .await
     }
 
     async fn tags(
@@ -426,8 +358,16 @@ impl telemetry::MetricStore for SqliteLogStore {
         start_unix_nano: u64,
         end_unix_nano: u64,
     ) -> Result<telemetry::MetricTags, QueryError> {
-        self.ask(|reply| Read::MetricTags(name, start_unix_nano..end_unix_nano, reply))
-            .await?
+        self.read(move |reader, cancelled| {
+            reader.metric_tags(
+                &name,
+                start_unix_nano..end_unix_nano,
+                telemetry::MAX_TAG_VALUES,
+                telemetry::DEFAULT_METRIC_LIMITS.bytes,
+                cancelled,
+            )
+        })
+        .await
     }
 }
 
@@ -450,12 +390,15 @@ impl telemetry::TraceStore for SqliteLogStore {
         limit: usize,
         after: Option<Cursor>,
     ) -> Result<TracePage, QueryError> {
-        self.ask(|reply| Read::Traces(query, limit, after, reply))
-            .await?
+        self.read(move |reader, cancelled| {
+            reader.search_traces(&query, limit, after, DEFAULT_BUDGET, cancelled)
+        })
+        .await
     }
 
     async fn trace(&self, trace_id: Vec<u8>) -> Result<Option<Trace>, QueryError> {
-        self.ask(|reply| Read::Trace(trace_id, reply)).await?
+        self.read(move |reader, cancelled| reader.trace(&trace_id, cancelled))
+            .await
     }
 }
 
