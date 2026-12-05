@@ -254,12 +254,13 @@ test("a Dashboard logs Panel keeps its rows readable at 320 px with 200% text", 
   await page.getByRole("link", { name: /Checkout/ }).click();
   const lines = page.getByRole("region", { name: "Checkout errors" }).getByRole("list", { name: "Log lines, newest first" });
   await expect(lines.getByRole("listitem")).toHaveCount(2);
+  const texts = [[service, body], ["checkout", "older line"]];
   await expect(lines).toContainText(service);
 
   let font;
   for (const [size, today] of [["100%", 140], ["200%", 360]]) {
     if (size === "200%") await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
-    const { page: fits, rows } = await measureRows(lines);
+    const { page: fits, rows } = await measureRows(lines, texts);
     expect(fits).toBe(true);
     if (font) expect(rows[0].font).toBeCloseTo(2 * font, 0);
     font = rows[0].font;
@@ -282,7 +283,7 @@ test("a Dashboard logs Panel keeps its rows readable at 320 px with 200% text", 
   await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await measureRows(lines)).page).toBe(true);
+  expect((await measureRows(lines, texts)).page).toBe(true);
 });
 
 test("the status line keeps the cards still at 320 px", async ({ page }) => {

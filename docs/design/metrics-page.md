@@ -195,7 +195,7 @@ Option values are the API names (`avg`, `min`, `max`, `last`, `sum`, `rate`, `p5
 - Two existing tests must be adapted:
   - `assets_reference_no_external_host`: the file's first line is the banner `/*! https://github.com/leeoniya/uPlot (v1.6.32) */`, the only `https:` in the bundle. Replace that line with a comment holding "uPlot 1.6.32" and the MIT copyright and permission notice (the licence requires it in copies). Keep the rest byte for byte.
   - `assets_stay_within_budget` (60 KiB for the always-loaded files): keep it for the project's own files, raised to fit this story, and add a separate size check on `uplot.js` (under 56 KB) so an accidental swap is caught.
-- Whole UI today on a Metrics page with a chart: 51,860 B always loaded, 18,261 B `metrics.js`, 9,499 B `charts.js` and 52,120 B `uplot.js`, 131,740 B in all. Assets are served uncompressed with `Cache-Control: no-cache`. That is acceptable over loopback, an SSH tunnel or a LAN.
+- A Metrics page with a chart loads the always-loaded files, `metrics.js`, `charts.js` and `uplot.js`; `assets_stay_within_budget` gives their caps and current sizes. Assets are served uncompressed with `Cache-Control: no-cache`. That is acceptable over loopback, an SSH tunnel or a LAN.
 - Alternative considered: a hand-written SVG chart in `app.js`, about 6 to 10 KB. It would need its own time ticks, number ticks, cursor, resize and gap handling, which is the code uPlot already tests. Rejected for this story; reconsider only if the budget becomes a hard limit. See open decision 2.
 
 ### Configuration
@@ -398,7 +398,7 @@ Layout and accessibility:
 15. Switching the OS theme redraws the chart with the dark tokens; every series colour meets the contrast table.
 16. The whole flow works with the keyboard alone in the focus order above, including toggling legend lines and reading the table.
 17. A screen reader reads the chart's summary, then can reach every value through the legend and the table. Hovering does not trigger announcements.
-18. The network panel shows requests to the page's own origin only. `uplot.js` is 52 KB or so, and the project's own assets stay under the new budget.
+18. The network panel shows requests to the page's own origin only. `uplot.js` stays under its 56 KiB cap, and the project's own assets stay under the new budget.
 
 ## Dependencies
 
@@ -411,7 +411,7 @@ Layout and accessibility:
 1. `/names` shape: replace `names` with `metrics` (proposed, the API is one release old and the page is its only consumer) or keep `names` and add `metrics` next to it.
 2. uPlot (51 KB, proposed) or a hand-written SVG chart (about 6 to 10 KB, more code to own). The issue already leans to uPlot.
 3. Only the time range is shared. Should each page also remember its own last filters when you come back (for example in `sessionStorage`)? Proposed: no, until someone asks.
-4. `uplot.js` is injected by `metrics.js` on `/metrics` only, after the first successful query that returns data. The logs page never loads it, which saves 52 KB per logs load.
+4. `uplot.js` is injected by `metrics.js` on `/metrics` only, after the first successful query that returns data. The logs page never loads it, so logs never download it.
 
 ## Tags of the picked metric (story #205)
 
@@ -519,7 +519,7 @@ No new tokens. Used: `--color-bg`, `--color-text`, `--color-text-muted` (summary
 
 ### Size
 
-Always-loaded assets were at 47,223 of 61,440 B, `metrics.js` at 15,188 of 20,480 B, and `charts.js` at 8,846 of 12,288 B at the time (now 51,860, 18,261 and 9,499 B). Aim for under 2 KB added in total: the section and its panel in `index.html`, about 5 CSS rules (reuse `.more-filters`, the `.table-box` cell rules, `.hint`, `.error-panel`), and one render function. `charts.js` only loads after a chart with data, so tags code placed there would need that load moved. The architect picks.
+Always-loaded assets were at 47,223 of 61,440 B, `metrics.js` at 15,188 of 20,480 B, and `charts.js` at 8,846 of 12,288 B at the time. Aim for under 2 KB added in total: the section and its panel in `index.html`, about 5 CSS rules (reuse `.more-filters`, the `.table-box` cell rules, `.hint`, `.error-panel`), and one render function. `charts.js` only loads after a chart with data, so tags code placed there would need that load moved. The architect picks.
 
 ### Affected surfaces (hints)
 

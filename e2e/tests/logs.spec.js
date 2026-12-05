@@ -97,6 +97,7 @@ test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ 
   await signIn(page, "/");
   const lines = page.getByRole("list", { name: "Logs, newest first" });
   await expect(lines.getByRole("listitem")).toHaveCount(2);
+  const texts = [[service, body], ["checkout", "older line"]];
   await expect(lines.getByRole("listitem").first().getByText(service, { exact: true }).first()).toBeVisible();
   const times = lines.getByRole("time");
   await expect(times.first()).toHaveText(/^\d{2}:\d{2}:\d{2}\.\d{3}$/);
@@ -105,7 +106,7 @@ test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ 
   let font;
   for (const [size, today, earlier] of [["100%", 140, 140], ["200%", 360, 400]]) {
     if (size === "200%") await page.evaluate(() => (document.documentElement.style.fontSize = "200%"));
-    const { page: fits, rows } = await measureRows(lines);
+    const { page: fits, rows } = await measureRows(lines, texts);
     expect(fits).toBe(true);
     if (font) expect(rows[0].font).toBeCloseTo(2 * font, 0);
     font = rows[0].font;
@@ -128,20 +129,19 @@ test("the Logs page keeps its rows readable at 320 px with 200% text", async ({ 
   await expect(pre).toBeVisible();
   await expect(pre).toHaveText(body);
   expect(await pre.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  expect((await measureRows(lines)).page).toBe(true);
+  expect((await measureRows(lines, texts)).page).toBe(true);
 
   await page.evaluate(() => (document.documentElement.style.fontSize = ""));
   await page.setViewportSize({ width: 1280, height: 800 });
-  const sameLine = await lines.evaluate((ol) =>
-    [...ol.querySelectorAll("summary")].map((summary) => {
-      const time = summary.querySelector("time").getBoundingClientRect();
-      return [".svc", ".msg"].every((sel) => {
-        const r = summary.querySelector(sel).getBoundingClientRect();
-        return r.top < time.bottom && r.bottom > time.top;
-      });
-    }),
-  );
-  expect(sameLine).toEqual([true, true]);
+  for (const [i, row] of texts.entries()) {
+    const item = lines.getByRole("listitem").nth(i);
+    const time = await item.getByRole("time").boundingBox();
+    for (const text of row) {
+      const box = await item.getByText(text, { exact: true }).first().boundingBox();
+      expect(box.y).toBeLessThan(time.y + time.height);
+      expect(box.y + box.height).toBeGreaterThan(time.y);
+    }
+  }
 });
 
 test("a Logs search replaced by a newer one shows no stale error", async ({ page }) => {
