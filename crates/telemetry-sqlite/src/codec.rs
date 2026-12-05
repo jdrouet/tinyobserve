@@ -271,8 +271,14 @@ pub(crate) fn read_point(row: &rusqlite::Row<'_>) -> Result<Point, Error> {
     let temporality = temporality_from_sql(row.get(4)?)?;
     let kind = kind_from_sql(row.get(2)?, row.get(3)?, temporality)?;
     let value = read_value(kind, row.get(10)?)?;
+    let name = row.get::<_, String>(0)?;
+    if let PointValue::Histogram { histogram, .. } = &value {
+        histogram
+            .check_buckets(&name)
+            .map_err(telemetry::QueryError::from)?;
+    }
     Ok(Point {
-        name: row.get::<_, String>(0)?.into(),
+        name: name.into(),
         unit: row.get::<_, String>(1)?.into(),
         resource_attributes: Arc::from(decode_attributes(&row.get::<_, Vec<u8>>(5)?)?),
         attributes: decode_attributes(&row.get::<_, Vec<u8>>(6)?)?,
