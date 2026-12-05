@@ -25,6 +25,8 @@ const DISK_CAP_INTERVAL: Duration = Duration::from_secs(10);
 const EVALUATION_INTERVAL: Duration = Duration::from_secs(1);
 const PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const SELF_METRICS_INTERVAL: Duration = Duration::from_mins(1);
+// A fatal exit must not wait forever for blocking work, such as a reload stuck opening a FIFO.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 // Test-only tick override.
 #[cfg(all(feature = "fault-injection", debug_assertions))]
@@ -104,7 +106,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         .enable_io()
         .enable_time()
         .build()?;
-    let _guard = runtime.enter();
+    let guard = runtime.enter();
     // Registered before the slow startup work so an early SIGHUP does not kill the process.
     let mut hangups = signal(SignalKind::hangup())?;
     // A container runs us as PID 1, which ignores signals that have no handler.
@@ -278,7 +280,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         }
     };
     // Exiting non-zero lets systemd Restart=on-failure bring the storage threads back.
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         tokio::select! {
             result = servers => result,
             () = watched.writer_stopped() => Err(anyhow::anyhow!("storage writer stopped")),
@@ -298,8 +300,12 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
                 Ok(())
             }
         }
-    })?;
-    Ok(())
+    });
+    drop(guard);
+    if result.is_err() {
+        runtime.shutdown_timeout(SHUTDOWN_GRACE);
+    }
+    result
 }
 
 fn log_dispatched(dispatched: &Dispatched) {

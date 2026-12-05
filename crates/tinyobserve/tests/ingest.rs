@@ -1942,6 +1942,43 @@ fn panicking_writer_stops_the_process() {
 
 #[cfg(feature = "fault-injection")]
 #[test]
+fn fatal_exit_does_not_wait_for_a_blocked_reload() {
+    let mut server = Server::start("fatal_exit_blocked_reload");
+    let config = server.data_dir.with_file_name("config.toml");
+    fs::remove_file(&config).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&config)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened, writer) = std::sync::mpsc::channel();
+    let fifo = config.clone();
+    std::thread::spawn(move || {
+        let _ = opened.send(fs::OpenOptions::new().write(true).open(fifo));
+    });
+    let hangup = Command::new("kill")
+        .args(["-HUP", &server.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(hangup.success());
+    // Opening for write returns only once the reload has the read end, so it is blocked reading.
+    let _writer = writer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("reload never opened the config FIFO")
+        .unwrap();
+    post_raw(
+        &server,
+        &fault_batch(tinyobserve_telemetry_sqlite::PANIC_WRITER),
+    );
+
+    assert_eq!(wait_for_exit(&mut server), 1);
+    assert!(exit_log(&mut server).contains("error: storage writer stopped"));
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
 fn panicking_retention_task_stops_the_process() {
     let mut server = Server::launch_with_env(
         common::tmp("panicking_retention_task"),
