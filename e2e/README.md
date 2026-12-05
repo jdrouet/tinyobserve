@@ -16,11 +16,11 @@ Clean up with:
 
 This also removes this checkout's `e2e-<n>-tinyobserve` image. The pulled Collector and Playwright images stay.
 
-Each checkout gets its own Compose project, named from its path, so stacks from several worktrees run at once. Nothing is published on the host, so they do not collide on ports. Set `COMPOSE_PROJECT_NAME` to choose the name; two checkouts must not share one.
+Each checkout gets its own Compose project, named from its path, so stacks from several worktrees run at once. In the `scripts/e2e.sh` stack nothing is published on the host, so they do not collide on ports. Set `COMPOSE_PROJECT_NAME` to choose the name; two checkouts must not share one.
 
 A stack started with a bare `docker compose -f e2e/compose.yaml` runs under the project `tinyobserve-e2e`. Stop it once with `E2E_USER=0 docker compose -f e2e/compose.yaml down`.
 
-tinyobserve is reachable only on the Compose network, at http://tinyobserve:18080. Its data directory is a tmpfs, so each new stack starts empty. A second `playwright test` on a running stack finds the seeded data and skips the seed. If that data is more than 30 minutes old, the seed fails: run `scripts/e2e.sh down` and start a fresh stack. The first test seeds it over OTLP, and the Collector sends its Batches at startup. The store therefore holds the seeded data and the Collector's data, all stamped within the last hour, so both show in the default views. A test that expects no results must scope its query, for example to a service that does not exist, as tests/traces.spec.js does with `e2e-no-such-service`.
+In the `scripts/e2e.sh` stack tinyobserve is reachable only on the Compose network, at http://tinyobserve:18080. Its data directory is a tmpfs, so each new stack starts empty. A second `playwright test` on a running stack finds the seeded data and skips the seed. If that data is more than 30 minutes old, the seed fails: run `scripts/e2e.sh down` and start a fresh stack. The first test seeds it over OTLP, and the Collector sends its Batches at startup. The store therefore holds the seeded data and the Collector's data, all stamped within the last hour, so both show in the default views. A test that expects no results must scope its query, for example to a service that does not exist, as tests/traces.spec.js does with `e2e-no-such-service`.
 
 The `collector` service runs a pinned OpenTelemetry Collector (contrib). It reads collector/batches.json, one OTLP JSON request per line, and exports it over OTLP/HTTP protobuf with gzip. tests/collector.spec.js reads each signal back through the query API, filtered on service.name `collector`.
 
@@ -32,3 +32,17 @@ tests/mcp.spec.js runs the pinned MCP Inspector CLI from the `playwright` servic
 
 - To bump the Inspector or Ajv, change the exact versions in package.json and regenerate package-lock.json in the Playwright image.
 - config.toml declares one Monitor, `e2e-quiet`, with no Connector, so list_monitors has something to return.
+
+## Seeded tinyobserve on localhost
+
+    scripts/localhost.sh
+
+This builds tinyobserve, starts it, seeds it with the e2e seed, and prints its URL and API token. `up` is the default argument. To remove it:
+
+    scripts/localhost.sh down
+
+`down` removes the project's containers, network and every image built for it. The pulled Playwright image stays.
+
+- It runs as its own Compose project, `localhost-<n>`, and publishes only tinyobserve, on a free port of 127.0.0.1. It therefore runs next to the `scripts/e2e.sh` stack and next to other worktrees.
+- The seed runs from a copy of the tests inside the container, so it writes nothing to the checkout.
+- Each `up` recreates tinyobserve with an empty store and seeds it again. The seed leaves the 1h views about 46 minutes after seeding: run `up` again then.
