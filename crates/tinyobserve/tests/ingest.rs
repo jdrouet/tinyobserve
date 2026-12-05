@@ -1969,6 +1969,53 @@ fn panicking_disk_cap_task_stops_the_process() {
 }
 
 #[cfg(feature = "fault-injection")]
+fn launch_panicking(task: &str) -> Server {
+    Server::launch_with_env(
+        common::tmp(&format!("panicking_{task}_task")),
+        LONG_TIMEOUT_SECS,
+        TEST_DISK_CAP_PERCENT,
+        &[FAST_TICKS, ("TINYOBSERVE_FAULT_PANIC_TASK", task)],
+    )
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn panicking_evaluator_task_stops_the_process() {
+    let mut server = launch_panicking("evaluator");
+    assert_eq!(wait_for_exit(&mut server), 1);
+    assert!(exit_log(&mut server).contains("error: evaluator task stopped"));
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn panicking_notification_task_stops_the_process() {
+    let mut server = launch_panicking("notification");
+    assert_eq!(wait_for_exit(&mut server), 1);
+    assert!(exit_log(&mut server).contains("error: notification task stopped"));
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn panicking_self_metrics_task_stops_the_process() {
+    let mut server = launch_panicking("self-metrics");
+    assert_eq!(wait_for_exit(&mut server), 1);
+    assert!(exit_log(&mut server).contains("error: self-metrics task stopped"));
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn panicking_reload_task_stops_the_process() {
+    let mut server = launch_panicking("reload");
+    let status = Command::new("kill")
+        .args(["-HUP", &server.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(wait_for_exit(&mut server), 1);
+    assert!(exit_log(&mut server).contains("error: reload task stopped"));
+}
+
+#[cfg(feature = "fault-injection")]
 #[test]
 fn expired_day_files_are_deleted_by_the_periodic_retention() {
     const TEST: &str = "periodic_retention";
