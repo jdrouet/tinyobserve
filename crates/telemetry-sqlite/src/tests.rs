@@ -4314,6 +4314,27 @@ fn window_is_half_open_and_stops_at_i64_max() {
     assert_eq!(Window::new(DAY..DAY + 1).unwrap().days(), 1..=1);
 }
 
+#[test]
+fn cursor_days_are_capped_by_the_window() {
+    let wide = Window::new(0..u64::MAX).unwrap();
+    assert_eq!(wide.days_until(None), wide.days());
+    assert_eq!(wide.days_until(Some(MAX)), 0..=MAX / DAY);
+    assert_eq!(wide.days_until(Some(u64::MAX)), 0..=MAX / DAY);
+    assert_eq!(wide.days_from(MAX), MAX / DAY..=MAX / DAY);
+    let first = Window::new(0..DAY).unwrap();
+    assert_eq!(first.days_until(Some(DAY)), 0..=0);
+    assert_eq!(first.days_from(0), 0..=0);
+    let three = Window::new(0..3 * DAY).unwrap();
+    assert_eq!(three.days_until(Some(DAY - 1)), 0..=0);
+    assert_eq!(three.days_until(Some(DAY)), 0..=1);
+    assert_eq!(three.days_until(Some(DAY + 1)), 0..=1);
+    assert_eq!(three.days_from(DAY - 1), 0..=2);
+    assert_eq!(three.days_from(DAY), 1..=2);
+    let later = Window::new(2 * DAY..3 * DAY).unwrap();
+    assert!(later.days_until(Some(DAY)).is_empty());
+    assert_eq!(later.days_from(DAY), 1..=2);
+}
+
 fn runner_store(reads: mpsc::Sender<ReadJob>) -> SqliteLogStore {
     let (jobs, _) = mpsc::channel(1);
     SqliteLogStore {
