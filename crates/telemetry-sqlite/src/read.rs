@@ -185,7 +185,7 @@ impl SqliteStore {
         let empty =
             || -> Result<MetricResult, Error> { Ok(Aggregator::new(query, limits)?.finish()) };
         let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
-            return empty();
+            return Ok(aggregator.finish());
         };
         let (start, last) = window.sql();
         let first_day = *window.days().start();
