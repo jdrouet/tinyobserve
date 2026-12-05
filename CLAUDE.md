@@ -25,7 +25,7 @@ scripts/e2e.sh up --build --exit-code-from playwright
 
 The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing.
 
-The `coverage` job fails when workspace line coverage drops below `floor` in scripts/coverage.sh, and prints both values. The floor only goes up: raise it when coverage rises, never lower it to let a change pass. One-time local setup: `rustup component add llvm-tools` and `cargo install --locked cargo-llvm-cov@0.9.0`; the script also needs `jq`.
+The `coverage` job fails when workspace line coverage drops below `floor` in scripts/coverage.sh, and prints both values. The floor only goes up: when coverage rises, raise it to the highest half percent at or below the measured value (97.6% gives 97.5), never to the measured value itself, and never lower it to let a change pass. One-time local setup: `rustup component add llvm-tools` and `cargo install --locked cargo-llvm-cov@0.9.0`; the script also needs `jq`.
 
 The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down --rmi local`, which also removes the checkout's tinyobserve image.
 
