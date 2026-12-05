@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signIn } from "./sign-in.js";
+import { clickSignIn, signIn } from "./sign-in.js";
 
 const pages = [
   ["/", "Logs"],
@@ -25,3 +25,8 @@ for (const [path, name] of pages) {
     expect(errors).toEqual([]);
   });
 }
+
+test("Sign in by clicking the button opens the Logs page", async ({ page }) => {
+  await clickSignIn(page, "/");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible();
+});
