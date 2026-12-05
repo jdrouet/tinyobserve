@@ -88,6 +88,7 @@ function logsFor(now, env, parity) {
       ["order.id", id],
       ["ratio", dbl(1.0)],
       ["tiny", dbl(1e-7)],
+      ["note", '"rush" order "x"'],
     ]),
   );
   if (parity === 1) {

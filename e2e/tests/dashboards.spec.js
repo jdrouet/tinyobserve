@@ -381,6 +381,26 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   await expect(logs).not.toContainText("(production)");
 });
 
+test("Open in Logs reads back a quoted value with quotes inside", async ({ page }) => {
+  await signIn(page, "/dashboards");
+  await page.getByRole("link", { name: /Orders/ }).click();
+  const note = page.getByRole("region", { name: "Quoted note", exact: true });
+  const lines = note.getByRole("list", { name: "Log lines, newest first" });
+  await expect(lines).toContainText("card expired (production)");
+  await expect(lines).not.toContainText("(staging)");
+
+  await note.getByRole("link", { name: "Open in Logs" }).click();
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByRole("status")).toContainText("Showing 1 log");
+    await expect(logs).toContainText("card expired (production)");
+    await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue(
+      'note=""rush" order "x""\norder.id=9007199254740993',
+    );
+    if (i === 0) await page.reload();
+  }
+});
+
 test("Open in Logs reads an exponent Double back as a number", async ({ page }) => {
   await signIn(page, "/dashboards");
   await page.getByRole("link", { name: /Orders/ }).click();
