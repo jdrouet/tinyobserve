@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { parkFirstJson } from "./park.js";
+import { parkFirstJson, parkFirstText } from "./park.js";
 import { measureRows } from "./rows.js";
 import { signIn } from "./sign-in.js";
 
@@ -160,4 +160,42 @@ test("a Logs search replaced by a newer one shows no stale error", async ({ page
   await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
   await expect(page.getByRole("heading", { name: "The search did not work" }).filter({ visible: true })).toHaveCount(0);
   await expect(status).toBeVisible();
+});
+
+test("a late Logs result after a newer search is ignored", async ({ page }) => {
+  const stale = "late reply from a replaced search";
+  await parkFirstText(page, "/api/logs/search");
+  let calls = 0;
+  await page.route("**/api/logs/search", async (route) => {
+    if (calls++ !== 1) return route.continue();
+    const response = await route.fetch({ timeout: 5000 });
+    const json = await response.json();
+    json.logs = json.logs.slice(0, 1);
+    json.logs[0].body = stale;
+    json.next_cursor = null;
+    await route.fulfill({ response, json });
+  });
+  await signIn(page, "/");
+  await page.waitForFunction(() => window.parked.length === 1, null, { timeout: 5000 });
+  await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+
+  const status = page.getByRole("status").filter({ hasText: "Showing 100 logs" });
+  await expect(status).toBeVisible({ timeout: 5000 });
+
+  await page.evaluate(async () => {
+    window.release();
+    await Promise.allSettled(window.parked);
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  await expect(page.getByText(stale)).toHaveCount(0, { timeout: 5000 });
+  await expect(status).toBeVisible({ timeout: 5000 });
+});
+
+test("a signed-in Logs search that gets 401 shows the session-ended sign-in", async ({ page }) => {
+  await signIn(page, "/");
+  await expect(page.getByRole("status")).toContainText("Showing 100 logs", { timeout: 5000 });
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 401 }));
+  await page.getByRole("button", { name: "Search", exact: true }).filter({ visible: true }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 5000 });
+  await expect(page.getByText("Your session has ended. Enter the token again.")).toBeVisible({ timeout: 5000 });
 });
