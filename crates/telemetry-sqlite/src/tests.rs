@@ -2976,6 +2976,32 @@ fn interrupted_statement_is_a_timeout() {
 }
 
 #[test]
+fn an_interrupted_log_search_is_a_timeout() {
+    let (jobs, _) = mpsc::channel(1);
+    let (reads, mut queue) = mpsc::channel(1);
+    let store = SqliteLogStore {
+        jobs,
+        reads,
+        data_dir: Arc::from(Path::new("/nonexistent")),
+    };
+    let mut pending = Box::pin(telemetry::LogStore::scan(&store, query(0, 100), 10, None));
+    assert!(
+        pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    let Ok(Read::Logs(.., reply)) = queue.try_recv() else {
+        panic!("expected a log read");
+    };
+    let _ = reply.send(Err(Error::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+        None,
+    ))));
+    assert!(matches!(block_on(pending), Err(QueryError::TimedOut)));
+}
+
+#[test]
 fn an_interrupted_trace_read_times_out_and_the_reader_survives() {
     let r = attrs("svc");
     let dir = temp_dir("trace_reader_timeout");

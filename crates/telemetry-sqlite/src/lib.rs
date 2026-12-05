@@ -385,7 +385,7 @@ impl telemetry::LogStore for SqliteLogStore {
     ) -> Result<Page, QueryError> {
         self.ask(|reply| Read::Logs(query, limit, after, reply))
             .await?
-            .map_err(|err| QueryError::ReadFailed(err.into()))
+            .map_err(query_error)
     }
 
     async fn count(&self, query: LogCountQuery) -> Result<Vec<LogCount>, QueryError> {
