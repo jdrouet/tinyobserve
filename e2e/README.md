@@ -18,7 +18,7 @@ Each checkout gets its own Compose project, named from its path, so stacks from 
 
 A stack started with a bare `docker compose -f e2e/compose.yaml` runs under the project `tinyobserve-e2e`. Stop it once with `E2E_USER=0 docker compose -f e2e/compose.yaml down`.
 
-tinyobserve is reachable only on the Compose network, at http://tinyobserve:18080. Its data directory is a tmpfs, so each run starts empty. The first test seeds it over OTLP, and the Collector sends its Batches at startup.
+tinyobserve is reachable only on the Compose network, at http://tinyobserve:18080. Its data directory is a tmpfs, so each run starts empty. The first test seeds it over OTLP, and the Collector sends its Batches at startup. The store therefore holds the seeded data and the Collector's data, all stamped within the last hour, so both show in the default views. A test that expects no results must scope its query, for example to a service that does not exist, as tests/traces.spec.js does with `e2e-no-such-service`.
 
 The `collector` service runs a pinned OpenTelemetry Collector (contrib). It reads collector/batches.json, one OTLP JSON request per line, and exports it over OTLP/HTTP protobuf with gzip. tests/collector.spec.js reads each signal back through the query API, filtered on service.name `collector`.
 
