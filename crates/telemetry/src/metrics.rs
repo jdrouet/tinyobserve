@@ -1776,6 +1776,27 @@ mod tests {
     }
 
     #[test]
+    fn histogram_total_above_u64_max_ranks_in_the_right_bucket() {
+        let mut a = histogram_series(Aggregation::P50, DELTA);
+        assert!(a.series(2, DELTA, &[], &[]).unwrap());
+        hput(
+            &mut a,
+            1,
+            0,
+            101,
+            hist(&[1.0, 2.0, 3.0], &[1 << 63, 0, 1, 0]),
+        );
+        hput(
+            &mut a,
+            2,
+            0,
+            101,
+            hist(&[1.0, 2.0, 3.0], &[0, 0, 1, (1 << 63) - 1]),
+        );
+        assert_close(rate_of(a)[0], 2.25);
+    }
+
+    #[test]
     fn histogram_top_quantile_above_2_pow_53_reaches_the_last_observation() {
         let aggregation = Aggregation::Quantile(Quantile::try_from(1.0).unwrap());
         let mut a = histogram_series(aggregation, DELTA);
