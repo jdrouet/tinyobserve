@@ -4209,3 +4209,213 @@ fn cancelled_metric_tags_are_empty() {
         .unwrap();
     assert_eq!(tags, telemetry::MetricTags::default());
 }
+
+const MAX: u64 = i64::MAX as u64;
+
+fn at_max(tag: &str) -> LogRecord {
+    LogRecord {
+        observed_time_unix_nano: 0,
+        ..tagged(MAX, tag)
+    }
+}
+
+fn max_trace(trace: u8) -> Span {
+    tspan(trace, 1, MAX, MAX, 0, &attrs("svc"))
+}
+
+fn scanned_times(store: &SqliteStore, range: Range<u64>) -> Vec<u64> {
+    let found = store.scan(range).unwrap();
+    found.iter().map(|r| r.time_unix_nano).collect()
+}
+
+fn name_list(names: Vec<telemetry::MetricName>) -> Vec<String> {
+    names.into_iter().map(|m| m.name).collect()
+}
+
+#[test]
+fn log_scan_at_i64_max_is_half_open() {
+    let dir = temp_dir("window_log_scan");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append(&[tagged(1, "x"), at_max("x")]).unwrap();
+    assert_eq!(scanned_times(&store, 0..MAX), [1]);
+    assert_eq!(scanned_times(&store, 0..MAX + 1), [1, MAX]);
+    assert_eq!(scanned_times(&store, 0..u64::MAX), [1, MAX]);
+    assert!(scanned_times(&store, MAX + 1..u64::MAX).is_empty());
+}
+
+#[test]
+fn metric_scan_above_i64_max_is_empty() {
+    let dir = stored(
+        "window_metric_scan",
+        vec![
+            gauge("m", 10, &attrs("svc")),
+            gauge("m", MAX, &attrs("svc")),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    assert!(reader.scan_metrics(MAX + 1..u64::MAX).unwrap().is_empty());
+    assert_eq!(reader.scan_metrics(0..u64::MAX).unwrap().len(), 2);
+    assert_eq!(reader.scan_metrics(0..MAX).unwrap().len(), 1);
+}
+
+#[test]
+fn aggregate_bounds_rows_in_sql_at_i64_max() {
+    let dir = stored(
+        "window_aggregate",
+        vec![
+            gauge("m", MAX - 1, &attrs("svc")),
+            gauge("m", MAX, &attrs("svc")),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    let run = |start, end, step| {
+        let query = metric_query(start, end, step, telemetry::Aggregation::Sum);
+        reader.aggregate_metrics(&query, telemetry::DEFAULT_METRIC_LIMITS, 1, || false)
+    };
+    let inside = run(MAX - 1, MAX, 1).unwrap();
+    assert_eq!(inside.groups.len(), 1);
+    assert_eq!(first_values(&inside), [Some(3.0)]);
+    let above = run(MAX + 1, u64::MAX, u64::MAX).unwrap();
+    assert_eq!(above.timestamps_unix_nano, [MAX + 1]);
+    assert!(above.groups.is_empty());
+    assert!(matches!(
+        run(MAX + 1, u64::MAX, 0),
+        Err(Error::Query(QueryError::InvalidQuery(_)))
+    ));
+}
+
+#[test]
+fn cursor_above_the_window_is_absent() {
+    let dir = temp_dir("window_cursor");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append(&[tagged(1, "c"), at_max("a"), at_max("b")])
+        .unwrap();
+    let above = Cursor {
+        time_unix_nano: MAX + 1,
+        sequence: 0,
+    };
+    let all = query(0, u64::MAX);
+    let page = store.search(&all, 10, Some(above), DEFAULT_BUDGET, || false);
+    assert_eq!(tags(&[page.unwrap()]), ["b", "a", "c"]);
+    assert_eq!(tags(&pages(&store, &all, 1)), ["b", "a", "c"]);
+
+    let (_dir, store) = trace_store("window_cursor_traces", vec![max_trace(1), max_trace(2)]);
+    let all = tquery(0, u64::MAX);
+    let page = store.search_traces(&all, 10, Some(above), DEFAULT_BUDGET, || false);
+    assert_eq!(trace_ids(&[page.unwrap()]), [2, 1]);
+    assert_eq!(
+        trace_ids(&trace_pages(&store, &all, 1, DEFAULT_BUDGET)),
+        [2, 1]
+    );
+}
+
+#[test]
+fn metric_names_and_tags_stop_at_the_last_storable_day() {
+    let dir = stored("window_names_tags", vec![gauge("m", MAX, &attrs("svc"))]);
+    let beyond = format!("{}.sqlite", day_name(MAX / DAY + 1));
+    fs::write(dir.join("metrics").join(beyond), b"not a database").unwrap();
+    let reader = SqliteStore::open(&dir).unwrap();
+    let range = (MAX / DAY) * DAY..u64::MAX;
+    let names = reader.metric_names(range.clone(), 10, || false).unwrap();
+    assert_eq!(name_list(names), ["m"]);
+    let found = reader
+        .metric_tags("m", range, 20, 1 << 20, || false)
+        .unwrap();
+    assert_eq!(found.series, 1);
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day() {
+    let dir = temp_dir("window_midnight");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append(&[tagged(DAY - 1, "x"), tagged(DAY, "x")])
+        .unwrap();
+    assert_eq!(scanned_times(&store, 0..DAY), [DAY - 1]);
+    assert_eq!(scanned_times(&store, DAY..2 * DAY), [DAY]);
+    assert_eq!(times(&pages(&store, &query(0, DAY), 10)), [DAY - 1]);
+    let counts = store
+        .count_logs(
+            &LogCountQuery {
+                query: query(0, DAY),
+                by: Vec::new(),
+            },
+            || false,
+        )
+        .unwrap();
+    assert_eq!(counts.iter().map(|c| c.count).sum::<u64>(), 1);
+}
+
+fn host_point(name: &str, time: u64, host: &str) -> Point {
+    Point {
+        attributes: vec![kv("host", Some(AnyValue::String(host.into())))],
+        ..gauge(name, time, &attrs("svc"))
+    }
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day_of_metrics() {
+    let dir = stored(
+        "window_midnight_metrics",
+        vec![
+            host_point("m", DAY - 1, "a"),
+            host_point("m", DAY, "b"),
+            host_point("n", DAY, "a"),
+        ],
+    );
+    let reader = SqliteStore::open(&dir).unwrap();
+    let hosts = |range| {
+        let found = reader
+            .metric_tags("m", range, 20, 1 << 20, || false)
+            .unwrap();
+        let host = found.tags.iter().find(|tag| tag.key == "host").unwrap();
+        let values = host.values.iter().map(|v| v.value.clone());
+        (found.series, values.collect::<Vec<_>>())
+    };
+    let host = |name: &str| vec![AnyValue::String(name.into())];
+    assert_eq!(hosts(0..DAY), (1, host("a")));
+    assert_eq!(hosts(DAY..2 * DAY), (1, host("b")));
+
+    let mut query = metric_query(0, DAY, DAY, telemetry::Aggregation::Sum);
+    query.by = vec!["host".into()];
+    let result = reader
+        .aggregate_metrics(&query, telemetry::DEFAULT_METRIC_LIMITS, 100, || false)
+        .unwrap();
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(
+        result.groups[0].labels,
+        [("host".into(), Some(AnyValue::String("a".into())))]
+    );
+    let names = reader.metric_names(0..DAY, 10, || false).unwrap();
+    assert_eq!(name_list(names), ["m"]);
+}
+
+#[test]
+fn a_midnight_bound_reads_one_day_of_traces() {
+    let r = attrs("svc");
+    let spans = vec![
+        tspan(1, 1, DAY - 1, DAY - 1, 0, &r),
+        tspan(2, 1, DAY, DAY, 0, &r),
+    ];
+    let (_dir, store) = trace_store("window_midnight_traces", spans);
+    let found = trace_pages(&store, &tquery(0, DAY), 10, DEFAULT_BUDGET);
+    assert_eq!(trace_ids(&found), [1]);
+}
+
+#[test]
+fn window_is_half_open_and_stops_at_i64_max() {
+    for empty in [5..5, Range { start: 6, end: 5 }, MAX + 1..u64::MAX] {
+        assert_eq!(Window::new(empty), None);
+    }
+    let wide = Window::new(0..u64::MAX).unwrap();
+    assert_eq!(wide.last(), MAX);
+    assert_eq!(wide.days(), 0..=MAX / DAY);
+    assert_eq!(wide.sql(), (0, i64::MAX));
+    assert_eq!(Window::new(0..MAX).unwrap().last(), MAX - 1);
+    let top = Window::new(MAX..MAX + 1).unwrap();
+    assert_eq!((top.last(), top.sql().0), (MAX, i64::MAX));
+    let first_day = Window::new(0..DAY).unwrap();
+    assert_eq!((first_day.days(), first_day.last()), (0..=0, DAY - 1));
+    assert_eq!(Window::new(DAY..DAY + 1).unwrap().days(), 1..=1);
+}

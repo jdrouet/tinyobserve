@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::codec::{any_to_wire, encode_attributes, encode_sorted, series_id};
 use crate::days::day_name;
 #[cfg(test)]
-use crate::days::{day, day_index};
+use crate::days::{Window, day, day_index};
 #[cfg(test)]
 use crate::files::{SIDECAR_EXTS, statvfs_usage, usage_from_counters};
 #[cfg(test)]
