@@ -186,7 +186,7 @@ pub struct BucketMismatch {
 /// Bucket counts and the bounds they sit between.
 ///
 /// Construction enforces that there is one more count than bounds, or that both are empty.
-/// Bounds are kept as sent: they are not checked to be finite or ascending.
+/// Bounds are kept as sent; `bounds_ascend` tells whether they are valid.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Buckets {
     counts: Vec<u64>,
@@ -204,6 +204,12 @@ impl Buckets {
             bucket_counts: counts.len(),
             explicit_bounds: bounds.len(),
         })
+    }
+
+    /// Whether every bound is finite and each is greater than the one before.
+    #[must_use]
+    pub fn bounds_ascend(&self) -> bool {
+        self.bounds.iter().all(|b| b.is_finite()) && self.bounds.windows(2).all(|w| w[0] < w[1])
     }
 
     /// Observations per bucket, the last being the overflow bucket.
@@ -508,10 +514,12 @@ impl<S: MetricStore> Ingest<S> {
     /// aside as out of window. Empty input is a no-op.
     /// `set_aside` is the number of points the caller dropped before this call; it is counted
     /// only when the batch is accepted.
+    /// `invalid_bounds` likewise counts histogram points dropped for invalid bucket bounds.
     pub async fn metrics(
         &self,
         points: Vec<Point>,
         set_aside: u64,
+        invalid_bounds: u64,
         received_unix_nano: u64,
     ) -> Result<u64, Error> {
         let result = self.append_metrics(points, received_unix_nano).await;
@@ -519,6 +527,8 @@ impl<S: MetricStore> Ingest<S> {
             Ok(out) => {
                 self.counts
                     .set_aside(SetAside::UnsupportedPointKind, set_aside);
+                self.counts
+                    .set_aside(SetAside::InvalidBucketBounds, invalid_bounds);
                 self.counts.set_aside(SetAside::OutOfWindow, *out);
             }
             Err(err) => self.counts.refused(err),
@@ -670,6 +680,29 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    #[test]
+    fn buckets_bounds_ascend_only_when_finite_and_strictly_increasing() {
+        let ascend = |bounds: &[f64]| {
+            let counts = vec![0; bounds.len() + 1];
+            Buckets::new("m", counts, bounds.to_vec())
+                .unwrap()
+                .bounds_ascend()
+        };
+        for bounds in [&[][..], &[1.0], &[0.1, 0.5, 1.0], &[-1.0, 0.0]] {
+            assert!(ascend(bounds), "{bounds:?}");
+        }
+        for bounds in [
+            &[2.0, 1.0][..],
+            &[1.0, 1.0],
+            &[f64::NAN],
+            &[1.0, f64::NAN],
+            &[f64::INFINITY],
+            &[f64::NEG_INFINITY],
+        ] {
+            assert!(!ascend(bounds), "{bounds:?}");
+        }
+    }
 
     #[test]
     fn buckets_want_one_more_count_than_bounds_or_both_empty() {
@@ -1283,7 +1316,7 @@ mod tests {
     ) -> (Result<u64, Error>, Vec<Point>) {
         let ingest = Ingest::new(MetricFake::default(), gate, Config::default());
         let result = {
-            let mut future = std::pin::pin!(ingest.metrics(points, 0, received));
+            let mut future = std::pin::pin!(ingest.metrics(points, 0, 0, received));
             let Poll::Ready(result) = future
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))
@@ -1670,7 +1703,7 @@ mod tests {
             DiskGate::default(),
             Config::default(),
         );
-        let _ = poll_ready(closed.metrics(vec![point(1, 0)], 0, 9));
+        let _ = poll_ready(closed.metrics(vec![point(1, 0)], 0, 0, 9));
         assert_eq!(refused_counts(&closed.counts()), [1, 0, 0]);
 
         let unavailable = Ingest::new(
@@ -1678,7 +1711,7 @@ mod tests {
             DiskGate::open(),
             Config::default(),
         );
-        let _ = poll_ready(unavailable.metrics(vec![point(1, 0)], 0, 9));
+        let _ = poll_ready(unavailable.metrics(vec![point(1, 0)], 0, 0, 9));
         assert_eq!(refused_counts(&unavailable.counts()), [0, 1, 0]);
 
         let failed = Ingest::new(
@@ -1686,8 +1719,8 @@ mod tests {
             DiskGate::open(),
             Config::default(),
         );
-        let _ = poll_ready(failed.metrics(vec![point(1, 0)], 0, 9));
-        let _ = poll_ready(failed.metrics(vec![point(1, 0)], 0, 9));
+        let _ = poll_ready(failed.metrics(vec![point(1, 0)], 0, 0, 9));
+        let _ = poll_ready(failed.metrics(vec![point(1, 0)], 0, 0, 9));
         assert_eq!(refused_counts(&failed.counts()), [0, 0, 2]);
     }
 
@@ -1717,8 +1750,8 @@ mod tests {
     #[test]
     fn accepted_and_empty_batches_count_nothing() {
         let metrics = Ingest::new(MetricFake::default(), DiskGate::open(), Config::default());
-        poll_ready(metrics.metrics(vec![point(1, 0)], 0, 9)).unwrap();
-        poll_ready(metrics.metrics(Vec::new(), 0, 9)).unwrap();
+        poll_ready(metrics.metrics(vec![point(1, 0)], 0, 0, 9)).unwrap();
+        poll_ready(metrics.metrics(Vec::new(), 0, 0, 9)).unwrap();
         assert_eq!(refused_counts(&metrics.counts()), [0; 3]);
 
         let closed = Ingest::new(
@@ -1726,7 +1759,7 @@ mod tests {
             DiskGate::default(),
             Config::default(),
         );
-        poll_ready(closed.metrics(Vec::new(), 0, 9)).unwrap();
+        poll_ready(closed.metrics(Vec::new(), 0, 0, 9)).unwrap();
         assert_eq!(refused_counts(&closed.counts()), [0; 3]);
 
         let logs = Ingest::new(Fake::default(), DiskGate::open(), Config::default());
@@ -1737,9 +1770,15 @@ mod tests {
         assert_eq!(refused_counts(&traces.counts()), [0; 3]);
     }
 
-    fn set_aside_counts(counts: &IngestCounts) -> [i64; 3] {
+    fn set_aside_counts(counts: &IngestCounts) -> [i64; 4] {
         let points = counts.points(0, 0);
-        ["unsupported_point_kind", "invalid_span_id", "out_of_window"].map(|reason| {
+        [
+            "unsupported_point_kind",
+            "invalid_bucket_bounds",
+            "invalid_span_id",
+            "out_of_window",
+        ]
+        .map(|reason| {
             crate::self_metrics::count_of(&points, "tinyobserve.ingest.set_aside", reason).unwrap()
         })
     }
@@ -1747,12 +1786,12 @@ mod tests {
     #[test]
     fn set_aside_records_are_counted_per_reason_after_commit() {
         let metrics = Ingest::new(MetricFake::default(), DiskGate::open(), Config::default());
-        poll_ready(metrics.metrics(vec![point(1, 0)], 3, 9)).unwrap();
-        assert_eq!(set_aside_counts(&metrics.counts()), [3, 0, 0]);
+        poll_ready(metrics.metrics(vec![point(1, 0)], 3, 4, 9)).unwrap();
+        assert_eq!(set_aside_counts(&metrics.counts()), [3, 4, 0, 0]);
 
         let traces = Ingest::new(TraceFake::default(), DiskGate::open(), Config::default());
         poll_ready(traces.traces(vec![span(1, 2)], 2, 9)).unwrap();
-        assert_eq!(set_aside_counts(&traces.counts()), [0, 2, 0]);
+        assert_eq!(set_aside_counts(&traces.counts()), [0, 0, 2, 0]);
     }
 
     #[test]
@@ -1762,13 +1801,13 @@ mod tests {
             DiskGate::default(),
             Config::default(),
         );
-        poll_ready(metrics.metrics(Vec::new(), 3, 9)).unwrap();
-        assert_eq!(set_aside_counts(&metrics.counts()), [3, 0, 0]);
+        poll_ready(metrics.metrics(Vec::new(), 3, 4, 9)).unwrap();
+        assert_eq!(set_aside_counts(&metrics.counts()), [3, 4, 0, 0]);
         assert_eq!(refused_counts(&metrics.counts()), [0; 3]);
 
         let traces = Ingest::new(TraceFake::default(), DiskGate::default(), Config::default());
         poll_ready(traces.traces(Vec::new(), 2, 9)).unwrap();
-        assert_eq!(set_aside_counts(&traces.counts()), [0, 2, 0]);
+        assert_eq!(set_aside_counts(&traces.counts()), [0, 0, 2, 0]);
         assert_eq!(refused_counts(&traces.counts()), [0; 3]);
     }
 
@@ -1779,39 +1818,39 @@ mod tests {
             DiskGate::default(),
             Config::default(),
         );
-        let _ = poll_ready(closed.metrics(vec![point(1, 0)], 3, 9));
+        let _ = poll_ready(closed.metrics(vec![point(1, 0)], 3, 4, 9));
         assert_eq!(refused_counts(&closed.counts()), [1, 0, 0]);
-        assert_eq!(set_aside_counts(&closed.counts()), [0, 0, 0]);
+        assert_eq!(set_aside_counts(&closed.counts()), [0, 0, 0, 0]);
 
         let failing = Ingest::new(
             FailingMetrics(|| Error::StorageUnavailable),
             DiskGate::open(),
             Config::default(),
         );
-        let _ = poll_ready(failing.metrics(vec![point(1, 0)], 3, 9));
+        let _ = poll_ready(failing.metrics(vec![point(1, 0)], 3, 4, 9));
         assert_eq!(refused_counts(&failing.counts()), [0, 1, 0]);
-        assert_eq!(set_aside_counts(&failing.counts()), [0, 0, 0]);
+        assert_eq!(set_aside_counts(&failing.counts()), [0, 0, 0, 0]);
 
         let traces = Ingest::new(TraceFake::default(), DiskGate::default(), Config::default());
         let _ = poll_ready(traces.traces(vec![span(1, 2)], 2, 9));
         assert_eq!(refused_counts(&traces.counts()), [1, 0, 0]);
-        assert_eq!(set_aside_counts(&traces.counts()), [0, 0, 0]);
+        assert_eq!(set_aside_counts(&traces.counts()), [0, 0, 0, 0]);
     }
 
     #[test]
     fn out_of_window_records_are_counted() {
         let logs = Ingest::new(Fake::default(), DiskGate::open(), Config::default());
         poll_ready(logs.logs(vec![log(1, 0), log(i64::MAX as u64 + 1, 0)], 9)).unwrap();
-        assert_eq!(set_aside_counts(&logs.counts()), [0, 0, 1]);
+        assert_eq!(set_aside_counts(&logs.counts()), [0, 0, 0, 1]);
 
         let metrics = Ingest::new(MetricFake::default(), DiskGate::open(), Config::default());
         let points = vec![point(1, 0), point(i64::MAX as u64 + 1, 0)];
-        poll_ready(metrics.metrics(points, 3, 9)).unwrap();
-        assert_eq!(set_aside_counts(&metrics.counts()), [3, 0, 1]);
+        poll_ready(metrics.metrics(points, 3, 4, 9)).unwrap();
+        assert_eq!(set_aside_counts(&metrics.counts()), [3, 4, 0, 1]);
 
         let traces = Ingest::new(TraceFake::default(), DiskGate::open(), Config::default());
         poll_ready(traces.traces(vec![span(1, 2), span(i64::MAX as u64 + 1, 0)], 2, 9)).unwrap();
-        assert_eq!(set_aside_counts(&traces.counts()), [0, 2, 1]);
+        assert_eq!(set_aside_counts(&traces.counts()), [0, 0, 2, 1]);
     }
 
     #[test]
@@ -1820,6 +1859,6 @@ mod tests {
         let records = vec![log(1, 0), log(i64::MAX as u64 + 1, 0)];
         let _ = poll_ready(closed.logs(records, 9));
         assert_eq!(refused_counts(&closed.counts()), [1, 0, 0]);
-        assert_eq!(set_aside_counts(&closed.counts()), [0, 0, 0]);
+        assert_eq!(set_aside_counts(&closed.counts()), [0, 0, 0, 0]);
     }
 }

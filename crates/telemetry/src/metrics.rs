@@ -318,9 +318,7 @@ struct PreviousHistogram {
 }
 
 fn well_formed(h: &Histogram) -> bool {
-    !h.buckets.is_empty()
-        && h.buckets.bounds().iter().all(|b| b.is_finite())
-        && h.buckets.bounds().windows(2).all(|w| w[0] < w[1])
+    !h.buckets.is_empty() && h.buckets.bounds_ascend()
 }
 
 /// Prometheus `histogram_quantile` with linear interpolation inside the bucket.
@@ -1795,6 +1793,7 @@ mod tests {
             hist(&[1.0, 1.0], &[1, 1, 1]),
             hist(&[f64::NAN], &[1, 1]),
             hist(&[f64::INFINITY], &[1, 1]),
+            hist(&[f64::NEG_INFINITY], &[1, 1]),
             hist(&[], &[]),
         ] {
             let mut a = histogram_series(Aggregation::P50, DELTA);

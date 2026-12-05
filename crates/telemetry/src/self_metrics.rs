@@ -13,7 +13,12 @@ const REFUSED_REASONS: [&str; 3] = ["disk_full", "storage_unavailable", "write_f
 
 const SET_ASIDE_NAME: &str = "tinyobserve.ingest.set_aside";
 const SET_ASIDE_UNIT: &str = "{record}";
-const SET_ASIDE_REASONS: [&str; 3] = ["unsupported_point_kind", "invalid_span_id", "out_of_window"];
+const SET_ASIDE_REASONS: [&str; 4] = [
+    "unsupported_point_kind",
+    "invalid_bucket_bounds",
+    "invalid_span_id",
+    "out_of_window",
+];
 
 const DISK_NAME: &str = "tinyobserve.disk.used";
 const DISK_UNIT: &str = "%";
@@ -25,6 +30,7 @@ const SIZE_UNIT: &str = "By";
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SetAside {
     UnsupportedPointKind,
+    InvalidBucketBounds,
     InvalidSpanId,
     OutOfWindow,
 }
