@@ -534,6 +534,7 @@ fn method_wins_over_a_missing_token() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
     let response = exchange(addr, "GET", "/api/logs/search", &[], b"");
     assert_eq!(response.status, 405);
+    assert_eq!(response.header("allow"), Some("POST"));
 }
 
 #[test]
@@ -827,6 +828,7 @@ fn session_only_allows_post_and_delete() {
     for method in ["GET", "PUT", "OPTIONS"] {
         let response = exchange(addr, method, "/api/session", &[], b"");
         assert_eq!(response.status, 405, "{method}");
+        assert_eq!(response.header("allow"), Some("POST, DELETE"), "{method}");
     }
 }
 
@@ -998,7 +1000,9 @@ fn metric_endpoints_accept_a_bearer_token_and_a_session_cookie() {
 fn metric_endpoints_only_take_post() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
     for (path, _) in each_metric_path() {
-        assert_eq!(exchange(addr, "GET", path, &[], b"").status, 405, "{path}");
+        let response = exchange(addr, "GET", path, &[], b"");
+        assert_eq!(response.status, 405, "{path}");
+        assert_eq!(response.header("allow"), Some("POST"), "{path}");
     }
 }
 
@@ -1232,7 +1236,9 @@ fn trace_endpoints_accept_a_bearer_token_and_a_session_cookie() {
 fn trace_endpoints_only_take_post_with_json() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
     for (path, body) in each_trace_path() {
-        assert_eq!(exchange(addr, "GET", path, &[], b"").status, 405, "{path}");
+        let response = exchange(addr, "GET", path, &[], b"");
+        assert_eq!(response.status, 405, "{path}");
+        assert_eq!(response.header("allow"), Some("POST"), "{path}");
         let plain = post_to(path, addr, &[AUTH, ("content-type", "text/plain")], &body);
         assert_eq!(plain.status, 415, "{path}");
     }
@@ -1392,7 +1398,9 @@ fn alerts_without_token_or_with_unknown_token_is_401() {
 #[test]
 fn alerts_need_post_and_json() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
-    assert_eq!(exchange(addr, "GET", ALERTS, &[AUTH], b"").status, 405);
+    let response = exchange(addr, "GET", ALERTS, &[AUTH], b"");
+    assert_eq!(response.status, 405);
+    assert_eq!(response.header("allow"), Some("POST"));
     assert_eq!(post_to(ALERTS, addr, &[AUTH], "").status, 415);
 }
 
@@ -1736,7 +1744,9 @@ fn dashboards_without_token_or_with_unknown_token_are_401() {
 #[test]
 fn dashboards_need_post_and_json() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
-    assert_eq!(exchange(addr, "GET", DASHBOARDS, &[AUTH], b"").status, 405);
+    let response = exchange(addr, "GET", DASHBOARDS, &[AUTH], b"");
+    assert_eq!(response.status, 405);
+    assert_eq!(response.header("allow"), Some("POST"));
     assert_eq!(post_to(DASHBOARDS, addr, &[AUTH], "").status, 415);
 }
 

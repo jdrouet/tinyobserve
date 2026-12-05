@@ -7,7 +7,8 @@ use tinyobserve_telemetry::{LogStore, MetricStore, TraceStore};
 
 use super::{
     Reply, State, error, get_metric_tags, get_trace, json, list_alerts, list_dashboards,
-    list_metric_names, query_metrics, read_request, search_logs, search_traces, unauthorized,
+    list_metric_names, method_not_allowed, query_metrics, read_request, search_logs, search_traces,
+    unauthorized,
 };
 use crate::Alerts;
 
@@ -66,7 +67,7 @@ pub(super) async fn handle<S: LogStore + MetricStore + TraceStore, L: Alerts>(
     request: Request<Incoming>,
 ) -> Reply {
     if request.method() != Method::POST {
-        return error(StatusCode::METHOD_NOT_ALLOWED, "use POST");
+        return method_not_allowed("POST", "use POST");
     }
     let headers = request.headers();
     if headers.contains_key(ORIGIN) {

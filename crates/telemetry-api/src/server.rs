@@ -5,8 +5,8 @@ use std::time::Duration;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE,
-    HeaderValue, RETRY_AFTER, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
+    ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    COOKIE, HeaderValue, RETRY_AFTER, SET_COOKIE, WWW_AUTHENTICATE, X_CONTENT_TYPE_OPTIONS,
 };
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -192,7 +192,7 @@ async fn session<S>(state: &State<S>, request: Request<Incoming>) -> Reply {
     match *request.method() {
         Method::DELETE => no_content(&session::clear_cookie(secure)),
         Method::POST => login(state, request, secure).await,
-        _ => error(StatusCode::METHOD_NOT_ALLOWED, "use POST or DELETE"),
+        _ => method_not_allowed("POST, DELETE", "use POST or DELETE"),
     }
 }
 
@@ -224,7 +224,7 @@ async fn read_request<S>(
     request: Request<Incoming>,
 ) -> Result<(Bytes, OwnedSemaphorePermit), Reply> {
     if request.method() != Method::POST {
-        return Err(error(StatusCode::METHOD_NOT_ALLOWED, "use POST"));
+        return Err(method_not_allowed("POST", "use POST"));
     }
     if !authorized(state, &request) {
         return Err(unauthorized());
@@ -540,6 +540,14 @@ fn unavailable(message: &str) -> Reply {
         .headers_mut()
         .insert(RETRY_AFTER, HeaderValue::from_static("1"));
     response
+}
+
+fn method_not_allowed(allow: &'static str, message: &str) -> Reply {
+    let mut reply = error(StatusCode::METHOD_NOT_ALLOWED, message);
+    reply
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static(allow));
+    reply
 }
 
 fn unauthorized() -> Reply {
