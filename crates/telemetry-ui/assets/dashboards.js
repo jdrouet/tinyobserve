@@ -166,9 +166,9 @@ window.routeDashboards = (() => {
     }
   }
 
-  async function sentence(response, noun = "query") {
-    if (response.status === 400) return `The server refused the ${noun}: ${await errorMessage(response)}. Fix this Panel in the config file.`;
-    return failure(response, noun);
+  function sentence(error, noun = "query") {
+    if (error.status === 400) return `The server refused the ${noun}: ${error.message}. Fix this Panel in the config file.`;
+    return failure(error, noun);
   }
 
   function fail(p, text) {
@@ -176,25 +176,19 @@ window.routeDashboards = (() => {
     setState(p, "failed");
   }
 
-  async function fetchPanel(p, path, request, signal, noun) {
-    const response = await post(path, request, signal);
-    if (response.status === 401) {
-      controller.abort();
-      showSignin(flag() ? SESSION_ENDED : "");
-      return "aborted";
-    }
-    if (!response.ok) {
-      const text = await sentence(response, noun);
-      if (signal.aborted) return "aborted";
-      fail(p, text);
+  async function fetchPanel(p, path, req, signal, noun, revive) {
+    const result = await request(path, req, signal, revive);
+    if (!result) return "aborted";
+    if (result.error) {
+      fail(p, sentence(result.error, noun));
       return "failed";
     }
-    return response;
+    return result.data;
   }
 
   async function metricData(p, win, from, stepMs, signal) {
     const q = p.panel.query;
-    const request = {
+    const req = {
       name: q.metric,
       start_unix_nano: nanos(from),
       end_unix_nano: nanos(win.end),
@@ -202,12 +196,10 @@ window.routeDashboards = (() => {
       aggregation: q.aggregation,
     };
     const { attributes } = filtered(p);
-    if (Object.keys(attributes).length) request.attributes = attributes;
-    if (q.by.length) request.by = q.by;
-    const response = await fetchPanel(p, "/api/metrics/query", request, signal, "query");
-    if (typeof response === "string") return response;
-    const data = parseExact(await response.text());
-    for (const g of data.groups) exactKeys(g.labels);
+    if (Object.keys(attributes).length) req.attributes = attributes;
+    if (q.by.length) req.by = q.by;
+    const data = await fetchPanel(p, "/api/metrics/query", req, signal, "query", reviveGroups);
+    if (typeof data === "string") return data;
     let timer, stop;
     const metrics = await Promise.race([win.units, new Promise((done) => {
       stop = () => done([]);
@@ -295,20 +287,14 @@ window.routeDashboards = (() => {
 
   async function logs(p, win, signal) {
     const q = p.panel.query;
-    const request = { start_unix_nano: nanos(win.start), end_unix_nano: nanos(win.end), limit: LOG_LIMIT };
-    if (q.service) request.service = q.service;
-    if (q.min_severity) request.min_severity = q.min_severity;
-    if (q.text) request.text = q.text;
+    const req = { start_unix_nano: nanos(win.start), end_unix_nano: nanos(win.end), limit: LOG_LIMIT };
+    if (q.service) req.service = q.service;
+    if (q.min_severity) req.min_severity = q.min_severity;
+    if (q.text) req.text = q.text;
     const { attributes } = filtered(p);
-    if (Object.keys(attributes ?? {}).length) request.attributes = attributes;
-    const response = await fetchPanel(p, "/api/logs/search", request, signal, "search");
-    if (typeof response === "string") return response;
-    const data = parseExact(await response.text());
-    for (const log of data.logs) {
-      exact(log, "body");
-      exactKeys(log.attributes, log.resource_attributes);
-    }
-    if (signal.aborted) return "aborted";
+    if (Object.keys(attributes ?? {}).length) req.attributes = attributes;
+    const data = await fetchPanel(p, "/api/logs/search", req, signal, "search", reviveLogs);
+    if (typeof data === "string") return data;
     if (!data.logs.length) {
       p.notice.lastChild.textContent = `Nothing matches between ${between(nanos(win.start), nanos(win.end))}. Try a wider time range.`;
       setState(p, "empty");
@@ -494,26 +480,21 @@ window.routeDashboards = (() => {
     body.panel.hidden = true;
     setStatus("Loading dashboards…");
     try {
-      const response = await post("/api/dashboards", {}, mine.signal);
-      if (response.status === 401) {
-        showSignin(flag() ? SESSION_ENDED : "");
-        return;
-      }
+      const result = await request("/api/dashboards", {}, mine.signal, (data) => {
+        for (const d of data.dashboards) {
+          for (const p of d.panels) for (const k of Object.keys(p.query.attributes ?? {})) exact(p.query.attributes, k);
+          for (const i of d.variable?.values.keys() ?? []) exact(d.variable.values, String(i));
+        }
+      });
+      if (!result) return;
       showView("dashboards");
-      if (!response.ok) {
-        const sentence = await failure(response, "request");
-        if (!mine.signal.aborted) fatal(sentence);
+      if (result.error) {
+        fatal(failure(result.error, "request"));
         return;
       }
-      const data = parseExact(await response.text());
-      for (const d of data.dashboards) {
-        for (const p of d.panels) for (const k of Object.keys(p.query.attributes ?? {})) exact(p.query.attributes, k);
-        for (const i of d.variable?.values.keys() ?? []) exact(d.variable.values, String(i));
-      }
-      dashboards = data.dashboards;
+      dashboards = result.data.dashboards;
       render();
     } catch (err) {
-      if (mine.signal.aborted) return;
       showView("dashboards");
       fatal(NETWORK_ERROR);
     }
