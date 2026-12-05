@@ -732,9 +732,9 @@ Accessibility: WCAG 1.4.4 and 1.4.10. At 320 px and at any text size up to 200%,
 Verify in Playwright with the "Checkout errors" Panel of the Checkout Dashboard, its response replaced by a today row with a 60-character service name and a 10 KB one-line message, and a row from two days ago:
 
 1. Viewport 320 x 640, then set the root font size with `page.evaluate(() => (document.documentElement.style.fontSize = "200%"))`; the CSP blocks injected style tags (rem doubles, the 48rem media query still reads 768 px, so the narrow layout applies). Repeat at 100%.
-2. For every `.panel .logs summary`: `time` and `.svc` have a width over 0, `time.scrollWidth <= time.clientWidth`, the row height is under 360 px at 200% (under 140 px at 100%) and under 400 px for the previous-day row, and `.msg` is at most 3 lines high.
+2. For every row of the logs Panel, found by its time and its service and message text: the time and the service have a width over 0, `time.scrollWidth <= time.clientWidth`, the row height is under 360 px at 200% (under 140 px at 100%) and under 400 px for the previous-day row, and the message is at most 3 lines high.
 3. `document.documentElement.scrollWidth <= innerWidth`.
-4. Open the 10 KB row: the `.detail pre` holds the full text and `pre.scrollWidth <= pre.clientWidth`; the page still has no horizontal scroll.
+4. Open the 10 KB row: its details hold the full text with no horizontal scroll inside them; the page still has no horizontal scroll.
 5. At 1280 px, a Panel row and a logs page row look the same as before the change (screenshot compare).
 
 ### Link to the logs page
