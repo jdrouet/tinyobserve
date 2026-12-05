@@ -25,6 +25,8 @@ const DISK_CAP_INTERVAL: Duration = Duration::from_secs(10);
 const EVALUATION_INTERVAL: Duration = Duration::from_secs(1);
 const PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const SELF_METRICS_INTERVAL: Duration = Duration::from_mins(1);
+// A fatal exit must not wait forever for blocking work, such as a reload stuck opening a FIFO.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 // Test-only tick override.
 #[cfg(all(feature = "fault-injection", debug_assertions))]
@@ -40,7 +42,7 @@ fn interval(default: Duration) -> Duration {
     default
 }
 
-// Test-only: panic the named task after its first tick.
+// Test-only: panic the named task the next time it runs.
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 fn fault_panic(task: &str) {
     let armed = std::env::var("TINYOBSERVE_FAULT_PANIC_TASK").is_ok_and(|name| name == task);
@@ -104,7 +106,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         .enable_io()
         .enable_time()
         .build()?;
-    let _guard = runtime.enter();
+    let guard = runtime.enter();
     // Registered before the slow startup work so an early SIGHUP does not kill the process.
     let mut hangups = signal(SignalKind::hangup())?;
     // A container runs us as PID 1, which ignores signals that have no handler.
@@ -113,8 +115,9 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     let (alerting, live_alerting) = watch::channel(Arc::new(config.alerting));
     let (dashboards, live_dashboards) = watch::channel(config.dashboards);
     let path = PathBuf::from(path);
-    runtime.spawn(async move {
+    let mut reload_task = runtime.spawn(async move {
         while hangups.recv().await.is_some() {
+            fault_panic("reload");
             let path = path.clone();
             let loaded = tokio::task::spawn_blocking(move || Config::load(&path))
                 .await
@@ -184,11 +187,12 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         .block_on(Evaluator::start(store.clone(), alert_store.clone()))
         .map_err(|err| anyhow::anyhow!("cannot start the alert evaluator: {err}"))?;
     let alert_config = live_alerting.clone();
-    runtime.spawn(async move {
+    let mut evaluator_task = runtime.spawn(async move {
         let mut ticks = tokio::time::interval(EVALUATION_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
+            fault_panic("evaluator");
             let config = Arc::clone(&alert_config.borrow());
             let ticked = evaluator.tick(&config, now_nanos()).await;
             for change in ticked.changes {
@@ -206,7 +210,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         }
     });
     let notify_config = live_alerting.clone();
-    runtime.spawn(async move {
+    let mut notification_task = runtime.spawn(async move {
         let env = |key: &str| std::env::var(key).ok();
         let notifier = Notifiers {
             ntfy: NtfyNotifier::new(env),
@@ -218,6 +222,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         let prune_every = interval(PRUNE_INTERVAL);
         loop {
             ticks.tick().await;
+            fault_panic("notification");
             if last_prune.is_none_or(|at| at.elapsed() >= prune_every) {
                 last_prune = Some(tokio::time::Instant::now());
                 let before =
@@ -237,11 +242,12 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     let ingest_addr = config.ingest.listen;
     let ingest_service = Ingest::new(store.clone(), gate.clone(), config.telemetry);
     let self_metrics = SelfMetrics::new(store.clone(), ingest_service.counts(), gate, now_nanos());
-    runtime.spawn(async move {
+    let mut self_metrics_task = runtime.spawn(async move {
         let period = interval(SELF_METRICS_INTERVAL);
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         loop {
             ticks.tick().await;
+            fault_panic("self-metrics");
             if let Err(err) = self_metrics.flush(now_nanos()).await {
                 eprintln!("self-metrics flush failed: {err}");
             }
@@ -274,13 +280,17 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
         }
     };
     // Exiting non-zero lets systemd Restart=on-failure bring the storage threads back.
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         tokio::select! {
             result = servers => result,
             () = watched.writer_stopped() => Err(anyhow::anyhow!("storage writer stopped")),
             () = watched.reader_stopped() => Err(anyhow::anyhow!("storage reader stopped")),
             _ = &mut retention_task => Err(anyhow::anyhow!("retention task stopped")),
             _ = &mut disk_cap_task => Err(anyhow::anyhow!("disk cap task stopped")),
+            _ = &mut evaluator_task => Err(anyhow::anyhow!("evaluator task stopped")),
+            _ = &mut notification_task => Err(anyhow::anyhow!("notification task stopped")),
+            _ = &mut self_metrics_task => Err(anyhow::anyhow!("self-metrics task stopped")),
+            _ = &mut reload_task => Err(anyhow::anyhow!("reload task stopped")),
             _ = terminate.recv() => {
                 eprintln!("stopping on SIGTERM");
                 Ok(())
@@ -290,8 +300,12 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
                 Ok(())
             }
         }
-    })?;
-    Ok(())
+    });
+    drop(guard);
+    if result.is_err() {
+        runtime.shutdown_timeout(SHUTDOWN_GRACE);
+    }
+    result
 }
 
 fn log_dispatched(dispatched: &Dispatched) {
