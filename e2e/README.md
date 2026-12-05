@@ -12,7 +12,9 @@ The script runs `docker compose -f e2e/compose.yaml` with the arguments given. T
 
 Clean up with:
 
-    scripts/e2e.sh down
+    scripts/e2e.sh down --rmi local
+
+This also removes this checkout's `e2e-<n>-tinyobserve` image. The pulled Collector and Playwright images stay.
 
 Each checkout gets its own Compose project, named from its path, so stacks from several worktrees run at once. Nothing is published on the host, so they do not collide on ports. Set `COMPOSE_PROJECT_NAME` to choose the name; two checkouts must not share one.
 
