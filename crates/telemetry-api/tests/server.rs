@@ -65,7 +65,7 @@ impl Drop for CountDrop {
 }
 
 impl LogStore for Fake {
-    fn append(&self, _: Vec<LogRecord>) -> impl Future<Output = Result<(), Error>> + Send {
+    fn append(&self, _: Vec<LogRecord>, _: u64) -> impl Future<Output = Result<(), Error>> + Send {
         std::future::ready(Ok(()))
     }
 

@@ -341,6 +341,7 @@ fn dead_writer_is_unavailable() {
     let result = block_on(telemetry::LogStore::append(
         &store,
         vec![record(1, &resource)],
+        0,
     ));
     assert!(matches!(result, Err(telemetry::Error::StorageUnavailable)));
     block_on(store.writer_stopped());
@@ -411,11 +412,17 @@ fn stored_times(dir: &Path) -> Vec<u64> {
 fn failing_writes_stop_the_writer() {
     let dir = temp_dir("failing_writes");
     let store = SqliteLogStore::start(&dir).unwrap();
-    block_on(telemetry::LogStore::append(&store, vec![poison("INFO", 1)])).unwrap();
+    block_on(telemetry::LogStore::append(
+        &store,
+        vec![poison("INFO", 1)],
+        0,
+    ))
+    .unwrap();
     for time in 2..2 + MAX_WRITE_FAILURES as u64 {
         let result = block_on(telemetry::LogStore::append(
             &store,
             vec![poison(FAIL_WRITE, time)],
+            0,
         ));
         let err = result.unwrap_err();
         assert!(matches!(err, telemetry::Error::WriteFailed(_)));
@@ -426,6 +433,7 @@ fn failing_writes_stop_the_writer() {
     let result = block_on(telemetry::LogStore::append(
         &store,
         vec![poison("INFO", 50)],
+        0,
     ));
     assert!(matches!(result, Err(telemetry::Error::StorageUnavailable)));
     assert_eq!(stored_times(&dir), [1]);
@@ -435,10 +443,16 @@ fn failing_writes_stop_the_writer() {
 fn panicking_writer_stops_and_never_acknowledges() {
     let dir = temp_dir("panicking_writer");
     let store = SqliteLogStore::start(&dir).unwrap();
-    block_on(telemetry::LogStore::append(&store, vec![poison("INFO", 1)])).unwrap();
+    block_on(telemetry::LogStore::append(
+        &store,
+        vec![poison("INFO", 1)],
+        0,
+    ))
+    .unwrap();
     let result = block_on(telemetry::LogStore::append(
         &store,
         vec![poison(PANIC_WRITER, 2)],
+        0,
     ));
     assert!(matches!(result, Err(telemetry::Error::WriteFailed(_))));
     block_on(store.writer_stopped());
@@ -471,7 +485,7 @@ fn scan_round_trips_through_the_reader_thread() {
     let dir = temp_dir("scan_round_trip");
     let store = SqliteLogStore::start(&dir).unwrap();
     let records: Vec<_> = [10, 20, 30].map(|t| record(t, &attrs("svc"))).to_vec();
-    block_on(telemetry::LogStore::append(&store, records.clone())).unwrap();
+    block_on(telemetry::LogStore::append(&store, records.clone(), 0)).unwrap();
 
     let page = scan_all(&store).unwrap();
     let mut expected = records;
@@ -489,7 +503,7 @@ fn scan_returns_a_record_stamped_i64_max() {
         observed_time_unix_nano: 0,
         ..record(max, &attrs("svc"))
     };
-    block_on(telemetry::LogStore::append(&store, vec![stamped])).unwrap();
+    block_on(telemetry::LogStore::append(&store, vec![stamped], 0)).unwrap();
 
     let page = block_on(telemetry::LogStore::scan(
         &store,
@@ -582,6 +596,7 @@ fn write_error_is_reported() {
     let result = block_on(telemetry::LogStore::append(
         &store,
         vec![record(1, &resource)],
+        0,
     ));
     let err = result.unwrap_err();
     assert!(matches!(err, telemetry::Error::WriteFailed(_)));
@@ -1574,7 +1589,7 @@ fn port_drops_old_days_and_keeps_recent_ones() {
     let store = SqliteLogStore::start(&root).unwrap();
     let resource = attrs("svc");
     let records = vec![record(10, &resource), record(10 * DAY + 1, &resource)];
-    block_on(telemetry::LogStore::append(&store, records)).unwrap();
+    block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
     drop_through_port(&store, 5 * DAY, 10 * DAY + 2).unwrap();
 
@@ -1606,7 +1621,7 @@ fn port_drops_the_oldest_day_but_never_today() {
     let resource = attrs("svc");
     let now = 10 * DAY + 2;
     let records = vec![record(10, &resource), record(10 * DAY + 1, &resource)];
-    block_on(telemetry::LogStore::append(&store, records)).unwrap();
+    block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
     assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
     assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
@@ -1622,7 +1637,7 @@ fn port_drops_yesterday_right_after_midnight() {
     let store = SqliteLogStore::start(&root).unwrap();
     let resource = attrs("svc");
     let records = vec![record(9 * DAY + 1, &resource)];
-    block_on(telemetry::LogStore::append(&store, records)).unwrap();
+    block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
     let now = 10 * DAY + 5;
     assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
@@ -1639,7 +1654,7 @@ fn port_refuses_the_newest_day_after_a_clock_jump() {
         record(9 * DAY + 1, &resource),
         record(10 * DAY + 1, &resource),
     ];
-    block_on(telemetry::LogStore::append(&store, records)).unwrap();
+    block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
     assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
     assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
@@ -1674,6 +1689,7 @@ fn refused_pass_resolves_ok_and_deletes_nothing() {
     block_on(telemetry::LogStore::append(
         &store,
         vec![record(10, &resource)],
+        0,
     ))
     .unwrap();
 
@@ -1700,6 +1716,7 @@ fn searches_never_see_half_a_dropped_day() {
     block_on(telemetry::LogStore::append(
         &store,
         vec![record(now, &resource)],
+        0,
     ))
     .unwrap();
 
@@ -1725,7 +1742,7 @@ fn searches_never_see_half_a_dropped_day() {
             record(20, &resource),
             record(now, &resource),
         ];
-        block_on(telemetry::LogStore::append(&store, batch)).unwrap();
+        block_on(telemetry::LogStore::append(&store, batch, 0)).unwrap();
         drop_through_port(&store, DAY, now).unwrap();
     }
     stop.store(true, Ordering::Relaxed);
@@ -2177,6 +2194,7 @@ fn logs_and_metrics_on_the_same_day_do_not_collide() {
     block_on(telemetry::LogStore::append(
         &store,
         vec![record(10, &resource)],
+        0,
     ))
     .unwrap();
     write_points(&store, vec![gauge("m", 10, &resource)]);
@@ -3766,7 +3784,7 @@ fn stored_bytes_through_the_port_follow_appends_and_retention() {
     let logs_bytes = || block_on(telemetry::StoredSize::stored_bytes(&store)).unwrap()[0];
     let resource = attrs("svc");
     let records = vec![record(10 * DAY + 1, &resource)];
-    block_on(telemetry::LogStore::append(&store, records)).unwrap();
+    block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
     let before = logs_bytes();
     assert!(before > 0);
 
@@ -3819,7 +3837,7 @@ fn log_count_query(start: u64, end: u64, by: &[&str]) -> LogCountQuery {
 }
 
 fn append_logs(store: &SqliteLogStore, records: Vec<LogRecord>) {
-    block_on(telemetry::LogStore::append(store, records)).unwrap();
+    block_on(telemetry::LogStore::append(store, records, 0)).unwrap();
 }
 
 type Counted = Vec<(Option<String>, u64)>;

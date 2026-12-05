@@ -1,5 +1,7 @@
 # A retried Batch is stored once, by a content key kept in each day file
 
+Amended by ADR 0032: a log record with no time joins the Batch key without its time and is stored once per 60 seconds by a receipt key.
+
 A Batch that spans several UTC days commits one day file at a time, and a collector retries a Batch after a failure or a lost 200. Each day file therefore records which parts of a Batch it already holds, in the same transaction as the rows, so a retry stores each row once. This covers logs, metrics and traces, which share one write path. Reads are untouched.
 
 1. **A `batches` table in every day file.** It is `batches(key INTEGER PRIMARY KEY) STRICT`, created when a day file is opened for writing. An older day file gets the table on its next write.
@@ -10,7 +12,7 @@ A Batch that spans several UTC days commits one day file at a time, and a collec
 Consequences:
 
 - The key depends on content only. Byte-identical rows sent again to the same day file are dropped, in a single-day Batch too and from a different client. Rows that differ in time, observed time, body, attributes or resource are kept.
-- A record with no `time` and no `observed_time` gets the receipt time in Ingest. That time differs on every request, so a retry of such a record is stored twice. This is a known ceiling. A fix needs a request identity to reach the storage port.
+- A log record with no `time` and no `observed_time` is covered by ADR 0032. A metric point or a span with no time still gets the receipt time in Ingest. That time differs on every request, so a retry of such a point or span is stored twice. This is a known ceiling.
 - Two different Batch parts with the same 64-bit key lose the second one without an error. We accept that at 64 bits, as ADR 0005 does for a Series id.
 - The table stays small. Retention deletes whole files (ADR 0011), and a file holds one 8-byte key per Batch part.
 - A retry redoes the insert work and then rolls it back. The cost is bounded by the size cap of a Batch.

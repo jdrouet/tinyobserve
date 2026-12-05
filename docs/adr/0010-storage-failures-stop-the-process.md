@@ -1,6 +1,8 @@
 # A storage thread that stops ends the process, and systemd restarts it
 
-Amended by ADR 0016: a retry does not store again the rows a day file already committed, except records stored with a receipt time.
+Amended by ADR 0016: a retry does not store again the rows a day file already committed, except metric points and spans stored with a receipt time.
+
+Amended by ADR 0032: a retried log record with no time is stored once when the retry arrives within 60 seconds.
 
 Note: `run` also watches the Alert evaluator, the notification task, the self-metrics task and the reload task (#431). When one of them stops unexpectedly, tinyobserve logs `error: evaluator task stopped`, `error: notification task stopped`, `error: self-metrics task stopped` or `error: reload task stopped` and exits with status 1. Once tinyobserve is serving, every exit with status 1, a storage thread stop included, waits at most 5 seconds for blocking work, such as a reload stuck reading its config file.
 
@@ -14,7 +16,7 @@ A Batch is acknowledged with 200 only after its transaction is committed. When s
 
 Consequences:
 
-- If the process exits after a commit but before the 200 reaches the collector, the retry does not store the committed rows again (ADR 0016). The exception is a record stored with a receipt time, which a retry stores twice.
+- If the process exits after a commit but before the 200 reaches the collector, the retry does not store the committed rows again (ADR 0016). The exception is a metric point or span stored with a receipt time, which a retry stores twice. A log record with no time is stored once when the retry arrives within 60 seconds (ADR 0032).
 - A Batch that spans several UTC days commits one day file at a time. A failure after the first commit leaves the earlier days committed, and the retry skips them (ADR 0016).
 - A writer that hangs without dying is not detected. Neither is a retention or disk cap task that is stuck without dying.
 - After startup, errors on `alerting.sqlite` do not stop the process. The evaluator and the Notification outbox log them and retry at the next interval. A failed read for `/api/alerts` is logged and answered with a 500. Failing to open the file at startup stops the process.
