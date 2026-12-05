@@ -4496,3 +4496,123 @@ fn a_panicking_read_stops_the_reader() {
         std::task::Poll::Ready(Err(QueryError::StorageUnavailable))
     ));
 }
+
+fn metrics_file(dir: &Path, index: u64) -> PathBuf {
+    dir.join("metrics")
+        .join(format!("{}.{}", day_name(index), files::MAIN_EXT))
+}
+
+fn series_index_exists(dir: &Path, index: u64) -> bool {
+    Connection::open(metrics_file(dir, index))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'series_name')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn drop_series_index(dir: &Path, index: u64) {
+    Connection::open(metrics_file(dir, index))
+        .unwrap()
+        .execute_batch("DROP INDEX series_name")
+        .unwrap();
+}
+
+fn start_retention(dir: &Path) -> SqliteLogStore {
+    let store = SqliteLogStore::start(dir).unwrap();
+    block_on(telemetry::PartitionStore::drop_partitions_before(
+        &store,
+        Signal::Metrics,
+        0,
+        2 * DAY,
+    ))
+    .unwrap();
+    store
+}
+
+fn query_plan(conn: &Connection, sql: &str, binds: &[&str]) -> Vec<String> {
+    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map(rusqlite::params_from_iter(binds), |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn series_reads_use_the_name_index_except_the_names_listing() {
+    let dir = stored("series_plans", vec![gauge("m", 10, &attrs("svc"))]);
+    let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
+    let by_name = ["SEARCH series USING INDEX series_name (name=?)"];
+    assert_eq!(query_plan(&conn, read::SERIES_TAGS_SQL, &["m"]), by_name);
+    assert_eq!(
+        query_plan(&conn, read::SERIES_AGGREGATE_SQL, &["m"]),
+        by_name
+    );
+    assert_eq!(
+        query_plan(&conn, read::SERIES_NAMES_SQL, &[]),
+        ["SCAN series", "USE TEMP B-TREE FOR ORDER BY"]
+    );
+}
+
+#[test]
+fn an_old_metrics_day_file_gets_the_series_name_index_at_start() {
+    let dir = stored(
+        "series_backfill",
+        vec![with_tags(10, &attrs("svc"), vec![kv("a", text("x"))])],
+    );
+    drop_series_index(&dir, 0);
+    assert!(!series_index_exists(&dir, 0));
+    let tags = |dir: &Path| {
+        SqliteStore::open(dir)
+            .unwrap()
+            .metric_tags("m", 0..DAY, 20, 1 << 20, || false)
+            .unwrap()
+    };
+    let before = tags(&dir);
+    assert_eq!(before.series, 1);
+    assert!(!before.tags.is_empty());
+
+    let _store = start_retention(&dir);
+
+    assert!(series_index_exists(&dir, 0));
+    assert_eq!(tags(&dir), before);
+}
+
+#[test]
+fn an_unreadable_metrics_day_file_does_not_stop_the_backfill() {
+    let dir = stored(
+        "series_backfill_garbage",
+        vec![gauge("m", DAY + 10, &attrs("svc"))],
+    );
+    drop_series_index(&dir, 1);
+    fs::write(metrics_file(&dir, 0), b"not a database").unwrap();
+
+    let store = start_retention(&dir);
+
+    write_points(&store, vec![gauge("m", 2 * DAY + 10, &attrs("svc"))]);
+    assert!(series_index_exists(&dir, 1));
+}
+
+#[test]
+fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
+    let dir = stored("series_index_fails", vec![gauge("m", 10, &attrs("svc"))]);
+    drop_series_index(&dir, 0);
+    Connection::open(metrics_file(&dir, 0))
+        .unwrap()
+        .execute_batch("CREATE TABLE series_name(x)")
+        .unwrap();
+
+    let store = start_retention(&dir);
+
+    for i in 0..=MAX_WRITE_FAILURES as u64 {
+        let point = gauge("m", 20 + i, &attrs("svc"));
+        block_on(telemetry::MetricStore::append(&store, vec![point])).unwrap();
+    }
+    assert_eq!(
+        metrics_count(&dir, &day_name(0), "points"),
+        i64::try_from(2 + MAX_WRITE_FAILURES).unwrap()
+    );
+}

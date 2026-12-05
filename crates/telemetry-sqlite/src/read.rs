@@ -26,6 +26,16 @@ use tinyobserve_telemetry::{
     Signal, Span, Temporality, Trace, TracePage, TraceQuery, TraceRoot, TraceSummary,
 };
 
+pub(crate) const SERIES_TAGS_SQL: &str =
+    "SELECT id, resource_attributes, attributes FROM series WHERE name = ?1";
+pub(crate) const SERIES_AGGREGATE_SQL: &str =
+    "SELECT id, kind, monotonic, temporality, resource_attributes, attributes
+     FROM series WHERE name = ?1 ORDER BY id";
+// NOT INDEXED: the name index would add a row lookup per Series to this full listing.
+pub(crate) const SERIES_NAMES_SQL: &str =
+    "SELECT name, kind, monotonic, unit, id FROM series NOT INDEXED
+     ORDER BY name, kind, monotonic, unit, id";
+
 impl SqliteStore {
     /// Every span of `trace_id` in every day file, ascending by start time.
     pub fn scan_trace(&self, trace_id: &[u8]) -> Result<Vec<Span>, Error> {
@@ -202,12 +212,7 @@ impl SqliteStore {
             let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
-            // ponytail: series is scanned per day without a name index; add series_name ON
-            // series(name) to METRICS_SCHEMA (new files only) at tens of thousands per day.
-            let mut select = conn.prepare(
-                "SELECT id, kind, monotonic, temporality, resource_attributes, attributes
-                 FROM series WHERE name = ?1 ORDER BY id",
-            )?;
+            let mut select = conn.prepare(SERIES_AGGREGATE_SQL)?;
             let mut rows = select.query(params![query.name])?;
             let mut ids = Vec::new();
             while let Some(row) = rows.next()? {
@@ -322,12 +327,7 @@ impl SqliteStore {
         }
         let mut selects = conns
             .iter()
-            .map(|conn| {
-                conn.prepare(
-                    "SELECT name, kind, monotonic, unit, id FROM series
-                     ORDER BY name, kind, monotonic, unit, id",
-                )
-            })
+            .map(|conn| conn.prepare(SERIES_NAMES_SQL))
             .collect::<Result<Vec<_>, _>>()?;
         let mut streams = selects
             .iter_mut()
@@ -409,9 +409,7 @@ impl SqliteStore {
             let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
-            let mut select = conn.prepare(
-                "SELECT id, resource_attributes, attributes FROM series WHERE name = ?1",
-            )?;
+            let mut select = conn.prepare(SERIES_TAGS_SQL)?;
             let mut rows = select.query(params![name])?;
             while let Some(row) = rows.next()? {
                 if cancelled() {

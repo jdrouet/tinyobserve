@@ -181,6 +181,7 @@ impl SqliteLogStore {
         thread::Builder::new().name("storage-writer".into()).spawn(move || {
             let mut failures = 0;
             let mut cap_refused = false;
+            let mut indexed = false;
             while let Some(job) = queue.blocking_recv() {
                 match job {
                     Job::Append(records, reply) => {
@@ -213,6 +214,12 @@ impl SqliteLogStore {
                                 Err(err)
                             }
                         };
+                        // Startup retention queues a Drop per signal; indexing here, before
+                        // its reply, puts the index bytes in the disk cap's first reading.
+                        if signal == Signal::Metrics && !indexed {
+                            indexed = true;
+                            store.index_old_series();
+                        }
                         let _ = reply.send(result);
                     }
                     Job::DropOldest(now, reply) => {

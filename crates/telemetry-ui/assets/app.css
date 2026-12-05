@@ -688,7 +688,8 @@ h2 {
   list-style: none;
 }
 
-.tags[aria-busy="true"] ul {
+.tags[aria-busy="true"] ul,
+.tags[aria-busy="true"] > #tags-more {
   opacity: 0.6;
 }
 
