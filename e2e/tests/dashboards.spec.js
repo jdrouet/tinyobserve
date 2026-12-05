@@ -353,8 +353,14 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   await production.click();
   await expect(production.getByText("9007199254740993", { exact: true })).toHaveCount(2);
 
+  await expect(lines(byId)).toContainText("9007199254741001");
+  await expect(lines(byId)).toContainText('{"n":9007199254740995}');
+  await expect(lines(byId)).not.toContainText("9007199254740999");
+
   await page.getByLabel("order.id").selectOption({ label: "9007199254740992" });
   await expect(page).toHaveURL(/var=9007199254740992/);
+  await expect(lines(byId)).toContainText("9007199254740999");
+  await expect(lines(byId)).not.toContainText("9007199254741001");
   await expect(flagged.getByText("order.id=9007199254740992", { exact: true })).toBeVisible();
   for (const panel of [expired, byId]) {
     await expect(lines(panel)).toContainText("card expired (staging)");
@@ -373,6 +379,26 @@ test("an Orders Dashboard keeps large integers and Doubles exact", async ({ page
   const logs = page.getByRole("list", { name: "Logs, newest first" });
   await expect(logs).toContainText("card expired (staging)");
   await expect(logs).not.toContainText("(production)");
+});
+
+test("Open in Logs reads back a quoted value with quotes inside", async ({ page }) => {
+  await signIn(page, "/dashboards");
+  await page.getByRole("link", { name: /Orders/ }).click();
+  const note = page.getByRole("region", { name: "Quoted note", exact: true });
+  const lines = note.getByRole("list", { name: "Log lines, newest first" });
+  await expect(lines).toContainText("card expired (production)");
+  await expect(lines).not.toContainText("(staging)");
+
+  await note.getByRole("link", { name: "Open in Logs" }).click();
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByRole("status")).toContainText("Showing 1 log");
+    await expect(logs).toContainText("card expired (production)");
+    await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue(
+      'note=""rush" order "x""\norder.id=9007199254740993',
+    );
+    if (i === 0) await page.reload();
+  }
 });
 
 test("Open in Logs reads an exponent Double back as a number", async ({ page }) => {

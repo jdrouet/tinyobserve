@@ -50,3 +50,13 @@ title = "Flagged by id"
 metric = "checkout.flagged"
 aggregation = "last"
 by = ["order.id"]
+
+[[panels]]
+kind = "logs"
+title = "Quoted note"
+
+[panels.query]
+service = "checkout"
+
+[panels.query.attributes]
+note = '"rush" order "x"'
