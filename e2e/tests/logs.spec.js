@@ -34,6 +34,21 @@ test("log details show integers above 2^53 exactly", async ({ page }) => {
   }
 });
 
+test("integer log bodies and nested values above 2^53 show exactly", async ({ page }) => {
+  await signIn(page, "/?range=1h&attr=body.kind%3Dint");
+  await expect(page.getByRole("status")).toContainText("Showing 3 logs");
+  const logs = page.getByRole("list", { name: "Logs, newest first" });
+  const item = (text) => logs.getByRole("listitem").filter({ hasText: text });
+
+  await expect(item("9007199254740999")).toHaveCount(1);
+  const production = item("9007199254740997");
+  await expect(production).toHaveCount(1);
+  await production.click();
+  await expect(production.getByText("9007199254740997", { exact: true })).toHaveCount(2);
+  await expect(production.getByText(/9007199254740995/)).toBeVisible();
+  await expect(item('{"n":9007199254740995}')).toHaveCount(1);
+});
+
 test("a saved attr URL keeps its meaning", async ({ page }) => {
   await signIn(page, "/?range=1h&attr=%22tier%22%3Dgold&attr=deployment.environment%3Dstaging");
   await expect(page.getByRole("status")).toContainText("Showing 1 log");

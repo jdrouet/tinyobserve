@@ -37,6 +37,8 @@ const message = (field, parts) => bytes(field, cat(parts));
 function anyValue(value) {
   if (typeof value === "string") return bytes(1, text.encode(value));
   if (typeof value === "bigint") return varintField(3, value);
+  if (Array.isArray(value)) return message(5, value.map((item) => message(1, [anyValue(item)])));
+  if (value.kv) return message(6, attributes(1, value.kv));
   return double(4, value.double);
 }
 
@@ -91,6 +93,20 @@ function logsFor(now, env, parity) {
   if (parity === 1) {
     records.push(error(4, "tiny as text", "on", [["order.id", id], ["tiny", "1e-7"]]));
   }
+  const production = parity === 1;
+  const ints = [
+    ["body.kind", "int"],
+    ["order.id", id],
+  ];
+  records.push(
+    logRecord(now - 6n * MIN, 9, "INFO", production ? 9_007_199_254_740_997n : 9_007_199_254_740_999n, [
+      ...ints,
+      ["ids", [9_007_199_254_740_995n]],
+    ]),
+  );
+  if (production) {
+    records.push(logRecord(now - 7n * MIN, 9, "INFO", { kv: [["n", 9_007_199_254_740_995n]] }, ints));
+  }
   return resourceEntry(env, [["build.id", id]])(records);
 }
 
@@ -111,7 +127,10 @@ export function tracesBatch(now) {
     varintField(6, 2),
     fixed64(7, start),
     fixed64(8, start + SEC),
-    ...attributes(9, [["order.id", 9_007_199_254_740_993n]]),
+    ...attributes(9, [
+      ["order.id", 9_007_199_254_740_993n],
+      ["order", { kv: [["id", 9_007_199_254_740_993n]] }],
+    ]),
     message(11, [
       fixed64(1, start + SEC / 2n),
       string(2, "checkpoint"),
@@ -138,10 +157,11 @@ export function metricsBatch(now) {
   const latency = (route, value) =>
     gauge("checkout.latency", "s", minutes.map((t) => point(t, [["http.route", route]], value)));
   const tagged = (name, attrs) => gauge(name, "1", minutes.map((t) => point(t, attrs, 1.0)));
-  const flagged = (flag, id) =>
+  const flagged = (flag, id, extra = []) =>
     tagged("checkout.flagged", [
       ["flag=checkout.v2", flag],
       ["order.id", id],
+      ...extra,
     ]);
   const ratio = (value) => tagged("checkout.ratio", [["ratio", value]]);
   const depth = gauge(
@@ -180,7 +200,7 @@ export function metricsBatch(now) {
       latency("/pay", 0.2),
       depth,
       gc,
-      flagged("on", 9_007_199_254_740_993n),
+      flagged("on", 9_007_199_254_740_993n, [["ids", [9_007_199_254_740_995n]]]),
       ratio(dbl(1.0)),
     ]),
     resourceEntry("staging")([

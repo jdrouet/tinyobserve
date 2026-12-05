@@ -74,4 +74,5 @@ test("span details show integers above 2^53 exactly", async ({ page }) => {
   await signIn(page, `/traces#trace=${SEEDED_TRACE_ID}&span=${"5eed".repeat(4)}`);
   const span = page.getByRole("region", { name: "seeded span", exact: true });
   await expect(span.getByText("9007199254740993", { exact: true })).toHaveCount(4);
+  await expect(span.getByText(/"id": 9007199254740993/)).toBeVisible();
 });

@@ -244,6 +244,13 @@ test("Group labels show integers above 2^53 exactly", async ({ page }) => {
   await expect(page.getByRole("checkbox", { name: /order\.id=9007199254740992/ })).toBeVisible();
 });
 
+test("nested Tag values above 2^53 show exactly in the Tag cell and Group label", async ({ page }) => {
+  const tags = await showChart(page, "checkout.flagged", "ids");
+  await tags.getByText("ids", { exact: true }).click();
+  await expect(tags.getByRole("cell", { name: "[9007199254740995]", exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /ids=\[9007199254740995\]/ })).toBeVisible();
+});
+
 test("without JSON source text a rounded Tag value is not clickable", async ({ page }) => {
   await page.addInitScript(() => {
     const parse = JSON.parse;
