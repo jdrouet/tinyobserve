@@ -1564,6 +1564,47 @@ fn one_span_batch(trace: u8, id: u8, start: u64) -> Vec<u8> {
     )])
 }
 
+fn trace_2_span_ids(server: &Server, day_file: &str) -> Vec<Vec<u8>> {
+    let conn = rusqlite::Connection::open(server.data_dir.join("traces").join(day_file)).unwrap();
+    let mut statement = conn
+        .prepare("SELECT span_id FROM spans WHERE trace_id = ?1")
+        .unwrap();
+    statement
+        .query_map([vec![2u8; 16]], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_retried_multi_day_trace_batch_stores_each_span_once() {
+    let server = Server::start("retried_multi_day_trace_batch");
+    let now = now_nanos();
+    assert_eq!(server.post_traces(&one_span_batch(1, 1, now)).status, 200);
+    let today = server.day_files("traces").remove(0);
+    let conn = rusqlite::Connection::open(server.data_dir.join("traces").join(&today)).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON spans BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .unwrap();
+
+    let body = export_traces(vec![resource_spans(
+        "timonier",
+        vec![span(2, 1, 0, now - DAY), span(2, 2, 0, now)],
+    )]);
+    assert_eq!(server.post_traces(&body).status, 503);
+    let files = server.day_files("traces");
+    let yesterday = files.iter().find(|name| **name != today).unwrap();
+    assert_eq!(trace_2_span_ids(&server, yesterday), [vec![1u8; 8]]);
+    assert!(trace_2_span_ids(&server, &today).is_empty());
+
+    conn.execute_batch("DROP TRIGGER fail").unwrap();
+    drop(conn);
+    assert_eq!(server.post_traces(&body).status, 200);
+    assert_eq!(trace_2_span_ids(&server, yesterday), [vec![1u8; 8]]);
+    assert_eq!(trace_2_span_ids(&server, &today), [vec![2u8; 8]]);
+}
+
 #[test]
 fn timonier_trace_is_stored_whole() {
     let server = Server::start("traces_stored");
