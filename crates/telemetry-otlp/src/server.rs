@@ -188,8 +188,11 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
             log_out_of_window(state, signal, &result);
             logs_reply(result)
         }
-        Batch::Metrics(points, set_aside, named) => {
-            let result = state.ingest.metrics(points, set_aside, received).await;
+        Batch::Metrics(points, set_aside, invalid_bounds, named) => {
+            let result = state
+                .ingest
+                .metrics(points, set_aside, invalid_bounds, received)
+                .await;
             log_out_of_window(state, signal, &result);
             if result.is_ok() {
                 let lines = set_aside_lines(
@@ -204,7 +207,7 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
                     eprintln!("{line}");
                 }
             }
-            metrics_reply(result, set_aside)
+            metrics_reply(result, set_aside, invalid_bounds)
         }
         Batch::Traces(spans, set_aside) => {
             let result = state.ingest.traces(spans, set_aside, received).await;
@@ -298,7 +301,7 @@ fn logs_reply(result: Result<u64, IngestError>) -> Reply {
 
 enum Batch {
     Logs(Vec<LogRecord>),
-    Metrics(Vec<Point>, u64, Vec<SetAsideMetric>),
+    Metrics(Vec<Point>, u64, u64, Vec<SetAsideMetric>),
     Traces(Vec<Span>, u64),
 }
 
@@ -308,8 +311,8 @@ fn decode_batch(signal: Signal, body: Bytes, gzip: bool) -> Result<Batch, Decode
         Signal::Metrics => {
             let decoded = crate::decode_metrics(&body, gzip)?;
             drop(body);
-            let (points, set_aside, named) = crate::into_points(decoded)?;
-            Ok(Batch::Metrics(points, set_aside, named))
+            let (points, set_aside, invalid_bounds, named) = crate::into_points(decoded)?;
+            Ok(Batch::Metrics(points, set_aside, invalid_bounds, named))
         }
         Signal::Traces => {
             let decoded = crate::decode_traces(&body, gzip)?;
@@ -357,9 +360,10 @@ fn empty_batch_line(
 ) -> Option<String> {
     let (empty, noun) = match batch {
         Batch::Logs(records) => (records.is_empty(), "log records"),
-        Batch::Metrics(points, set_aside, _) => {
-            (points.is_empty() && *set_aside == 0, "data points")
-        }
+        Batch::Metrics(points, set_aside, invalid_bounds, _) => (
+            points.is_empty() && *set_aside == 0 && *invalid_bounds == 0,
+            "data points",
+        ),
         Batch::Traces(spans, set_aside) => (spans.is_empty() && *set_aside == 0, "spans"),
     };
     if !empty {
@@ -415,7 +419,7 @@ fn set_aside_lines(
 }
 
 // Only called after the commit, so the client never hears about a partial success that was lost.
-fn metrics_reply(result: Result<u64, IngestError>, unsupported: u64) -> Reply {
+fn metrics_reply(result: Result<u64, IngestError>, unsupported: u64, invalid_bounds: u64) -> Reply {
     let Ok(out) = result else {
         return ingest_reply(result);
     };
@@ -423,6 +427,10 @@ fn metrics_reply(result: Result<u64, IngestError>, unsupported: u64) -> Reply {
         (
             unsupported,
             "are exponential histograms, which are not supported",
+        ),
+        (
+            invalid_bounds,
+            "are histograms with bounds that are NaN, infinite or not strictly ascending",
         ),
         (out, OUT_OF_WINDOW_REASON),
     ];
@@ -555,7 +563,7 @@ mod tests {
         let mut body = vec![0x0A, u8::try_from(resource.len()).unwrap()];
         body.extend(resource);
         let batch = decoded(Signal::Metrics, body);
-        assert!(matches!(&batch, Batch::Metrics(points, 0, _) if points.is_empty()));
+        assert!(matches!(&batch, Batch::Metrics(points, 0, 0, _) if points.is_empty()));
         assert_eq!(
             empty_batch_line(&mut HashMap::new(), Signal::Metrics, &batch, Instant::now())
                 .as_deref(),
@@ -636,16 +644,20 @@ mod tests {
 
     #[test]
     fn a_batch_with_set_aside_items_logs_no_empty_line() {
-        let metrics = Batch::Metrics(vec![], 1, vec![]);
-        assert_eq!(
-            empty_batch_line(
-                &mut HashMap::new(),
-                Signal::Metrics,
-                &metrics,
-                Instant::now()
-            ),
-            None
-        );
+        for metrics in [
+            Batch::Metrics(vec![], 1, 0, vec![]),
+            Batch::Metrics(vec![], 0, 1, vec![]),
+        ] {
+            assert_eq!(
+                empty_batch_line(
+                    &mut HashMap::new(),
+                    Signal::Metrics,
+                    &metrics,
+                    Instant::now()
+                ),
+                None
+            );
+        }
         let traces = Batch::Traces(vec![], 1);
         assert_eq!(
             empty_batch_line(&mut HashMap::new(), Signal::Traces, &traces, Instant::now()),
@@ -741,7 +753,7 @@ mod tests {
         for reply in [
             logs_reply(Ok(0)),
             traces_reply(Ok(0), 0),
-            metrics_reply(Ok(0), 0),
+            metrics_reply(Ok(0), 0, 0),
         ] {
             assert!(is_protobuf_ok(&reply));
             assert!(reply.headers().get(RETRY_AFTER).is_none());
@@ -750,7 +762,7 @@ mod tests {
         let wrappers: [(&str, Wrap); 3] = [
             ("logs", logs_reply),
             ("traces", |r| traces_reply(r, 3)),
-            ("metrics", |r| metrics_reply(r, 3)),
+            ("metrics", |r| metrics_reply(r, 3, 4)),
         ];
         for (signal, wrap) in wrappers {
             let refusals = [
@@ -779,7 +791,7 @@ mod tests {
 
     #[test]
     fn set_aside_points_are_reported_as_a_partial_success() {
-        let reply = metrics_reply(Ok(0), 3);
+        let reply = metrics_reply(Ok(0), 3, 0);
         assert!(is_protobuf_ok(&reply));
         let response = ExportMetricsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
@@ -828,15 +840,29 @@ mod tests {
 
     #[test]
     fn the_message_names_every_non_zero_reason() {
-        let reply = metrics_reply(Ok(2), 3);
+        let reply = metrics_reply(Ok(2), 3, 4);
         assert!(is_protobuf_ok(&reply));
         let response = ExportMetricsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
         let partial = response.partial_success.unwrap();
-        assert_eq!(partial.rejected_data_points, 5);
+        assert_eq!(partial.rejected_data_points, 9);
         assert_eq!(
             partial.error_message,
-            "set aside 5 data points: 3 are exponential histograms, which are not \
-             supported; 2 have a timestamp older than the retention or more than 1h in the future"
+            "set aside 9 data points: 3 are exponential histograms, which are not \
+             supported; 4 are histograms with bounds that are NaN, infinite or not strictly \
+             ascending; 2 have a timestamp older than the retention or more than 1h in the future"
+        );
+    }
+
+    #[test]
+    fn invalid_bounds_alone_are_reported_as_a_partial_success() {
+        let reply = metrics_reply(Ok(0), 0, 2);
+        assert!(is_protobuf_ok(&reply));
+        let response = ExportMetricsServiceResponse::decode(body_of(reply).as_slice()).unwrap();
+        let partial = response.partial_success.unwrap();
+        assert_eq!(partial.rejected_data_points, 2);
+        assert_eq!(
+            partial.error_message,
+            "set aside 2 data points: 2 are histograms with bounds that are NaN, infinite or not strictly ascending"
         );
     }
 

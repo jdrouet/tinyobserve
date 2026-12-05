@@ -1328,27 +1328,36 @@ fn too_many_data_points_are_refused() {
     );
 }
 
+fn histogram_metric(
+    name: &str,
+    now: u64,
+    bucket_counts: Vec<u64>,
+    explicit_bounds: Vec<f64>,
+) -> Metric {
+    named(
+        name,
+        "1",
+        metric::Data::Histogram(Histogram {
+            data_points: vec![HistogramDataPoint {
+                start_time_unix_nano: now - 1_000,
+                time_unix_nano: now,
+                count: 2,
+                sum: Some(1.0),
+                bucket_counts,
+                explicit_bounds,
+                ..Default::default()
+            }],
+            aggregation_temporality: 1,
+        }),
+    )
+}
+
 #[test]
 fn a_histogram_with_mismatched_buckets_refuses_the_whole_batch() {
     let server = Server::start("metrics_bucket_mismatch");
     let now = now_nanos();
     let histogram = |name: &str, bucket_counts, explicit_bounds| {
-        named(
-            name,
-            "1",
-            metric::Data::Histogram(Histogram {
-                data_points: vec![HistogramDataPoint {
-                    start_time_unix_nano: now - 1_000,
-                    time_unix_nano: now,
-                    count: 2,
-                    sum: Some(1.0),
-                    bucket_counts,
-                    explicit_bounds,
-                    ..Default::default()
-                }],
-                aggregation_temporality: 1,
-            }),
-        )
+        histogram_metric(name, now, bucket_counts, explicit_bounds)
     };
     let refused = export_metrics(vec![resource_metrics(
         "timonier",
@@ -1380,6 +1389,44 @@ fn a_histogram_with_mismatched_buckets_refuses_the_whole_batch() {
         .filter(|name| name.starts_with("bucket."))
         .collect();
     assert_eq!(names, ["bucket.empty"]);
+}
+
+#[test]
+fn histograms_with_invalid_bounds_are_set_aside_and_the_rest_stored() {
+    let server = Server::start("metrics_invalid_bounds");
+    let now = now_nanos();
+    let histogram = |name: &str, bucket_counts, explicit_bounds| {
+        histogram_metric(name, now, bucket_counts, explicit_bounds)
+    };
+    let batch = export_metrics(vec![resource_metrics(
+        "timonier",
+        vec![
+            gauge_metric("bounds.gauge", now, 1),
+            histogram("bounds.good", vec![1, 1, 1, 0], vec![0.1, 0.5, 1.0]),
+            histogram("bounds.descending", vec![1, 1, 1], vec![1.0, 0.5]),
+            histogram("bounds.equal", vec![1, 1, 1], vec![0.5, 0.5]),
+            histogram("bounds.nan", vec![1, 1], vec![f64::NAN]),
+            histogram("bounds.inf", vec![1, 1], vec![f64::INFINITY]),
+            histogram("bounds.neg_inf", vec![1, 1], vec![f64::NEG_INFINITY]),
+        ],
+    )]);
+    let response = server.post_metrics(&batch);
+    assert_eq!(
+        partial_success(&response),
+        (
+            5,
+            "set aside 5 data points: 5 are histograms with bounds that are NaN, infinite or not strictly ascending".to_owned()
+        )
+    );
+
+    let points = server.stored_points();
+    let mut names: Vec<&str> = points
+        .iter()
+        .map(|point| &*point.name)
+        .filter(|name| name.starts_with("bounds."))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["bounds.gauge", "bounds.good"]);
 }
 
 #[test]
@@ -2021,11 +2068,12 @@ fn launch_fast(test: &str) -> Server {
 }
 
 #[cfg(feature = "fault-injection")]
-const SELF_METRIC_PAIRS: [(&str, &str); 6] = [
+const SELF_METRIC_PAIRS: [(&str, &str); 7] = [
     ("tinyobserve.ingest.refused", "disk_full"),
     ("tinyobserve.ingest.refused", "storage_unavailable"),
     ("tinyobserve.ingest.refused", "write_failed"),
     ("tinyobserve.ingest.set_aside", "unsupported_point_kind"),
+    ("tinyobserve.ingest.set_aside", "invalid_bucket_bounds"),
     ("tinyobserve.ingest.set_aside", "invalid_span_id"),
     ("tinyobserve.ingest.set_aside", "out_of_window"),
 ];
@@ -2058,8 +2106,14 @@ fn set_aside_and_refused_batches_are_counted_under_tinyobserve() {
 
     let mut set_aside = set_aside_metrics(2);
     set_aside.push(summary_metric(SUMMARY_NAME, 3));
+    set_aside.push(histogram_metric(
+        "bounds.bad",
+        now,
+        vec![1, 1],
+        vec![f64::NAN],
+    ));
     let metrics = export_metrics(vec![resource_metrics("timonier", set_aside)]);
-    assert_eq!(partial_success(&server.post_metrics(&metrics)).0, 2);
+    assert_eq!(partial_success(&server.post_metrics(&metrics)).0, 3);
 
     let no_trace = Span {
         trace_id: Vec::new(),
@@ -2087,6 +2141,7 @@ fn set_aside_and_refused_batches_are_counted_under_tinyobserve() {
 
     let wanted = [
         ("tinyobserve.ingest.set_aside", "unsupported_point_kind", 2),
+        ("tinyobserve.ingest.set_aside", "invalid_bucket_bounds", 1),
         ("tinyobserve.ingest.set_aside", "invalid_span_id", 2),
         ("tinyobserve.ingest.refused", "write_failed", 2),
         ("tinyobserve.ingest.set_aside", "out_of_window", 2),

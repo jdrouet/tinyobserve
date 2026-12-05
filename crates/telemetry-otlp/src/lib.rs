@@ -732,13 +732,15 @@ fn note_set_aside(
     }
 }
 
-/// Stored points, the count of exponential histogram points set aside,
-/// and those set-aside metrics by name.
+/// Stored points, the count of exponential histogram points set aside, the count of histogram
+/// points set aside for invalid bounds, and the exponential histograms set aside by name.
+/// A bucket count mismatch refuses the whole request, even beside a point with invalid bounds.
 pub fn into_points(
     req: ExportMetricsServiceRequest,
-) -> Result<(Vec<telemetry::Point>, u64, Vec<SetAsideMetric>), DecodeError> {
+) -> Result<(Vec<telemetry::Point>, u64, u64, Vec<SetAsideMetric>), DecodeError> {
     let mut out = Vec::new();
     let mut set_aside = 0u64;
+    let mut invalid_bounds = 0u64;
     let mut named = HashMap::new();
     let mut expanded = 0usize;
     for resource_metrics in req.resource_metrics {
@@ -821,16 +823,21 @@ pub fn into_points(
                 }
                 Some(metric::Data::Histogram(histogram)) => {
                     for point in histogram.data_points {
+                        let buckets = telemetry::Buckets::new(
+                            &name,
+                            point.bucket_counts,
+                            point.explicit_bounds,
+                        )?;
+                        if !buckets.bounds_ascend() {
+                            invalid_bounds += 1;
+                            continue;
+                        }
                         let point_histogram = telemetry::Histogram {
                             count: point.count,
                             sum: point.sum,
                             min: point.min,
                             max: point.max,
-                            buckets: telemetry::Buckets::new(
-                                &name,
-                                point.bucket_counts,
-                                point.explicit_bounds,
-                            )?,
+                            buckets,
                         };
                         let value = telemetry::PointValue::Histogram {
                             histogram: point_histogram,
@@ -878,7 +885,7 @@ pub fn into_points(
             points,
         })
         .collect();
-    Ok((out, set_aside, named))
+    Ok((out, set_aside, invalid_bounds, named))
 }
 
 fn valid_id(id: &[u8], len: usize) -> bool {
@@ -1623,7 +1630,7 @@ mod tests {
             "svc",
             vec![metric_of("g", Some(metric::Data::Gauge(gauge)))],
         )]);
-        let (points, set_aside, _) = into_points(req).unwrap();
+        let (points, set_aside, _, _) = into_points(req).unwrap();
         assert_eq!(set_aside, 0);
         assert_eq!(&*points[0].name, "g");
         assert_eq!(&*points[0].unit, "u");
@@ -1661,7 +1668,7 @@ mod tests {
             "svc",
             vec![metric_of("g", Some(metric::Data::Gauge(gauge)))],
         )]);
-        let (points, _, _) = into_points(req).unwrap();
+        let (points, _, _, _) = into_points(req).unwrap();
         assert!(matches!(
             points[0].value,
             telemetry::PointValue::Gauge(telemetry::Number::Double(v)) if v.is_nan()
@@ -1685,7 +1692,7 @@ mod tests {
                 metric_of("c", sum(false, 0)),
             ],
         )]);
-        let (points, _, _) = into_points(req).unwrap();
+        let (points, _, _, _) = into_points(req).unwrap();
         let expected = |monotonic, temporality| telemetry::PointValue::Sum {
             value: telemetry::Number::Int(1),
             monotonic,
@@ -1728,7 +1735,7 @@ mod tests {
             "svc",
             vec![metric_of("h", Some(metric::Data::Histogram(histogram)))],
         )]);
-        let (points, _, _) = into_points(req).unwrap();
+        let (points, _, _, _) = into_points(req).unwrap();
         let expected = |sum, min, max| telemetry::PointValue::Histogram {
             histogram: telemetry::Histogram {
                 count: 3,
@@ -1768,6 +1775,62 @@ mod tests {
         assert!(into_points(request(vec![], vec![])).is_ok());
     }
 
+    fn histogram_points_request(points: Vec<(Vec<u64>, Vec<f64>)>) -> ExportMetricsServiceRequest {
+        let data_points = points
+            .into_iter()
+            .map(|(bucket_counts, explicit_bounds)| HistogramDataPoint {
+                time_unix_nano: 5,
+                bucket_counts,
+                explicit_bounds,
+                ..Default::default()
+            })
+            .collect();
+        let histogram = Histogram {
+            data_points,
+            aggregation_temporality: 1,
+        };
+        metrics_request(vec![resource_metrics(
+            "svc",
+            vec![metric_of("h", Some(metric::Data::Histogram(histogram)))],
+        )])
+    }
+
+    #[test]
+    fn histograms_with_invalid_bounds_are_set_aside_and_counted() {
+        let (points, unsupported, invalid, named) = into_points(histogram_points_request(vec![
+            (vec![1, 2], vec![0.5]),
+            (vec![1, 1, 1], vec![2.0, 1.0]),
+            (vec![1, 1, 1], vec![1.0, 1.0]),
+            (vec![1, 1], vec![f64::NAN]),
+            (vec![1, 1], vec![f64::INFINITY]),
+            (vec![1, 1], vec![f64::NEG_INFINITY]),
+        ]))
+        .unwrap();
+        assert_eq!(points.len(), 1);
+        let telemetry::PointValue::Histogram { histogram, .. } = &points[0].value else {
+            panic!("expected a histogram");
+        };
+        assert_eq!(histogram.buckets.bounds(), [0.5]);
+        assert_eq!((unsupported, invalid, named.len()), (0, 5, 0));
+    }
+
+    #[test]
+    fn a_bucket_mismatch_still_refuses_the_request_beside_invalid_bounds() {
+        for points in [
+            vec![
+                (vec![1, 1, 1], vec![2.0, 1.0]),
+                (vec![1, 1], vec![0.1, 0.5, 1.0]),
+            ],
+            vec![(vec![1], vec![f64::NAN])],
+        ] {
+            let err = into_points(histogram_points_request(points)).unwrap_err();
+            assert!(
+                matches!(&err, DecodeError::BucketMismatch(m) if m.metric == "h"),
+                "{err}"
+            );
+        }
+    }
+
     #[test]
     fn points_of_one_resource_share_the_arc() {
         let gauge = || {
@@ -1779,7 +1842,7 @@ mod tests {
             resource_metrics("a", vec![metric_of("x", gauge()), metric_of("y", gauge())]),
             resource_metrics("b", vec![metric_of("x", gauge())]),
         ]);
-        let (points, _, _) = into_points(req).unwrap();
+        let (points, _, _, _) = into_points(req).unwrap();
         assert!(Arc::ptr_eq(
             &points[0].resource_attributes,
             &points[3].resource_attributes
@@ -1805,7 +1868,7 @@ mod tests {
                 metric_of("none", None),
             ],
         )]);
-        let (points, count, mut named) = into_points(req).unwrap();
+        let (points, count, _, mut named) = into_points(req).unwrap();
         assert!(points.is_empty());
         assert_eq!(count, 6);
         named.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1844,7 +1907,7 @@ mod tests {
     fn named_for(resource_metrics: ResourceMetrics) -> Vec<SetAsideMetric> {
         into_points(metrics_request(vec![resource_metrics]))
             .unwrap()
-            .2
+            .3
     }
 
     #[test]
@@ -1885,8 +1948,8 @@ mod tests {
             "svc",
             vec![metric_of("q", Some(metric::Data::Summary(summary)))],
         )]);
-        let (points, set_aside, named) = into_points(req).unwrap();
-        assert_eq!((set_aside, named.len()), (0, 0));
+        let (points, set_aside, invalid, named) = into_points(req).unwrap();
+        assert_eq!((set_aside, invalid, named.len()), (0, 0, 0));
         assert_eq!(
             points[0].value,
             telemetry::PointValue::Summary(telemetry::Summary {
@@ -1955,7 +2018,7 @@ mod tests {
             .map(|i| exponential(&format!("m{i}"), 1))
             .collect();
         let req = metrics_request(vec![resource_metrics("svc", metrics)]);
-        let (_, total, named) = into_points(req).unwrap();
+        let (_, total, _, named) = into_points(req).unwrap();
         assert_eq!(total, MAX_NAMED_SET_ASIDE as u64 + 1);
         assert_eq!(named.len(), MAX_NAMED_SET_ASIDE);
     }
