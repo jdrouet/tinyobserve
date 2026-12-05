@@ -1,5 +1,7 @@
 # The code is split into a core and adapters, one crate per domain and per adapter
 
+Note: a storage adapter may encode its own private types with `prost`, as `telemetry-sqlite` does. Point 1 forbids `prost` derives only in the core, and OTLP wire types still stay in `telemetry-otlp`.
+
 The code follows a hexagonal layout. Domain crates are the core: they own the rules, do no network or disk access, and only declare ports. Adapter crates implement or call those ports, and one binary wires everything together.
 
 The ports and their adapters:
