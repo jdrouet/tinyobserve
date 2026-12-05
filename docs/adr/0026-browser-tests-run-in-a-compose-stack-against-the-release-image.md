@@ -1,5 +1,7 @@
 # Browser tests run in a compose stack against the release image
 
+Amended by ADR 0029: the one command is now scripts/e2e.sh, and CI builds the image with a layer cache before running it.
+
 Amends points 1 and 3 of ADR 0020. The browser tests no longer run against host-built binaries, and the seed is no longer a Rust example.
 
 Note: the stack now has a third service, `collector`, a pinned OpenTelemetry Collector that sends logs, metrics and traces to tinyobserve for e2e/tests/collector.spec.js (story #337). It joins as point 3 describes and keeps the one command.

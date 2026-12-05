@@ -20,22 +20,22 @@ cargo build -p tinyobserve --release --features fault-injection --locked
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 scripts/*.sh
 docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 scripts/coverage.sh
-E2E_USER="$(id -u):$(id -g)" docker compose -f e2e/compose.yaml up --build --exit-code-from playwright
+scripts/e2e.sh up --build --exit-code-from playwright
 ```
 
 The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing.
 
 The `coverage` job fails when workspace line coverage drops below `floor` in scripts/coverage.sh, and prints both values. The floor only goes up: raise it when coverage rises, never lower it to let a change pass. One-time local setup: `rustup component add llvm-tools` and `cargo install --locked cargo-llvm-cov@0.9.0`; the script also needs `jq`.
 
-The `docker compose` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker.
+The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down`.
 
 `ui` is the default feature and serves the web UI. Cfg-gated code must pass with default features, `--no-default-features` and `fault-injection`.
 
 ## CI-only jobs
 
-- ci.yml `e2e` runs Playwright in the official image against tinyobserve built from the release Dockerfile. Locally and in CI it is the compose command in the Gate (ADR 0020, ADR 0026). Tests live in e2e/tests/.
-- A change to OTLP ingestion must keep e2e/tests/collector.spec.js passing. In the e2e stack a pinned OpenTelemetry Collector sends logs, metrics and traces to tinyobserve, and the spec reads each back through the query API. Run it with the `docker compose` line of the Gate.
-- A change to the MCP server must keep e2e/tests/mcp.spec.js passing. In the e2e stack the spec runs a pinned MCP Inspector CLI against /mcp, checks each tool's input schema and call arguments with a pinned Ajv, then lists the tools and calls each one on seeded data. Run it with the `docker compose` line of the Gate.
+- ci.yml `e2e` runs Playwright in the official image against tinyobserve built from the release Dockerfile. Locally it is the `scripts/e2e.sh` line in the Gate. CI builds the image first with a GitHub Actions layer cache, then runs the same script with `up --no-build` (ADR 0020, ADR 0026, ADR 0029). Tests live in e2e/tests/.
+- A change to OTLP ingestion must keep e2e/tests/collector.spec.js passing. In the e2e stack a pinned OpenTelemetry Collector sends logs, metrics and traces to tinyobserve, and the spec reads each back through the query API. Run it with the `scripts/e2e.sh` line of the Gate.
+- A change to the MCP server must keep e2e/tests/mcp.spec.js passing. In the e2e stack the spec runs a pinned MCP Inspector CLI against /mcp, checks each tool's input schema and call arguments with a pinned Ajv, then lists the tools and calls each one on seeded data. Run it with the `scripts/e2e.sh` line of the Gate.
 - To update a PR that is behind main, run `gh pr update-branch <number>`. GitHub signs that merge commit, so it meets the signed-commit rule. It cannot resolve conflicts: then rebase the branch on origin/main, keep every commit signed, and push with `git push --force-with-lease=<branch>:<expected sha>`, so the history stays linear.
 - release.yml jobs run on pull requests that touch Dockerfile, .dockerignore, deploy/, crates/, Cargo files, rust-toolchain.toml, cliff.toml, scripts/release-prepare.sh or the workflow itself. They cannot run locally: `build` step "Smoke test under systemd", `smoke-deb` step "Install, upgrade, remove and purge", `image` step "Smoke test the container and the Compose example". The `publish (dry run)` job runs scripts/release-prepare.sh, the publish job's no-secret steps, and never pushes or releases.
 
