@@ -3,11 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::header::{AUTHORIZATION, HOST};
+use http::uri::Authority;
 use http::{HeaderValue, Method, Request, Uri};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
-use tinyobserve_alerting::{Connector, Error, Notification, Notifier};
+use tinyobserve_alerting::{Connector, Error, Notification, Notifier, NtfyConnector};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
@@ -58,6 +59,25 @@ impl NtfyNotifier {
         };
         let server: Uri = connector.server.parse()?;
         let authority = server.authority().ok_or("server has no host")?;
+        let request = self.request(connector, &server, authority, n)?;
+
+        let stream = TcpStream::connect((authority.host(), port(&server))).await?;
+        if server.scheme_str() == Some("https") {
+            let name = ServerName::try_from(authority.host().to_owned())?;
+            let stream = self.tls.connect(name, stream).await?;
+            post(stream, request).await
+        } else {
+            post(stream, request).await
+        }
+    }
+
+    fn request(
+        &self,
+        connector: &NtfyConnector,
+        server: &Uri,
+        authority: &Authority,
+        n: &Notification,
+    ) -> Result<Request<Full<Bytes>>, Box<dyn std::error::Error + Send + Sync>> {
         let path = format!(
             "{}/{}",
             server.path().trim_end_matches('/'),
@@ -80,19 +100,12 @@ impl NtfyNotifier {
             )
             .body(Full::new(Bytes::from(title)))?;
         if let Some(token) = connector.token_env.as_deref().and_then(self.env) {
-            let value = HeaderValue::from_bytes(format!("Bearer {token}").as_bytes())
+            let mut value = HeaderValue::from_bytes(format!("Bearer {token}").as_bytes())
                 .map_err(|_| "token is not a valid header value")?;
+            value.set_sensitive(true);
             request.headers_mut().insert(AUTHORIZATION, value);
         }
-
-        let stream = TcpStream::connect((authority.host(), port(&server))).await?;
-        if server.scheme_str() == Some("https") {
-            let name = ServerName::try_from(authority.host().to_owned())?;
-            let stream = self.tls.connect(name, stream).await?;
-            post(stream, request).await
-        } else {
-            post(stream, request).await
-        }
+        Ok(request)
     }
 }
 
@@ -169,7 +182,7 @@ mod tests {
     use std::thread::JoinHandle;
 
     use rcgen::{CertifiedKey, KeyPair};
-    use tinyobserve_alerting::{NtfyConnector, State};
+    use tinyobserve_alerting::State;
     use tokio_rustls::rustls::crypto::ring;
     use tokio_rustls::rustls::pki_types::PrivateKeyDer;
     use tokio_rustls::rustls::{ServerConfig, ServerConnection, StreamOwned};
@@ -321,6 +334,26 @@ mod tests {
     fn the_token_is_sent_as_a_bearer() {
         let request = delivered("", "alerts", Some("NTFY_TOKEN"), State::Firing);
         assert!(request.contains("authorization: bearer secret"));
+    }
+
+    #[test]
+    fn the_token_header_is_marked_sensitive() {
+        let Connector::Ntfy(c) = connector("http://ntfy.local", "alerts", Some("NTFY_TOKEN"))
+        else {
+            unreachable!()
+        };
+        let server: Uri = c.server.parse().unwrap();
+        let notifier = NtfyNotifier::new(env);
+        let request = notifier
+            .request(
+                &c,
+                &server,
+                server.authority().unwrap(),
+                &notification(State::Firing),
+            )
+            .unwrap();
+        assert!(request.headers()[AUTHORIZATION].is_sensitive());
+        assert!(!format!("{request:?}").contains("secret"));
     }
 
     #[test]
