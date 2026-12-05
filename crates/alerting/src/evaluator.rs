@@ -620,8 +620,12 @@ mod tests {
         }
 
         fn forget(&self, monitor: String) -> impl Future<Output = Result<(), Error>> + Send {
-            self.forgotten.lock().unwrap().push(monitor);
-            std::future::ready(Ok(()))
+            std::future::ready(if self.fail.load(Ordering::SeqCst) {
+                Err(Error::Store("down".into()))
+            } else {
+                self.forgotten.lock().unwrap().push(monitor);
+                Ok(())
+            })
         }
 
         fn forget_alerts(
@@ -738,6 +742,45 @@ mod tests {
             connectors: Vec::new(),
             labels: format!("host={host}"),
         }
+    }
+
+    #[test]
+    fn a_failed_forget_of_a_removed_monitor_is_retried() {
+        let (mut ev, _, alerts) = start(Alerts::default());
+        tick(&mut ev, &config(vec![monitor(1)]), 125 * S);
+
+        alerts.fail.store(true, Ordering::SeqCst);
+        let out = tick(&mut ev, &config(Vec::new()), 135 * S);
+        assert!(matches!(&out.failures[..], [(name, Error::Store(_))] if name == "hot"));
+        assert!(alerts.forgotten.lock().unwrap().is_empty());
+
+        alerts.fail.store(false, Ordering::SeqCst);
+        let out = tick(&mut ev, &config(Vec::new()), 145 * S);
+        assert!(out.failures.is_empty());
+        assert_eq!(*alerts.forgotten.lock().unwrap(), ["hot"]);
+    }
+
+    #[test]
+    fn a_failed_forget_on_a_query_change_is_retried() {
+        let (mut ev, metrics, alerts) = start(Alerts::default());
+        let mut m = monitor(1);
+        tick(&mut ev, &config(vec![m.clone()]), 125 * S);
+        let evaluated = metrics.queries.lock().unwrap().len();
+
+        metric_mut(&mut m).by = vec!["host".into(), "zone".into()];
+        alerts.fail.store(true, Ordering::SeqCst);
+        let out = tick(&mut ev, &config(vec![m.clone()]), 185 * S);
+        assert!(matches!(&out.failures[..], [(name, Error::Store(_))] if name == "hot"));
+        assert!(alerts.forgotten.lock().unwrap().is_empty());
+        assert_eq!(metrics.queries.lock().unwrap().len(), evaluated);
+
+        alerts.fail.store(false, Ordering::SeqCst);
+        let out = tick(&mut ev, &config(vec![m]), 195 * S);
+        assert!(out.failures.is_empty());
+        assert_eq!(*alerts.forgotten.lock().unwrap(), ["hot"]);
+        let queries = metrics.queries.lock().unwrap();
+        assert_eq!(queries.len(), evaluated + 1);
+        assert_eq!(queries.last().unwrap().by, ["host", "zone"]);
     }
 
     #[test]

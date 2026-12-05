@@ -967,6 +967,20 @@ mod tests {
         AnyValue::String(value.into())
     }
 
+    #[test]
+    fn array_and_key_value_labels_count_their_contents() {
+        let array = AnyValue::Array(vec![s("ab"), AnyValue::Int(1)]);
+        assert_eq!(size_of_value(&array), 3 * NODE_BYTES + 2);
+        let list = AnyValue::KeyValueList(vec![
+            kv("k", s("xyz")),
+            KeyValue {
+                key: "e".into(),
+                value: None,
+            },
+        ]);
+        assert_eq!(size_of_value(&list), 2 * NODE_BYTES + 5);
+    }
+
     fn query(aggregation: Aggregation) -> MetricQuery {
         MetricQuery {
             name: "m".into(),
