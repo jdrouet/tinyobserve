@@ -196,7 +196,7 @@ impl<M: MetricStore + LogStore, A: AlertStore> Evaluator<M, A> {
         started: u64,
         last_step_end: Option<u64>,
     ) -> Result<Option<Evaluation>, Error> {
-        let step = monitor.query.step_secs().saturating_mul(NANOS);
+        let step = monitor.query.step_nanos();
         let Some(end) = now.checked_div(step).map(|n| n * step) else {
             return Ok(None);
         };
@@ -499,8 +499,9 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use tinyobserve_telemetry::{
-        Aggregation, Cursor, LogCount, LogCountQuery, LogRecord, MetricGroup, MetricName,
-        MetricQuery, MetricResult, MetricTags, Page, Point, Query, QueryError, Severity,
+        Aggregation, Cursor, LogCount, LogCountQuery, LogRecord, MAX_RANGE_NANOS, MetricGroup,
+        MetricName, MetricQuery, MetricResult, MetricTags, Page, Point, Query, QueryError,
+        Severity,
     };
 
     use super::*;
@@ -774,6 +775,19 @@ mod tests {
         assert_eq!(
             *metrics.queries.lock().unwrap(),
             [metric_of(&m).to_metric_query(60 * S, 120 * S)]
+        );
+    }
+
+    #[test]
+    fn a_step_of_the_longest_range_is_evaluated() {
+        let (mut ev, metrics, _) = start(Alerts::default());
+        let mut m = monitor(1);
+        metric_mut(&mut m).step_secs = MAX_RANGE_NANOS / NANOS;
+        let ticked = tick(&mut ev, &config(vec![m.clone()]), 2 * MAX_RANGE_NANOS + 1);
+        assert!(ticked.failures.is_empty());
+        assert_eq!(
+            *metrics.queries.lock().unwrap(),
+            [metric_of(&m).to_metric_query(MAX_RANGE_NANOS, 2 * MAX_RANGE_NANOS)]
         );
     }
 

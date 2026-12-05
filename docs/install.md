@@ -681,7 +681,7 @@ A Monitor has these keys:
 - `connectors`: names of Connectors to notify. The list may be empty, and it is empty by default.
 - `condition`: required. A `comparison` (`>`, `>=`, `<` or `<=`) and a finite number `threshold`, both required.
 - `query.signal`: `metrics` or `logs`. Metrics by default, so a query without it is a metric query.
-- `query.step_secs`: required. The width of one step, at least 1.
+- `query.step_secs`: required. The width of one step, at least 1 and at most 2678400 (31 days, the longest query range).
 - `query.by`: optional labels to group by. A label must not repeat.
 - `query.attributes`: optional table of attributes that a point or a log line must have. Values are strings, booleans or numbers.
 

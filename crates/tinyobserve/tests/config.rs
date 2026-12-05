@@ -466,6 +466,19 @@ fn sighup_reloads_alerting_and_keeps_it_on_error() {
     assert!(line.starts_with(kept_2), "{line}");
     assert!(line.contains("alerting.monitors[2]"), "{line}");
 
+    write(
+        connector("token_env = \"TINYOBSERVE_TEST_TOKEN\"")
+            + &monitor("m", "c")
+            + &monitor("n", "c").replace("step_secs = 60", "step_secs = 2678401"),
+    );
+    hangup();
+    let line = next_line_containing(&lines, "config reload failed");
+    assert!(line.starts_with(kept_2), "{line}");
+    assert!(
+        line.contains("alerting.monitors[1].query.step_secs"),
+        "{line}"
+    );
+
     let valid = connector("token_env = \"TINYOBSERVE_TEST_TOKEN\"")
         + &monitor("m", "c")
         + &monitor("n", "c");
@@ -597,6 +610,18 @@ fn check_rejects_what_a_reload_rejects() {
     assert_eq!(out.code, Some(1), "{}", out.stderr);
     assert!(
         out.stderr.contains("alerting.monitors[0].connectors[0]"),
+        "{}",
+        out.stderr
+    );
+
+    let long = monitor
+        .replace("connectors = [\"nope\"]\n", "")
+        .replace("step_secs = 60", "step_secs = 2678401");
+    let config = write_config(&dir, "127.0.0.1:0", &data, &long);
+    let out = check(&config);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("alerting.monitors[0].query.step_secs"),
         "{}",
         out.stderr
     );
