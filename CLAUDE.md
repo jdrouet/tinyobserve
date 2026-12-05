@@ -53,7 +53,7 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 - A context may use another context's domain, never its adapters (0003).
 - Port futures are `+ Send`. Use cases are generic over ports, with no `dyn` (0003).
 - Domain and adapter crates use typed `thiserror` errors. Only the binary uses `anyhow` (0003).
-- OTLP and prost types stay in telemetry-otlp (0003).
+- OTLP types stay in telemetry-otlp, and domain crates have no prost derives. A storage adapter may encode its own private types with prost (0003).
 - telemetry-api never depends on telemetry-ui or alerting. The binary injects them (0004, 0008).
 - A Batch gets 200 only after its transaction commits. A dead storage thread ends the process (0010). A retried Batch is stored once (0016).
 - Alert changes reach Connectors only through the notifications outbox (0013).
