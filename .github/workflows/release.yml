@@ -490,6 +490,40 @@ jobs:
           test "$(systemctl is-active tinyobserve)" = active
           sudo mv good.toml "$conf"
 
+          # A restart adds the Series name index to metrics day files that lack it
+          # The first Self-metrics flush comes 1 minute after start and creates today's metrics file
+          for _ in $(seq 100); do
+            if [ -n "$(sudo find /var/lib/tinyobserve/metrics -name '*.sqlite')" ]; then
+              break
+            fi
+            sleep 1
+          done
+          sudo systemctl stop tinyobserve
+          files="$(sudo find /var/lib/tinyobserve/metrics -name '*.sqlite')"
+          count="$(sudo find /var/lib/tinyobserve/metrics -name '*.sqlite' | wc -l)"
+          test "$count" -ge 1
+          for f in $files; do
+            sudo -u tinyobserve python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("DROP INDEX IF EXISTS series_name")' "$f"
+            test "$(sudo -u tinyobserve python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM sqlite_master WHERE name = ?", ("series_name",)).fetchone()[0])' "$f")" = 0
+          done
+          mark
+          sudo systemctl start tinyobserve
+          id="$(systemctl show -p InvocationID --value tinyobserve)"
+          test -n "$id"
+          wait_ready
+          wait_journal "Series name index added to metrics day files: $count"
+          for f in $files; do
+            test "$(sudo -u tinyobserve python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM sqlite_master WHERE name = ?", ("series_name",)).fetchone()[0])' "$f")" = 1
+          done
+          now="$(date +%s)"
+          curl --silent --show-error --fail --max-time 5 --request POST \
+            --header "Authorization: Bearer $api" \
+            --header 'Content-Type: application/json' \
+            --data "{\"name\": \"tinyobserve.storage.size\", \"start_unix_nano\": \"$(( (now - 86400) * 1000000000 ))\", \"end_unix_nano\": \"$(( (now + 60) * 1000000000 ))\"}" \
+            http://127.0.0.1:8080/api/metrics/tags | jq -e '.series >= 1' > /dev/null
+          test "$(systemctl show -p InvocationID --value tinyobserve)" = "$id"
+          test "$(systemctl is-active tinyobserve)" = active
+
           # Upgrade keeps the edited config and restarts the service
           echo '# local edit' | sudo tee -a "$conf" > /dev/null
           sum="$(sudo sha256sum "$conf")"
