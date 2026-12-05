@@ -4,6 +4,8 @@ import { expect, test } from "@playwright/test";
 import Ajv2020 from "ajv/dist/2020.js";
 import { SEEDED_TRACE_ID } from "./seed.js";
 
+const MCP = "http://tinyobserve:18080/mcp";
+const AUTH = "Bearer e2e-api-token";
 const run = promisify(execFile);
 const ajv = new Ajv2020({ allowUnionTypes: true });
 
@@ -14,11 +16,11 @@ async function inspector(...args) {
     "./node_modules/.bin/inspector",
     [
       "--cli",
-      "http://tinyobserve:18080/mcp",
+      MCP,
       "--transport",
       "http",
       "--header",
-      "Authorization: Bearer e2e-api-token",
+      `Authorization: ${AUTH}`,
       ...args,
     ],
     { timeout: 30_000 },
@@ -70,7 +72,18 @@ const TOOLS = [
 
 let tools;
 
-test.beforeAll(async () => {
+// The Inspector reports a 401 as OAuth and terminal output, so check the token first.
+test.beforeAll(async ({ playwright }) => {
+  const api = await playwright.request.newContext();
+  try {
+    const res = await api.post(MCP, {
+      headers: { authorization: AUTH },
+      data: { jsonrpc: "2.0", id: 0, method: "ping" },
+    });
+    expect(res.status(), "/mcp answered 401 to the MCP token").not.toBe(401);
+  } finally {
+    await api.dispose();
+  }
   ({ tools } = await inspector("--method", "tools/list"));
 });
 
