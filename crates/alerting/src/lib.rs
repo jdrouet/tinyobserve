@@ -13,6 +13,8 @@ mod evaluate;
 mod evaluator;
 mod notify;
 mod query;
+#[cfg(test)]
+mod test_support;
 
 pub use evaluate::*;
 pub use evaluator::*;
