@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parkFirstJson } from "./park.js";
 import { measureRows } from "./rows.js";
-import { signIn } from "./sign-in.js";
+import { signIn, submitSignIn } from "./sign-in.js";
 
 test("open a Dashboard and switch its Variable", async ({ page }) => {
   await signIn(page, "/dashboards");
@@ -429,9 +429,7 @@ test("a Dashboards load cut short by signing out shows no error after signing in
   await page.waitForFunction(() => window.parked.length === 1);
 
   await page.getByRole("button", { name: "Sign out" }).filter({ visible: true }).click();
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  await page.getByLabel("API token").fill("e2e-api-token");
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await submitSignIn(page);
   await expect(page.getByRole("link", { name: /Checkout/ })).toBeVisible();
 
   expect(await page.evaluate(() => window.parked.length)).toBe(1);
