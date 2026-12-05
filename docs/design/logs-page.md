@@ -269,7 +269,7 @@ To keep a phone responsive, the page stops offering more pages once 5,000 rows a
 | Exhausted | End of list | "No older logs in this range." |
 | Row cap | End of list | "5,000 logs loaded. Narrow the time range or filters to see older ones." |
 | Field errors | Form | See "Client-side checks". |
-| Session ended | Any request returns `401` | The logs view hides and the sign-in view shows with "Your session has ended". After sign-in the page re-runs the search with the same filters. |
+| Session ended | The current request returns `401` (a request already replaced by a newer one is ignored) | The logs view hides and the sign-in view shows with "Your session has ended". After sign-in the page re-runs the search with the same filters. |
 | Server busy (`503`) | Logs view or end of list | The page waits for `Retry-After` (1 s) and retries once, silently. If it fails again, an error panel (see "Error copy"). |
 | Other error on a new search | Logs view | The list is cleared. An error panel with a "Try again" button that repeats the same search. Focus moves to the panel heading. |
 | Other error on Load older | End of list | Rows stay. An error panel replaces the button, with "Try again" that repeats the same page request. Focus moves to the "Try again" button. |
