@@ -12,7 +12,9 @@ export async function measureRows(list, texts) {
     (_, rows) => ({
       page: document.documentElement.scrollWidth <= innerWidth,
       rows: rows.map(([time, svc, msg]) => {
-        const summary = time.parentElement;
+        // The row summary is the nearest element holding time, service and message.
+        let summary = time.parentElement;
+        while (!summary.contains(svc) || !summary.contains(msg)) summary = summary.parentElement;
         return {
           time: [time.getBoundingClientRect().width, time.scrollWidth - time.clientWidth],
           font: parseFloat(getComputedStyle(summary).fontSize),
