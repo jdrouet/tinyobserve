@@ -321,30 +321,68 @@ fn well_formed(h: &Histogram) -> bool {
     !h.buckets.is_empty() && h.buckets.bounds_ascend()
 }
 
+/// `q * total` as whole counts plus the fraction left over. `whole` is exact for any total;
+/// `frac` is exact in whether it is zero and approximate in magnitude, for interpolation only.
+fn exact_rank(q: f64, total: u128) -> (u128, f64) {
+    // q = m / 2^k; q is in [0, 1], so the sign bit is clear and k >= 52.
+    let bits = q.to_bits();
+    let k = 1075 - (bits >> 52);
+    if k > 180 {
+        // q < 2^-128, zero and subnormals included: the product is under one count.
+        return (0, q * total as f64);
+    }
+    let m = u128::from(bits & ((1 << 52) - 1) | 1 << 52);
+    // m * total = high * 2^64 + low, from two products that each fit in 118 bits.
+    let lo = m * (total & u128::from(u64::MAX));
+    let high = m * (total >> 64) + (lo >> 64);
+    let low = lo & u128::from(u64::MAX);
+    if k < 64 {
+        let rest = low & ((1 << k) - 1);
+        (
+            high << (64 - k) | low >> k,
+            rest as f64 / (1u128 << k) as f64,
+        )
+    } else {
+        let rest = high & ((1 << (k - 64)) - 1);
+        let frac = (rest as f64 + low as f64 / (1u128 << 64) as f64) / (1u128 << (k - 64)) as f64;
+        (high >> (k - 64), frac)
+    }
+}
+
 /// Prometheus `histogram_quantile` with linear interpolation inside the bucket.
 fn quantile(cell: &HistCell, q: f64) -> Option<f64> {
-    let total: f64 = cell.counts.iter().map(|c| *c as f64).sum();
-    if total == 0.0 || cell.bounds.is_empty() {
+    let total: u128 = cell.counts.iter().copied().map(u128::from).sum();
+    if total == 0 || cell.bounds.is_empty() {
         return None;
     }
-    let rank = q * total;
-    let mut before = 0.0;
-    for (b, count) in cell.counts.iter().enumerate() {
-        let count = *count as f64;
-        if count == 0.0 || before + count < rank {
-            before += count;
+    // f64 holds every count up to 2^53, so rank as Prometheus does; above it, rank exactly.
+    let exact = (total > 1 << 53).then(|| exact_rank(q, total));
+    let rank = q * total as f64;
+    let mut before = 0u128;
+    for (b, &count) in cell.counts.iter().enumerate() {
+        let after = before + u128::from(count);
+        let reached = match exact {
+            Some((whole, frac)) => after >= whole + u128::from(frac > 0.0),
+            None => after as f64 >= rank,
+        };
+        if count == 0 || !reached {
+            before = after;
             continue;
         }
-        let Some(upper) = cell.bounds.get(b) else {
+        let Some(&upper) = cell.bounds.get(b) else {
             return cell.bounds.last().copied();
         };
         let lower = match b.checked_sub(1) {
             Some(i) => cell.bounds[i],
-            None if *upper > 0.0 => 0.0,
-            None => return Some(*upper),
+            None if upper > 0.0 => 0.0,
+            None => return Some(upper),
         };
-        let v = lower + (upper - lower) * (rank - before) / count;
-        return v.is_finite().then_some(v);
+        let into = match exact {
+            Some((whole, frac)) => (whole - before) as f64 + frac,
+            None => rank - before as f64,
+        };
+        let f = (into / count as f64).clamp(0.0, 1.0);
+        return Some((lower * (1.0 - f) + upper * f).clamp(lower, upper));
     }
     None
 }
@@ -1711,6 +1749,53 @@ mod tests {
         let mut a = histogram_series(Aggregation::P50, DELTA);
         hput(&mut a, 1, 0, 101, hist(&[-1.0, 5.0], &[4, 0, 0]));
         assert_close(rate_of(a)[0], -1.0);
+    }
+
+    #[test]
+    fn histogram_quantile_stays_inside_buckets_near_the_f64_limits() {
+        let mut a = histogram_series(Aggregation::P50, DELTA);
+        hput(&mut a, 1, 0, 101, hist(&[-1e308, 1e308], &[0, 4, 0]));
+        assert_eq!(rate_of(a), [Some(0.0), None, None]);
+        for aggregation in [Aggregation::P95, Aggregation::P99] {
+            let mut a = histogram_series(aggregation, DELTA);
+            hput(&mut a, 1, 0, 101, hist(&[-1e308, 1e308], &[0, 4, 0]));
+            let v = rate_of(a);
+            assert!(
+                matches!(v.as_slice(), [Some(x), None, None] if (-1e308..=1e308).contains(x)),
+                "{v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn histogram_total_above_2_pow_53_ranks_in_the_right_bucket() {
+        let mut a = histogram_series(Aggregation::P50, DELTA);
+        let counts = [1 << 54, 0, 2, (1 << 54) - 1];
+        hput(&mut a, 1, 0, 101, hist(&[1.0, 2.0, 3.0], &counts));
+        assert_close(rate_of(a)[0], 2.25);
+    }
+
+    #[test]
+    fn histogram_top_quantile_above_2_pow_53_reaches_the_last_observation() {
+        let aggregation = Aggregation::Quantile(Quantile::try_from(1.0).unwrap());
+        let mut a = histogram_series(aggregation, DELTA);
+        hput(&mut a, 1, 0, 101, hist(&[1.0, 2.0], &[1 << 54, 1, 0]));
+        assert_close(rate_of(a)[0], 2.0);
+    }
+
+    #[test]
+    fn exact_rank_whole_is_exact_at_any_total() {
+        let p = |n: i32| 2f64.powi(n);
+        for (q, total, whole, frac) in [
+            (0.5, (1u128 << 55) + 2, (1u128 << 54) + 1, 0.0),
+            (1.0, u128::MAX, u128::MAX, 0.0),
+            (0.5, (1u128 << 76) + 2, (1u128 << 75) + 1, 0.0),
+            (1.0 / p(64), (3u128 << 64) | 1 << 63, 3, 0.5),
+            (0.0, 1u128 << 60, 0, 0.0),
+            (1.0 / p(130), 1u128 << 64, 0, 1.0 / p(66)),
+        ] {
+            assert_eq!(exact_rank(q, total), (whole, frac), "q={q} total={total}");
+        }
     }
 
     #[test]
