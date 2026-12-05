@@ -211,3 +211,287 @@ fn many_distinct_batches_are_all_stored() {
     let batches: Vec<_> = (0..300).map(|time| vec![log(time)]).collect();
     assert_eq!(stored_logs("write_key_many", &batches), 300);
 }
+
+const SEC: u64 = 1_000_000_000;
+const WINDOW: u64 = 60 * SEC;
+const RECEIVED: u64 = 100 * SEC;
+
+fn timeless(body: &str) -> LogRecord {
+    LogRecord {
+        time_unix_nano: 0,
+        observed_time_unix_nano: 0,
+        body: Some(AnyValue::String(body.into())),
+        ..log(0)
+    }
+}
+
+fn no_time() -> LogRecord {
+    timeless("fixed")
+}
+
+fn total(store: &SqliteStore) -> usize {
+    store.scan(0..10 * DAY).unwrap().len()
+}
+
+fn timed_and_timeless(conn: &Connection) -> (i64, i64) {
+    let part = |filter: &str| {
+        conn.query_row(
+            &format!("SELECT count(*) FROM logs WHERE {filter}"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    (part("observed != 0"), part("observed = 0"))
+}
+
+#[test]
+fn a_retried_batch_stores_each_timeless_log_once() {
+    let dir = temp_dir("write_retry_timeless");
+    let records = [no_time(), log(10), log(20), log(2 * DAY + 10)];
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.ensure_open(Signal::Logs, &day(2 * DAY)).unwrap();
+    let blocker = day_conn(&store, Signal::Logs, 2 * DAY);
+    fail_inserts(&blocker, "logs");
+    assert!(store.append_received(&records, RECEIVED).is_err());
+    let first_day = day_conn(&store, Signal::Logs, 0);
+    assert_eq!(count(&first_day, "logs"), 3);
+    assert_eq!(count(&blocker, "logs"), 0);
+    let receipt = || {
+        first_day
+            .query_row("SELECT received FROM receipts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(&first_day, "receipts"), 1);
+    assert_eq!(receipt(), RECEIVED.cast_signed());
+    allow_inserts(&blocker);
+
+    store.append_received(&records, RECEIVED + 5 * SEC).unwrap();
+    assert_eq!(count(&first_day, "logs"), 3);
+    assert_eq!(count(&blocker, "logs"), 1);
+    assert_eq!(count(&first_day, "receipts"), 1);
+    assert_eq!(receipt(), RECEIVED.cast_signed());
+}
+
+#[test]
+fn a_late_retry_with_duplicates_stores_one_more_timeless_row() {
+    let dir = temp_dir("write_late_retry_duplicates");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let records = [log(10), timeless("x"), timeless("x")];
+    store.append_received(&records, RECEIVED).unwrap();
+    store
+        .append_received(&records, RECEIVED + 61 * SEC)
+        .unwrap();
+    let conn = day_conn(&store, Signal::Logs, 0);
+    assert_eq!(timed_and_timeless(&conn), (1, 2));
+    assert_eq!(count(&conn, "receipts"), 2);
+}
+
+#[test]
+fn a_mixed_batch_keeps_input_order_for_equal_times() {
+    let dir = temp_dir("write_mixed_order");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let at_receipt = log(RECEIVED);
+    store
+        .append_received(&[at_receipt.clone(), timeless("x")], RECEIVED)
+        .unwrap();
+    let conn = day_conn(&store, Signal::Logs, 0);
+    let observed: Vec<i64> = conn
+        .prepare("SELECT observed FROM logs ORDER BY rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(observed, [(RECEIVED + 1).cast_signed(), 0]);
+}
+
+#[test]
+fn identical_timeless_logs_in_one_batch_are_stored_once() {
+    let dir = temp_dir("write_timeless_one_batch");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append_received(&[no_time(), no_time()], RECEIVED)
+        .unwrap();
+    assert_eq!(total(&store), 1);
+}
+
+#[test]
+fn a_failed_day_keeps_neither_rows_nor_receipts() {
+    for (name, trigger) in [
+        (
+            "write_timeless_failed_timed_row",
+            "CREATE TRIGGER fail BEFORE INSERT ON logs WHEN NEW.observed != 0
+                BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        ),
+        (
+            "write_timeless_failed_receipt",
+            "CREATE TRIGGER fail BEFORE INSERT ON receipts
+                BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        ),
+    ] {
+        let dir = temp_dir(name);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        store.ensure_open(Signal::Logs, &day(RECEIVED)).unwrap();
+        let conn = day_conn(&store, Signal::Logs, RECEIVED);
+        conn.execute_batch(trigger).unwrap();
+
+        assert!(
+            store
+                .append_received(&[no_time(), log(10)], RECEIVED)
+                .is_err()
+        );
+        assert_eq!(count(&conn, "logs"), 0);
+        assert_eq!(count(&conn, "receipts"), 0);
+    }
+}
+
+#[test]
+fn a_timeless_log_resent_across_midnight_is_stored_once() {
+    let dir = temp_dir("write_timeless_midnight");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append_received(&[no_time()], DAY - SEC).unwrap();
+    drop(store);
+
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append_received(&[no_time()], DAY + SEC).unwrap();
+    assert_eq!(total(&store), 1);
+}
+
+#[test]
+fn a_timeless_log_resent_backwards_across_midnight_is_stored_once() {
+    let dir = temp_dir("write_timeless_midnight_back");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append_received(&[no_time()], DAY + SEC).unwrap();
+    store.append_received(&[no_time()], DAY - SEC).unwrap();
+    assert_eq!(total(&store), 1);
+}
+
+#[test]
+fn a_timeless_log_is_stored_again_only_after_60_seconds() {
+    let dir = temp_dir("write_timeless_window");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let mut totals = Vec::new();
+    for received in [RECEIVED, RECEIVED + WINDOW, RECEIVED + WINDOW + 1] {
+        store.append_received(&[no_time()], received).unwrap();
+        totals.push(total(&store));
+    }
+    assert_eq!(totals, [1, 1, 2]);
+}
+
+#[test]
+fn out_of_order_receipts_keep_their_history() {
+    let dir = temp_dir("write_timeless_out_of_order");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let mut totals = Vec::new();
+    for received in [120 * SEC, 10 * SEC, 121 * SEC] {
+        store.append_received(&[no_time()], received).unwrap();
+        totals.push(total(&store));
+    }
+    assert_eq!(totals, [1, 2, 2]);
+}
+
+#[test]
+fn timed_rows_keep_their_main_identity() {
+    let a = || log(10);
+    let (x, y) = (timeless("x"), timeless("y"));
+    let run = |name: &str, steps: &[(Vec<LogRecord>, u64)]| {
+        let dir = temp_dir(name);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        for (records, received) in steps {
+            store.append_received(records, *received).unwrap();
+        }
+        timed_and_timeless(&day_conn(&store, Signal::Logs, 0))
+    };
+
+    assert_eq!(
+        run(
+            "write_timed_identity_i",
+            &[
+                (vec![a(), x.clone()], RECEIVED),
+                (vec![a(), y], RECEIVED + 5 * SEC)
+            ]
+        ),
+        (2, 2)
+    );
+    let first = (vec![a(), x.clone()], RECEIVED);
+    let resent = (vec![a(), x.clone()], RECEIVED + 5 * SEC);
+    let late = (vec![a(), x.clone()], RECEIVED + 61 * SEC);
+    assert_eq!(
+        run("write_timed_identity_ii", &[first.clone(), resent.clone()]),
+        (1, 1)
+    );
+    assert_eq!(
+        run("write_timed_identity_iii", &[first, resent, late]),
+        (1, 2)
+    );
+    assert_eq!(
+        run(
+            "write_timed_identity_iv",
+            &[(vec![a(), x.clone()], RECEIVED), (vec![x, a()], RECEIVED)]
+        ),
+        (2, 1)
+    );
+}
+
+#[test]
+fn a_retry_whose_timeless_logs_cross_midnight_stores_timed_rows_again() {
+    let dir = temp_dir("write_timed_midnight_limit");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let records = [log(10), timeless("x")];
+    store.append_received(&records, DAY - SEC).unwrap();
+    store.append_received(&records, DAY + SEC).unwrap();
+    assert_eq!(total(&store), 3);
+    let day_zero = day_conn(&store, Signal::Logs, 0);
+    assert_eq!(timed_and_timeless(&day_zero), (2, 1));
+}
+
+#[test]
+fn a_real_time_equal_to_the_receipt_is_not_deduplicated() {
+    let dir = temp_dir("write_timeless_vs_timed");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append_received(&[no_time()], RECEIVED).unwrap();
+    let real = LogRecord {
+        time_unix_nano: RECEIVED + SEC,
+        ..no_time()
+    };
+    store.append_received(&[real], RECEIVED + SEC).unwrap();
+
+    let conn = day_conn(&store, Signal::Logs, 0);
+    let times: Vec<i64> = conn
+        .prepare("SELECT time FROM logs ORDER BY time")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        times,
+        [RECEIVED.cast_signed(), (RECEIVED + SEC).cast_signed()]
+    );
+}
+
+#[test]
+fn a_legacy_neighbour_without_receipts_is_a_miss() {
+    let dir = temp_dir("write_timeless_legacy_neighbour");
+    fs::create_dir_all(dir.join("logs")).unwrap();
+    let path = dir.join("logs/1970-01-01.sqlite");
+    fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sqlite/logs/1970-01-01.sqlite"
+        ),
+        &path,
+    )
+    .unwrap();
+    let before = count(&Connection::open(&path).unwrap(), "logs");
+
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.append_received(&[no_time()], DAY + SEC).unwrap();
+    let legacy = Connection::open(&path).unwrap();
+    assert_eq!(count(&day_conn(&store, Signal::Logs, DAY), "logs"), 1);
+    assert_eq!(count(&legacy, "logs"), before);
+    assert_eq!(count(&legacy, "sqlite_schema WHERE name = 'receipts'"), 0);
+}

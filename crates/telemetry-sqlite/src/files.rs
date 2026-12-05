@@ -9,7 +9,9 @@ use tokio::sync::oneshot;
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name, day_of};
-use crate::schema::{BATCHES_SCHEMA, METRICS_SCHEMA, SCHEMA, SERIES_NAME_INDEX, TRACES_SCHEMA};
+use crate::schema::{
+    BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_NAME_INDEX, TRACES_SCHEMA,
+};
 use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
 use tinyobserve_telemetry::{self as telemetry, Signal};
 
@@ -417,6 +419,9 @@ impl SqliteStore {
             eprintln!("Series name index failed for metrics day file {day}: {err}");
         }
         conn.execute_batch(BATCHES_SCHEMA)?;
+        if signal == Signal::Logs {
+            conn.execute_batch(RECEIPTS_SCHEMA)?;
+        }
         self.connections.insert(key, conn);
         Ok(())
     }

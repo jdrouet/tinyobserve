@@ -110,7 +110,7 @@ pub struct KeyValue {
 /// One log record with its resource and scope context.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogRecord {
-    /// Event time in Unix nanoseconds. `Ingest::logs` falls back to the observed time, then to the receipt time, when zero.
+    /// Event time in Unix nanoseconds. `Ingest::logs` falls back to the observed time when zero; the store then gives a still-zero time the receipt time.
     pub time_unix_nano: u64,
     /// Time the collector observed the record, in Unix nanoseconds.
     pub observed_time_unix_nano: u64,
@@ -377,8 +377,13 @@ pub enum Error {
 
 /// Storage for log records.
 pub trait LogStore: Send + Sync {
-    /// Resolves only after the records are committed.
-    fn append(&self, records: Vec<LogRecord>) -> impl Future<Output = Result<(), Error>> + Send;
+    /// Resolves only after the records are committed. A record with `time_unix_nano == 0` has no
+    /// time, and the store gives it `received_unix_nano`.
+    fn append(
+        &self,
+        records: Vec<LogRecord>,
+        received_unix_nano: u64,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// Matching records newest first, at most `limit`, resuming strictly after `after`.
     fn scan(
@@ -628,9 +633,9 @@ impl<S: TraceStore> Ingest<S> {
 }
 
 impl<S: LogStore> Ingest<S> {
-    /// Fills a zero time from the observed time, then `received_unix_nano`, sets aside records
-    /// outside the retention window or with an observed time above `i64::MAX`, then appends. Returns how many records were set aside.
-    /// Empty input is a no-op.
+    /// Fills a zero time from the observed time, and the store gives a still-zero time `received_unix_nano`.
+    /// Sets aside records outside the retention window (checked at the receipt time for a zero time)
+    /// or with an observed time above `i64::MAX`, then appends. Returns how many were set aside. Empty input is a no-op.
     pub async fn logs(
         &self,
         records: Vec<LogRecord>,
@@ -659,19 +664,23 @@ impl<S: LogStore> Ingest<S> {
             record.time_unix_nano = [record.time_unix_nano, record.observed_time_unix_nano]
                 .into_iter()
                 .find(|time| *time != 0)
-                .unwrap_or(received_unix_nano);
+                .unwrap_or(0);
         }
         let window = self.window(Signal::Logs, received_unix_nano);
         let before = records.len();
         records.retain(|record| {
-            window.contains(&record.time_unix_nano)
-                && i64::try_from(record.observed_time_unix_nano).is_ok()
+            let time = if record.time_unix_nano == 0 {
+                received_unix_nano
+            } else {
+                record.time_unix_nano
+            };
+            window.contains(&time) && i64::try_from(record.observed_time_unix_nano).is_ok()
         });
         let out = (before - records.len()) as u64;
         if records.is_empty() {
             return Ok(out);
         }
-        self.store.append(records).await?;
+        self.store.append(records, received_unix_nano).await?;
         Ok(out)
     }
 }
@@ -751,6 +760,7 @@ mod tests {
         fn append(
             &self,
             records: Vec<LogRecord>,
+            _: u64,
         ) -> impl Future<Output = Result<(), Error>> + Send {
             self.0.lock().unwrap().extend(records);
             std::future::ready(Ok(()))
@@ -902,11 +912,18 @@ mod tests {
     }
 
     #[test]
-    fn received_time_is_the_last_fallback() {
+    fn a_record_with_no_time_reaches_the_store_without_one() {
         let (result, stored) = ingest(vec![log(0, 0)], 9);
-        result.unwrap();
-        assert_eq!(stored[0].time_unix_nano, 9);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(stored[0].time_unix_nano, 0);
         assert_eq!(stored[0].observed_time_unix_nano, 0);
+    }
+
+    #[test]
+    fn a_record_with_no_time_is_set_aside_when_received_exceeds_i64_max() {
+        let (result, stored) = ingest(vec![log(0, 0)], i64::MAX as u64 + 1);
+        assert_eq!(result.unwrap(), 1);
+        assert!(stored.is_empty());
     }
 
     #[test]
