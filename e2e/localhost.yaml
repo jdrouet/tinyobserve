@@ -1,0 +1,9 @@
+# Opt-in for scripts/localhost.sh: publishes the UI and API on a free loopback port
+# and mounts the tests read-only so the seed leaves nothing in the checkout.
+services:
+  tinyobserve:
+    ports:
+      - "127.0.0.1::18080"
+  playwright:
+    volumes:
+      - .:/work:ro
