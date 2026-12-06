@@ -47,14 +47,8 @@ export function alignStart(start, end, step) {
 }
 
 export function stepLabel(seconds) {
-  const [n, unit] =
-    seconds % 86400 === 0
-      ? [seconds / 86400, "day"]
-      : seconds % 3600 === 0
-        ? [seconds / 3600, "hour"]
-        : seconds % 60 === 0
-          ? [seconds / 60, "minute"]
-          : [seconds, "second"];
+  const [size, unit] = [[86400, "day"], [3600, "hour"], [60, "minute"], [1, "second"]].find(([size]) => seconds % size === 0);
+  const n = seconds / size;
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
@@ -62,6 +56,7 @@ export function stepLabel(seconds) {
 export function readMetricsUrl(search) {
   const params = new URLSearchParams(search);
   const step = params.get("step");
+  const quantile = params.get("quantile") ?? "";
   return {
     ...readUrl(search),
     service: "",
@@ -69,7 +64,7 @@ export function readMetricsUrl(search) {
     text: "",
     name: (params.get("name") ?? "").trim(),
     agg: params.get("agg") ?? "",
-    quantile: params.get("quantile") ?? "",
+    quantile: /^\d*\.?\d+$/.test(quantile) ? quantile : "",
     step: STEP_OPTIONS.some(([seconds]) => String(seconds) === step) ? step : "0",
     by: params.get("by") ?? "",
   };

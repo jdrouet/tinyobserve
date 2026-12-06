@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
-  import { afterNavigate, beforeNavigate } from "$app/navigation";
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { activeCount, check, encode, local, rangeParams, TZ } from "../../lib/logs.js";
   import {
@@ -29,7 +29,6 @@
   let heading;
   let controller;
   let written;
-  let leaving = false;
 
   const counts = $derived.by(() => {
     const total = new Map();
@@ -62,7 +61,8 @@
   // The cap cuts in name order, so only the last listed name can be partial.
   const kind = $derived.by(() => {
     const hits = names.metrics.filter((metric) => metric.name === form.name.trim());
-    return hits.length !== 1 || (names.truncated && names.metrics.at(-1).name === hits[0].name) ? undefined : hits[0].kind;
+    const one = hits.length && new Set(hits.map((metric) => metric.kind)).size === 1;
+    return one && !(names.truncated && names.metrics.at(-1).name === hits[0].name) ? hits[0].kind : undefined;
   });
   const aggregations = $derived(aggregationsFor(kind));
   const auto = $derived.by(() => {
@@ -71,8 +71,9 @@
   });
   const active = $derived(activeCount(form));
 
+  // Descriptors from the previous range must not narrow the aggregation a new URL restored.
   $effect(() => {
-    if (!aggregations.includes(form.agg)) form.agg = aggregations[0];
+    if (!names.loading && !aggregations.includes(form.agg)) form.agg = aggregations[0];
   });
 
   $effect(() => {
@@ -81,15 +82,7 @@
 
   onDestroy(() => controller?.abort());
 
-  beforeNavigate(({ to }) => {
-    if (to && to.route.id !== page.route.id) {
-      leaving = true;
-      controller?.abort();
-    }
-  });
-
   afterNavigate(({ from, to, type }) => {
-    leaving = false;
     const same = from && to && from.route.id === to.route.id && from.url.search !== to.url.search;
     if (same && (type === "link" || type === "popstate")) {
       heading.focus();
@@ -112,11 +105,14 @@
     loadNames();
   }
 
-  // Resolves true when its reply was applied, even as a failure, and false when the reply was stale.
+  // Resolves true only when its reply was applied, even as a failure. A stale reply or an invalid range gives false.
   async function loadNames() {
     const found = check({ ...form, attributes: "" }, Date.now());
-    if (found.errors) return true;
     controller?.abort();
+    if (found.errors) {
+      names = { ...names, metrics: [], truncated: false, failed: false, loading: false };
+      return false;
+    }
     const mine = (controller = new AbortController());
     names = { ...names, loading: true };
     let reply;
@@ -137,18 +133,6 @@
     };
     if (!form.name.trim()) notice = !reply || names.metrics.length ? PICK : NONE;
     return true;
-  }
-
-  function changeRange(value) {
-    if (value !== "custom" || form.from) return;
-    form.from = local(Date.now() - 3600 * 1000);
-    form.to = local(Date.now());
-  }
-
-  async function rangeChanged(value) {
-    changeRange(value);
-    await tick();
-    loadNames();
   }
 
   function problems() {
@@ -208,7 +192,7 @@
         bind:value={form.name}
       />
       <datalist id="metric-names">
-        {#each listed as { name }}
+        {#each counts.keys() as name}
           <option value={name}></option>
         {/each}
       </datalist>
@@ -258,7 +242,13 @@
         name="range"
         aria-describedby={form.range === "custom" ? "range-hint" : undefined}
         bind:value={form.range}
-        onchange={(event) => rangeChanged(event.currentTarget.value)}
+        onchange={(event) => {
+          if (event.currentTarget.value === "custom" && !form.from) {
+            form.from = local(Date.now() - 3600 * 1000);
+            form.to = local(Date.now());
+          }
+          loadNames();
+        }}
       >
         <option value="15m">Last 15 minutes</option>
         <option value="1h">Last 1 hour</option>
