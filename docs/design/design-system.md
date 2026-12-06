@@ -1,58 +1,75 @@
 # tinyobserve design system
 
-Note: round 2 (2026-12-06) replaced the round-1 look (top header, 14 px base, cobalt accent, 32 px controls) with the Rack Front Panel direction after the PO review on #461.
+Note: round 3 (2026-12-06) replaced the round-2 look with the observability console direction the PO chose on #461. Rounds 1 and 2 are superseded; their tokens are mapped in "Tokens from older specs".
 
 The visual system of the SvelteKit web UI (ADR 0033, #87, #461). Every page uses these tokens, components and rules. A raw color, size, spacing or duration value in a rule is a defect: add a token here first.
 
 ## Direction
 
-The UI is the front panel of the operator's own rack. A graphite rail holds the navigation, data sits in 24 px rows, state shows as an LED dot plus a word, and every other pixel goes to data. The PO's "Datadog-like" means density and workflows only: compact rows, small type, tight spacing, many data points per screen. It is tinyobserve's own look, with no vendor branding, logos, palette or exact layout copy.
+The category-standard observability console, played straight: a dark slate sidebar, a light work area of white panels, dense rows, and one indigo accent. The density and finish bar is a commercial log explorer: maximum rows per screen, nothing roomy. tinyobserve has no product-specific motif, no vendor branding, no logo and no copied layout: convention is the commitment.
 
-- Rail: graphite `#17191d`, the same in both themes, 176 px wide on wide screens, a 40 px top bar plus a row of tabs on narrow ones.
-- Data surface: white in light, `#121418` in dark. Hairline 1 px dividers, 2 to 3 px radii, no shadows, no gradients.
-- Silk-screen labels: 11 px uppercase with `+0.04em` tracking, used only for section and column labels.
-- State: a 6 px LED dot plus a word. Green ok, amber warn, red error, teal info, grey low.
-- One accent, cable blue (`#2f6fde` light, `#7ea6ff` dark and on the rail). It appears only on the current nav item, the primary action, focus, and the current (selected) row or text selection. Links, chart lines and borders never use it.
-- Fixed cells: columns never move or resize between states. A state change restyles a row in place. Time is the first column, with the same width and format on every page. Numbers use tabular figures.
-- Series colors are fixed named slots: slot n is always the nth series of a chart, on every page.
-- Motion: 120 ms color transitions only, none under reduced motion.
+- Sidebar: slate `#1e1f26` in both themes, 200 px wide. It holds the wordmark, the four pages and Sign out at the bottom. On phones it becomes a top bar plus a row of tabs.
+- Work area: ground `#f7f8fa` light, `#14151a` dark. Content sits in panels: white light, `#1c1d24` dark, 6 px radius, a hairline border and a 1 px soft shadow. Panels are separated by 8 px gaps.
+- Type: 13 px system UI, 12 px tabular monospace for times and values, 11 px uppercase column labels.
+- Density: 24 px rows, 28 px controls, 44 px for both with a coarse pointer.
+- One accent, indigo. It marks the current nav item, the primary action and focus. Nothing else uses it.
+- Severity and state: a colored dot plus a word. The word is in the text color, so color is never the only cue.
 
-Color strategy: restrained. A cool neutral ramp, one accent, and the state set.
+Color strategy: restrained. A cool neutral ramp, one accent, the severity set.
+
+### Contract colors adjusted for contrast
+
+The direction contract names `#5b6cf0` for the accent. White text on it measures 4.33:1, below the 4.5:1 that 13 px text needs. So:
+
+- Fills that carry text (primary button, current nav item) use `--color-accent` `#4f5fe8` (5.08:1 with white), a slightly deeper shade of the same indigo.
+- `#5b6cf0` stays as it is wherever it carries no text: the focus ring (`--color-focus`, 3:1 or more on every surface, both themes) and the info dot (`--color-sev-info`).
+
+The contract's severity colors are dots. Two fail 3:1 on light panels and get a deeper light-theme shade; the dark theme keeps the contract value:
+
+- Amber `#f5a524` measures 2.04:1 on white. Light uses `#b87100` (3.89:1). Dark keeps `#f5a524`.
+- Debug grey `#9ca3af` measures 2.54:1 on white. Light uses `#767c89` (4.19:1). Dark keeps `#9ca3af`.
+- Red `#e5484d` passes as a dot (3.91:1 on white) but not as text, so error text (field errors) uses `--color-danger` `#c4262b` light and `#ff8b85` dark.
+
+The reference sketch's control border `#dde0e6` (1.3:1 on white) and muted text `#6b7280` (4.27:1 on the selected row) also fail; `--color-border` and `--color-text-muted` below replace them.
 
 ## Theme
 
 - The theme follows `prefers-color-scheme`. There is no manual toggle in scope.
-- `:root` has `color-scheme: light dark`. The light values and the rail (chrome) values are declared on `:root`. The dark values override the data-surface tokens inside `@media (prefers-color-scheme: dark) { :root { ... } }`. The chrome tokens are not overridden: the rail is the same in both themes.
-- `app.html` carries `<meta name="color-scheme" content="light dark">`. The canvas is then dark before the stylesheet loads, so a dark-theme user sees no white flash.
+- `:root` has `color-scheme: light dark` and declares the light values and the sidebar (chrome) values. `@media (prefers-color-scheme: dark) { :root { ... } }` overrides the work-area tokens only. The sidebar is the same in both themes.
+- `app.html` carries `<meta name="color-scheme" content="light dark">`, so a dark-theme user sees no white flash before the stylesheet loads.
 
 ## Color tokens
 
 app.css declares only the tokens the shipped pages use; a page story adds the tokens it needs from these tables.
 
-### Data surface
+### Work area
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--color-bg` | `#ffffff` | `#121418` | Data surface, page and input background, toolbar, sign-in panel |
-| `--color-surface` | `#f4f5f7` | `#1a1d22` | Row hover, open row, notices |
-| `--color-surface-strong` | `#e8eaee` | `#23272e` | Pressed secondary button, details panel inside an open row |
-| `--color-divider` | `#dde0e5` | `#2c3038` | Hairlines between rows and regions, toolbar bottom edge (decorative, no contrast requirement) |
-| `--color-border` | `#7b828c` | `#6c737e` | Input, select and secondary button borders (UI component, 3:1) |
-| `--color-text` | `#16181c` | `#e3e6ea` | Body text, data, links |
-| `--color-text-muted` | `#5a616b` | `#9aa1ab` | Silk-screen labels, column headers, hints, secondary values |
-| `--color-accent` | `#2f6fde` | `#7ea6ff` | Primary button background. Never text on the data surface |
-| `--color-accent-hover` | `#2457b5` | `#a3bfff` | Primary button hover and active |
-| `--color-on-accent` | `#ffffff` | `#121418` | Text on `--color-accent` and `--color-accent-hover` |
-| `--color-accent-subtle` | `#e8effc` | `#1d2a45` | Selected row background, `::selection` background |
-| `--color-focus` | `#2f6fde` | `#7ea6ff` | Focus ring. The rail overrides it with `--color-chrome-accent` |
-| `--color-danger` | `#b3261e` | `#ff8a7e` | Field error text, invalid input border, error panel and shell alert border |
-| `--color-danger-subtle` | `#fcefed` | `#2a1617` | Error panel and shell alert background |
-| `--color-ok` | `#18743a` | `#5fd08a` | OK LED and word |
-| `--color-sev-low` | `#5a616b` | `#9aa1ab` | Low LED and word: TRACE, DEBUG, UNSET |
-| `--color-sev-info` | `#0b6a85` | `#5cc6e2` | Info LED and word (teal, kept apart from the accent) |
-| `--color-sev-warn` | `#8a5100` | `#f0b44c` | Warn LED and word |
-| `--color-sev-error` | `#b3261e` | `#ff8a7e` | Error LED and word, FATAL badge background |
-| `--color-on-sev-error` | `#ffffff` | `#121418` | FATAL badge text and dot |
+| `--color-bg` | `#f7f8fa` | `#14151a` | Ground of the work area (`body`), behind the panels |
+| `--color-panel` | `#ffffff` | `#1c1d24` | Panels, toolbar, sign-in panel, inputs, secondary buttons |
+| `--color-panel-border` | `#e3e6eb` | `#2a2c35` | Panel hairline (decorative) |
+| `--color-divider` | `#eceef2` | `#262832` | Row lines, lines between regions inside a panel (decorative) |
+| `--color-surface` | `#f3f4f7` | `#23252e` | Row hover, secondary button hover, notices |
+| `--color-surface-strong` | `#e9ebf0` | `#2c2f3a` | Pressed secondary button, a block nested in a panel |
+| `--color-accent-subtle` | `#eef0fe` | `#262a45` | Selected row, `::selection` |
+| `--color-border` | `#878c99` | `#727788` | Input, select and secondary button borders (UI component, 3:1) |
+| `--color-text` | `#1f2330` | `#e4e6eb` | Body text, data, links, severity and state words |
+| `--color-text-muted` | `#5f6573` | `#a1a7b4` | Column labels, hints, counts, secondary values, empty-state text |
+| `--color-accent` | `#4f5fe8` | `#4f5fe8` | Primary button and current nav item fill. Never text |
+| `--color-accent-hover` | `#4352da` | `#4352da` | Primary button hover and active |
+| `--color-on-accent` | `#ffffff` | `#ffffff` | Text on the two accent fills |
+| `--color-focus` | `#5b6cf0` | `#5b6cf0` | Focus ring, everywhere including the sidebar |
+| `--color-danger` | `#c4262b` | `#ff8b85` | Field error text, invalid input border, error panel and shell alert border, FATAL badge fill |
+| `--color-on-danger` | `#ffffff` | `#14151a` | FATAL badge text |
+| `--color-danger-subtle` | `#fdecec` | `#2a1a1d` | Error panel and shell alert background |
+| `--color-sev-error` | `#e5484d` | `#e5484d` | ERROR and FATAL dot, error part of a histogram bar |
+| `--color-sev-warn` | `#b87100` | `#f5a524` | WARN dot |
+| `--color-sev-info` | `#5b6cf0` | `#5b6cf0` | INFO dot |
+| `--color-sev-debug` | `#767c89` | `#9ca3af` | TRACE, DEBUG and UNSET dot |
+| `--color-ok` | `#1a7f45` | `#3fb06a` | OK dot (Dashboard thresholds). Not in the contract; see Open questions |
+| `--color-bar` | `#7381f1` | `#7381f1` | Histogram bar (all records) |
+| `--color-grid` | `#eceef2` | `#2a2c35` | Chart grid lines (decorative) |
 | `--color-series-1` | `#1f55c6` | `#86a8ff` | Chart line, slot 1 |
 | `--color-series-2` | `#b45309` | `#f0b45a` | Chart line, slot 2 |
 | `--color-series-3` | `#0f766e` | `#2dd4bf` | Chart line, slot 3 |
@@ -61,53 +78,81 @@ app.css declares only the tokens the shipped pages use; a page story adds the to
 | `--color-series-6` | `#4d7c0f` | `#a3e635` | Chart line, slot 6 |
 | `--color-series-7` | `#b91c1c` | `#ff8a80` | Chart line, slot 7 |
 | `--color-series-8` | `#57534e` | `#d6d3d1` | Chart line, slot 8 |
-| `--color-grid` | `#dde0e5` | `#2c3038` | Chart grid lines (decorative) |
 
-`--color-ok` moved from round 1's `#1b7a3a` to `#18743a` (same hue, slightly darker): the old value measured 4.48:1 on the new light `--color-surface-strong`.
+Shadows are tokens too:
 
-### Rail (chrome), both themes
+| Token | Light | Dark | Use |
+|---|---|---|---|
+| `--shadow-panel` | `0 1px 2px rgb(16 18 27 / 0.06)` | `0 1px 2px rgb(0 0 0 / 0.5)` | Every panel and the toolbar |
+| `--shadow-overlay` | `0 4px 16px rgb(16 18 27 / 0.12)` | `0 4px 16px rgb(0 0 0 / 0.6)` | A panel that sits over another: the overlaid detail panel, the shell alert, the skip link |
+
+### Sidebar (chrome), both themes
 
 | Token | Value | Use |
 |---|---|---|
-| `--color-chrome` | `#17191d` | Rail and narrow top bar background |
-| `--color-chrome-text` | `#eceef1` | Wordmark, current nav item, Sign out text |
-| `--color-chrome-muted` | `#a4abb5` | Other nav items |
-| `--color-chrome-hover` | `#25282e` | Nav item hover and current background, Sign out hover, rail hairlines (wordmark bottom edge, rail edge, tab row top edge) |
-| `--color-chrome-border` | `#6c737e` | Sign out button border (3:1) |
-| `--color-chrome-accent` | `#7ea6ff` | Current nav indicator bar, focus ring inside the rail |
+| `--color-chrome` | `#1e1f26` | Sidebar, phone top bar and tab row |
+| `--color-chrome-text` | `#ffffff` | Wordmark, hovered and current nav item, current tab |
+| `--color-chrome-muted` | `#a9adbb` | Nav items, tabs and Sign out at rest |
+| `--color-chrome-hover` | `#2a2c35` | Nav item, tab and Sign out hover background; line between the phone top bar and the tab row (decorative) |
 
 ### Measured contrast
 
-WCAG 2.x relative luminance, light / dark. Text needs 4.5:1. UI components, focus rings, LED dots and chart lines need 3:1. Chrome pairs are the same in both themes.
+WCAG 2.x relative luminance. Text needs 4.5:1. Focus rings, dots, bars, chart lines and control borders need 3:1. Every pair below passes. Re-measure when a value changes.
 
-| Pair | Light | Dark |
-|---|---|---|
-| text on bg / surface / surface-strong / accent-subtle | 17.77 / 16.29 / 14.76 / 15.39 | 14.73 / 13.50 / 11.97 / 11.42 |
-| text-muted on bg / surface / surface-strong / accent-subtle | 6.26 / 5.73 / 5.19 / 5.42 | 7.08 / 6.49 / 5.75 / 5.49 |
-| on-accent on accent / accent-hover | 4.72 / 6.76 | 7.71 / 10.06 |
-| accent or focus on bg / surface / surface-strong (component) | 4.72 / 4.33 / 3.92 | 7.71 / 7.07 / 6.27 |
-| focus on accent-subtle (component) | 4.09 | 5.98 |
-| danger on bg / surface / danger-subtle | 6.54 / 5.99 / 5.82 | 8.07 / 7.39 / 7.50 |
-| text on danger-subtle | 15.83 | 13.69 |
-| ok on bg / surface / surface-strong / accent-subtle | 5.84 / 5.35 / 4.85 / 5.05 | 9.55 / 8.75 / 7.76 / 7.40 |
-| sev-info on bg / surface / surface-strong / accent-subtle | 6.15 / 5.64 / 5.11 / 5.33 | 9.33 / 8.55 / 7.59 / 7.24 |
-| sev-warn on bg / surface / surface-strong / accent-subtle | 6.45 / 5.91 / 5.35 / 5.58 | 9.95 / 9.12 / 8.09 / 7.72 |
-| sev-error on bg / surface / surface-strong / accent-subtle | 6.54 / 5.99 / 5.43 / 5.66 | 8.07 / 7.39 / 6.56 / 6.25 |
-| sev-low on bg / surface / surface-strong / accent-subtle | 6.26 / 5.73 / 5.19 / 5.42 | 7.08 / 6.49 / 5.75 / 5.49 |
-| on-sev-error on sev-error | 6.54 | 8.07 |
-| border on bg / surface / surface-strong (component) | 3.88 / 3.56 / 3.22 | 3.86 / 3.53 / 3.13 |
-| series 1 to 8 on bg (lowest) | 4.99 | 7.95 |
-| series 1 to 8 on surface (lowest) | 4.58 | 7.29 |
-| chrome-text on chrome / chrome-hover | 15.14 / 12.71 | same |
-| chrome-muted on chrome / chrome-hover | 7.60 / 6.38 | same |
-| chrome-border on chrome (component) | 3.68 | same |
-| chrome-accent on chrome / chrome-hover (indicator, focus) | 7.36 / 6.18 | same |
+Light theme:
 
-Every pair passes in both themes. Re-measure if a value changes. Rules that follow from the table:
+| Pair | panel `#ffffff` | ground `#f7f8fa` | surface `#f3f4f7` | selected `#eef0fe` | surface-strong `#e9ebf0` |
+|---|---|---|---|---|---|
+| `--color-text` | 15.66 | 14.73 | 14.24 | 13.81 | 13.13 |
+| `--color-text-muted` | 5.84 | 5.50 | 5.31 | 5.15 | 4.90 |
+| `--color-danger` (text) | 5.74 | 5.40 | 4.87 | | |
+| `--color-focus` (ring) | 4.33 | 4.08 | | 3.82 | 3.63 |
+| `--color-border` (component) | 3.36 | 3.17 | 3.06 | | |
+| `--color-sev-error` (dot) | 3.91 | 3.68 | 3.56 | 3.45 | 3.28 |
+| `--color-sev-warn` (dot) | 3.89 | 3.66 | 3.54 | 3.43 | 3.26 |
+| `--color-sev-info` (dot) | 4.33 | 4.08 | | 3.82 | 3.63 |
+| `--color-sev-debug` (dot) | 4.19 | 3.94 | 3.81 | 3.70 | 3.51 |
+| `--color-ok` (dot) | 5.04 | 4.74 | 4.58 | 4.45 | 4.23 |
+| `--color-bar` (bar) | 3.42 | | | | |
+| series 1 to 8, lowest (series 6) | 4.99 | | 4.54 | | |
 
-- The light accent is 4.33:1 on `--color-surface`, so it is never text. It is a fill (primary button) or a ring (focus, 3:1). This is why links use `--color-text`.
-- Do not put text in a series color on `--color-surface-strong` in light (series 2 and 6 drop to 4.2).
-- In dark, the rail and the data surface differ by only 1.05:1. The rail's 1 px edge separates them (decorative): `--color-divider` in dark (block-end border in narrow, inline-end border in wide), `--color-chrome-hover` in light.
+Dark theme:
+
+| Pair | panel `#1c1d24` | ground `#14151a` | surface `#23252e` | selected `#262a45` | surface-strong `#2c2f3a` |
+|---|---|---|---|---|---|
+| `--color-text` | 13.45 | 14.60 | 12.23 | 11.21 | 10.68 |
+| `--color-text-muted` | 6.96 | 7.55 | 6.33 | 5.80 | 5.53 |
+| `--color-danger` (text) | 7.42 | 8.06 | 6.75 | | |
+| `--color-focus` (ring) | 3.88 | 4.21 | 3.52 | 3.23 | 3.08 |
+| `--color-border` (component) | 3.77 | 4.09 | 3.42 | | |
+| `--color-sev-error` (dot) | 4.29 | 4.66 | 3.90 | 3.58 | |
+| `--color-sev-warn` (dot) | 8.23 | 8.93 | 7.48 | 6.86 | |
+| `--color-sev-info` (dot) | 3.88 | 4.21 | 3.52 | 3.23 | 3.08 |
+| `--color-sev-debug` (dot) | 6.61 | 7.18 | | | |
+| `--color-ok` (dot) | 6.10 | 6.62 | 5.55 | 5.09 | 4.84 |
+| `--color-bar` (bar) | 4.91 | | | | |
+| series 1 to 8, lowest (series 1) | 7.24 | | 6.59 | | |
+
+Fills, notices and the sidebar (same in both themes unless stated):
+
+| Pair | Ratio |
+|---|---|
+| `--color-on-accent` on `--color-accent` / `--color-accent-hover` | 5.08 / 6.07 |
+| `--color-text` on `--color-danger-subtle` | 13.71 light, 13.31 dark |
+| `--color-text-muted` on `--color-danger-subtle` | 5.11 light, 6.88 dark |
+| `--color-danger` on `--color-danger-subtle` | 5.02 light, 7.35 dark |
+| `--color-on-danger` on `--color-danger` (FATAL badge) | 5.74 light, 8.06 dark |
+| `--color-chrome-text` on `--color-chrome` / `--color-chrome-hover` | 16.42 / 13.91 |
+| `--color-chrome-muted` on `--color-chrome` / `--color-chrome-hover` | 7.33 / 6.21 |
+| `--color-focus` on `--color-chrome` / `--color-chrome-hover` (ring) | 3.79 / 3.21 |
+
+Rules that follow from the tables:
+
+- No state or severity color is ever text. Words next to dots use `--color-text`. The only colored text is `--color-danger` (errors).
+- The accent is never text and never a border. It is a fill with `--color-on-accent` text.
+- The focus ring is drawn with a 2 px offset, so on an accent fill it sits on the surrounding surface, not on the fill (`#5b6cf0` on `#4f5fe8` is 1.17:1).
+- Panel edges (`--color-panel-border`), dividers and the grid are decorative and carry no contrast requirement. A panel is never the only boundary of a control: inputs and secondary buttons have `--color-border`.
+- Do not put text in a series color. Series colors are lines and bars only.
 
 ## Typography
 
@@ -115,26 +160,25 @@ System stacks only. No web font, no icon font, nothing from another host.
 
 | Token | Value | Use |
 |---|---|---|
-| `--font-sans` | `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif` | Everything that is not data |
-| `--font-mono` | `ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace` | Data only: timestamps, log bodies, attribute values, IDs, metric values, severity words, the token input |
-| `--text-xs` | `0.6875rem` (11 px) | Silk-screen labels (section and column labels), severity words |
-| `--text-sm` | `0.75rem` (12 px) | Data rows, field labels, hints, field errors, status line, narrow tabs |
-| `--text-md` | `0.8125rem` (13 px) | Base size of `body`: UI text, inputs, buttons, rail nav, wordmark, notices |
+| `--font-sans` | `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif` | Everything that is not a time, a value or an ID |
+| `--font-mono` | `ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace` | Times, numeric values, IDs, attribute keys, the query field, the token input |
+| `--text-xs` | `0.6875rem` (11 px) | Column labels |
+| `--text-sm` | `0.75rem` (12 px) | Mono data (times, values, keys), field labels, hints, field errors, status line, phone tabs, facet counts |
+| `--text-md` | `0.8125rem` (13 px) | Base size of `body`: UI text, row text, inputs, buttons, nav, wordmark, notices, severity words |
 | `--text-lg` | `0.875rem` (14 px) | `<h2>` section headings |
-| `--text-xl` | `0.9375rem` (15 px) | `<h1>` in the toolbar, sign-in title |
+| `--text-xl` | `0.9375rem` (15 px) | `<h1>`: page title in the toolbar, sign-in title |
 | `--text-value` | `2rem` | The number of a Dashboard value tile (the dashboards story may re-specify it) |
-| `--leading` | `1.5` | Prose: intro paragraphs, notices |
+| `--leading` | `1.5` | Prose: intro paragraphs, notices, empty-state text |
 | `--leading-tight` | `1.25` | Rows, controls, headings, labels |
-| `--tracking-label` | `0.04em` | Silk-screen labels only |
+| `--tracking-label` | `0.04em` | Column labels only |
 | `--weight-regular` | `400` | Body, data |
-| `--weight-medium` | `500` | Field labels, nav items, silk-screen labels, secondary buttons |
-| `--weight-bold` | `600` | Headings, wordmark, primary button, current nav item, WARN/ERROR/FATAL words |
+| `--weight-medium` | `500` | Field labels, nav items, secondary buttons |
+| `--weight-bold` | `600` | Headings, wordmark, column labels, primary button, current nav item, ERROR and FATAL words, the message line of the detail panel |
 
-- Sizes are in `rem` and the root size is left to the browser, so the user's text size setting applies. Pixel values above assume the 16 px default.
-- `body`: `--font-sans`, `--text-md`, `--leading`, `--color-text` on `--color-bg`, and `font-variant-numeric: tabular-nums`, so every number lines up in its column (`--font-mono` is tabular already).
-- Headings use `text-wrap: balance` and `overflow-wrap: anywhere` (a 200-character Dashboard title must wrap in the toolbar, not overflow).
-- Silk-screen label (class `.label`, and `<th scope="col">`): `--text-xs`, uppercase, `--tracking-label`, `--weight-medium`, `--color-text-muted`, `--leading-tight`. Only for section and column labels. Never on buttons, field labels, headings or nav items. No kicker above a heading.
-- Inputs use `--text-md`. iOS Safari zooms in on inputs below 16 px, but Safari is not supported (ADR 0028).
+- Sizes are in `rem`; the root size is left to the browser, so the user's text size setting applies. Pixel values assume the 16 px default.
+- `body`: `--font-sans`, `--text-md`, `--leading`, `--color-text` on `--color-bg`, `font-variant-numeric: tabular-nums`, so numbers line up in columns in both stacks.
+- Headings use `text-wrap: balance` and `overflow-wrap: anywhere` (a 200-character Dashboard title wraps in the toolbar).
+- Column label (class `.label`, and `<th scope="col">`): `--text-xs`, uppercase by CSS, `--tracking-label`, `--weight-bold`, `--color-text-muted`, `--leading-tight`. Only for column and facet-group labels. Never on buttons, field labels, headings or nav items.
 
 ## Space, size and shape
 
@@ -142,128 +186,127 @@ The spacing scale is a 4 px grid.
 
 | Token | Value | Use |
 |---|---|---|
-| `--space-1` | `0.25rem` (4) | Label to control, LED dot to word, toolbar block padding, cell block padding |
-| `--space-2` | `0.5rem` (8) | Cell and input inline padding, gap between toolbar controls, notice inline padding, narrow top bar end padding |
-| `--space-3` | `0.75rem` (12) | Button and nav item inline padding, toolbar and content inline padding, gap between regions |
-| `--space-4` | `1rem` (16) | Sign-in panel padding and gaps |
-| `--space-5` | `1.5rem` (24) | Narrow sign-in panel top margin |
+| `--space-1` | `0.25rem` (4) | Label to control, dot to word, gap between nav items, toolbar block padding |
+| `--space-2` | `0.5rem` (8) | Gap between panels, work-area padding on phones, cell and input inline padding, gap between toolbar controls, sidebar inline padding |
+| `--space-3` | `0.75rem` (12) | Panel padding, work-area padding on desktop, sidebar block padding, button, nav item and toolbar inline padding, sign-in panel gaps |
+| `--space-4` | `1rem` (16) | Sign-in panel padding |
+| `--space-5` | `1.5rem` (24) | Sign-in panel block margin on phones |
 | `--space-6` | `2rem` (32) | Large separations (empty-state blocks) |
-| `--space-7` | `4rem` (64) | Wide sign-in panel top margin |
-| `--row-h` | `1.5rem` (24 px); `2.75rem` (44 px) under `@media (pointer: coarse)` | Minimum height of a data row (the row module) |
-| `--control-h` | `1.75rem` (28 px); `2.75rem` (44 px) under `@media (pointer: coarse)` | Height of buttons, inputs, selects and rail nav items; minimum width of buttons |
-| `--tab-h` | `2rem` (32 px); `2.75rem` (44 px) under `@media (pointer: coarse)` | Height of a narrow nav tab |
-| `--toolbar-h` | `2.25rem` (36 px) | Minimum height of the page toolbar; height of the rail wordmark cell, so both bottom edges line up |
-| `--header-h` | `2.5rem` (40 px) | Narrow top bar height |
-| `--rail-w` | `11rem` (176 px) | Wide rail width, border included |
+| `--row-h` | `1.5rem` (24); `2.75rem` (44) with `pointer: coarse` | Minimum height of a data row and a facet row |
+| `--control-h` | `1.75rem` (28); `2.75rem` (44) with `pointer: coarse` | Height of buttons, inputs, selects, sidebar nav items and Sign out; minimum width of buttons |
+| `--tab-h` | `2rem` (32); `2.75rem` (44) with `pointer: coarse` | Height of a phone tab |
+| `--toolbar-h` | `2.75rem` (44) | Minimum height of the toolbar panel, height of the sidebar wordmark cell, height of the phone top bar |
+| `--sidebar-w` | `12.5rem` (200) | Sidebar width |
+| `--facets-w` | `12.5rem` (200) | Facet panel width (#462) |
+| `--detail-w` | `20rem` (320) | Detail panel width (#462) |
+| `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#462) |
+| `--card-max` | `22.5rem` (360) | Sign-in panel width |
 | `--measure` | `40rem` | Maximum width of prose (notices, empty states, intro text) |
-| `--card-max` | `20rem` (320 px) | Width of the sign-in panel |
-| `--led-size` | `0.375rem` (6 px) | LED dot diameter |
-| `--radius-sm` | `0.125rem` (2 px) | Badges, LED-adjacent fills, inputs inside rows |
-| `--radius` | `0.1875rem` (3 px) | Inputs, buttons, panels, notices |
+| `--dot-size` | `0.4375rem` (7) | Severity and state dot diameter |
+| `--radius` | `0.375rem` (6) | Panels, toolbar, inputs, buttons, nav items, notices |
+| `--radius-sm` | `0.125rem` (2) | Histogram bar tops, FATAL badge |
 | `--border-width` | `1px` | Every border and divider |
 | `--focus-width` | `2px` | Focus ring width |
 | `--focus-offset` | `2px` | Focus ring offset |
-| `--indicator` | `2px` | Current nav item bar |
-| `--z-header` | `10` | Sticky toolbar; the skip link uses `calc(var(--z-header) + 1)` |
+| `--z-sticky` | `10` | Sticky column header inside a scrolling panel |
+| `--z-overlay` | `20` | Overlaid detail panel, shell alert; the skip link uses `calc(var(--z-overlay) + 1)` |
 | `--opacity-stale` | `0.6` | Previous results while a new request runs; a disabled control |
 
-Data pages use the full width of the data surface: there is no maximum content width. Prose keeps `--measure`.
+Data pages use the full width of the work area: there is no maximum content width. Prose keeps `--measure`.
 
 The page-specific tokens of the old system keep their names and values until each page story re-specifies them: `--chart-height` (`15rem`, `20rem` from `48rem` up), `--chart-line` (`2px`), `--bar-height` (`0.5rem`), `--bar-min` (`2px`), `--indent` (`0.75rem`), `--indent-cap` (`4`, `16` from `48rem` up).
 
-No shadows and no gradients. Depth comes from surface steps and 1 px hairlines.
+No gradients. Depth comes from the ground-to-panel step, the hairline and `--shadow-panel`.
 
-## Breakpoint and density
+## Breakpoints and density
 
-- One layout breakpoint: `60rem` (960 px). Below it is the narrow layout (phones, tablets in portrait, and a 1280 px desktop at 200% zoom, which is 640 CSS px). At or above it is the wide layout with the rail. Write CSS mobile first and add wide rules in `@media (min-width: 60rem)`.
-- Density follows the pointer, not the width: `@media (pointer: coarse)` raises `--control-h`, `--row-h` and `--tab-h` to 44 px. A desktop at 200% zoom keeps compact controls; a phone gets touch-size targets. The 24 px WCAG 2.2 minimum (2.5.8) holds everywhere: the smallest target is a 24 px row.
-- The layout works from 320 px wide and at 200% zoom with no horizontal page scroll. Long unbroken text (IDs, URLs, JSON) uses `overflow-wrap: anywhere`. A wide data table may scroll inside its own region, never the page.
+- One layout breakpoint: `60rem` (960 px). Below it is the phone layout (phones, tablets in portrait, and a 1280 px desktop at 200% zoom, which is 640 CSS px). At or above it is the desktop layout with the sidebar. Write CSS mobile first and add desktop rules in `@media (min-width: 60rem)`.
+- A second width, `80rem` (1280 px), applies only to the detail panel of #462: below it the detail panel overlays the row table; at or above it the detail panel is a column.
+- Density follows the pointer, not the width: `@media (pointer: coarse)` raises `--row-h`, `--control-h` and `--tab-h` to 44 px. A desktop at 200% zoom keeps compact controls; a phone gets touch-size targets. The 24 px WCAG 2.2 minimum (2.5.8) holds everywhere: the smallest target is a 24 px row.
+- The layout works from 320 px wide and at 200% zoom with no horizontal page scroll. Long unbroken text (IDs, URLs, JSON) uses `overflow-wrap: anywhere`. A wide table scrolls inside its own panel, never the page.
 
 ## Motion
 
-- `--duration-fast`: `120ms`. `--ease`: `cubic-bezier(0.2, 0, 0, 1)`.
-- Motion is limited to `background-color`, `color` and `border-color` transitions on hover and press of buttons, nav items and rows, at `--duration-fast` `--ease`. Nothing moves, scales or fades in. A state change restyles a row in place; it never moves the grid.
-- `@media (prefers-reduced-motion: reduce)`: `transition: none` on everything (one global rule).
-- The delayed reveal of "Checking your session…" (see `sign-in-and-shell.md`) is a `visibility` step, not motion, and stays under reduced motion.
+- `--duration-fast`: `120ms`. `--duration-panel`: `160ms`. `--ease`: `cubic-bezier(0.2, 0, 0, 1)`.
+- Hover and press of buttons, nav items, tabs and rows: `background-color`, `color` and `border-color` transitions at `--duration-fast` `--ease`.
+- The detail panel (#462) slides in when it is inserted: a CSS `@keyframes` from `translate: var(--space-2) 0; opacity: 0` to rest, at `--duration-panel` `--ease`. It closes with no animation. Nothing else moves, scales or fades.
+- `@media (prefers-reduced-motion: reduce)`: `transition: none` and `animation: none` on everything (one global rule), except the delayed reveal of "Checking your session…", which is a `visibility` step, not motion, and is exempted by its own rule.
 - Motion is CSS only. Svelte `transition:`, `in:`, `out:` and `animate:` directives are not used.
 
 ## Browser surfaces
 
 - `::selection`: `--color-accent-subtle` background, `--color-text` text.
-- `:root`: `accent-color: var(--color-accent)` (checkboxes, radios: the checked state is the control's own action color), `caret-color: var(--color-accent)` (the caret marks focus).
-- Scroll regions: `scrollbar-color: var(--color-border) transparent`.
-- Links: `--color-text`, underlined, `text-underline-offset: 0.15em`. Nav items are the only links without an underline. Links are told apart by the underline, not by color.
+- `:root`: `accent-color: var(--color-accent)` (checkboxes in facets), `caret-color: var(--color-text)`.
+- Scroll regions: `scrollbar-color: var(--color-border) transparent`; the sidebar uses `var(--color-chrome-hover) transparent`.
+- Links: `--color-text`, underlined, `text-underline-offset: 0.15em`. Nav items and tabs are the only links without an underline.
 
 ## CSP and markup rules
 
 The CSP is `default-src 'self'` with only the hashed bootstrap script (ADR 0033). These follow from it:
 
-- No `style=` attribute and no Svelte `style:` directive. State shows through classes, `[hidden]`, `aria-*` and `data-*` attributes styled in CSS.
+- No `style=` attribute and no Svelte `style:` directive. State shows through classes, `[hidden]`, `aria-*` and `data-*` attributes styled in CSS. Histogram bar heights (#462) therefore cannot be inline styles: draw the strip with uPlot (canvas) or with a fixed set of height classes; the Logs story decides.
 - No `<style>` in `<svelte:head>` and no compiler option that injects CSS at runtime (`css: "injected"`). Component `<style>` blocks are fine: the build extracts them to files.
-- No `{@html}`, no images or fonts by `data:` URL (`assetsInlineLimit: 0` already), no request to another host.
+- No `{@html}`, no images or fonts by `data:` URL, no request to another host.
 - `[hidden] { display: none !important; }` is global.
 - SvelteKit's `#svelte-announcer` gets the `.visually-hidden` declarations in the global stylesheet, so it stays available to screen readers, and the build removes its inline style (ADR 0035).
-- The global stylesheet (tokens, base, components below) is one file imported by the root layout. It is part of the first load, so keep it near its current size (about 10 KiB); the budget is 150 KiB for the first load and 300 KiB for all JS and CSS (#87 decision 4), enforced by `cargo test -p tinyobserve-telemetry-ui`.
-- No icons. The LED dot is a CSS `::before` circle, not an image.
+- The global stylesheet is one file imported by the root layout and is part of the first load; keep it near its current size (about 10 KiB). The budget is 150 KiB for the first load and 300 KiB for all JS and CSS (#87 decision 4), enforced by `cargo test -p tinyobserve-telemetry-ui`.
+- No icons. Dots are CSS `::before` circles.
 
 ## Components
 
-Shared primitives are global classes in the one global stylesheet, so pages stay consistent without a component per element. Pages add Svelte components for their own structures.
+Shared primitives are global classes in the one global stylesheet. Pages add Svelte components for their own structures.
 
 | Component | Markup | Spec |
 |---|---|---|
+| Panel | `<section class="panel">` or any element with `.panel` | `--color-panel` background, 1 px `--color-panel-border`, `--radius`, `--shadow-panel`, padding `--space-3`. A panel that scrolls (row table, facets) has `overflow: auto` and `min-height: 0`. Panels never nest. |
+| Toolbar | `<div class="page-head">` | A panel: see App shell, Toolbar. |
 | Primary button | `<button class="button-primary">` | `--color-accent` background, `--color-on-accent` text, `--weight-bold`, `--text-md`, height `--control-h`, inline padding `--space-3`, `--radius`, no visible border. Hover and active: `--color-accent-hover`. One per view. |
-| Secondary button | `<button class="button">` | `--color-bg` background, `--color-text` text, `--weight-medium`, 1 px `--color-border`, same size as primary. Hover: `--color-surface`. Active: `--color-surface-strong`. |
-| Rail button | `<button class="button-chrome">` | Transparent background, `--color-chrome-text` text, 1 px `--color-chrome-border`, `--weight-medium`, same size. Hover and active: `--color-chrome-hover` background. Only in the rail and the narrow top bar. |
+| Secondary button | `<button class="button">` | `--color-panel` background, `--color-text`, `--weight-medium`, 1 px `--color-border`, same size. Hover `--color-surface`, active `--color-surface-strong`. |
+| Sidebar button | `<button class="button-chrome">` | Styled as a nav item (see App shell): transparent, `--color-chrome-muted`, no border. Only in the sidebar and the phone top bar. |
 | Busy button | Any button with `aria-busy="true"` | Text changes to the busy label ("Signing in…"). The handler ignores presses while busy. Do not set `disabled`: it drops focus. No spinner. |
-| Field | `<div class="field">` with `<label>`, the control, optional `<p class="hint" id>` | Label above the control, `--text-sm`, `--weight-medium`, `--color-text`, gap `--space-1`. Hint `--text-sm`, `--color-text-muted`, linked with `aria-describedby`. Never a placeholder as the label. Field labels are sentence case, not silk-screen. |
-| Text input, select | `<input>`, `<select>` | Height `--control-h`, inline padding `--space-2`, `--color-bg` background, 1 px `--color-border`, `--radius`, `--text-md`. Data inputs (token, attribute keys, IDs) use `--font-mono`. |
+| Field | `<div class="field">` with `<label>`, the control, optional `<p class="hint" id>` | Label above the control, `--text-sm`, `--weight-medium`, `--color-text`, gap `--space-1`. Hint `--text-sm` `--color-text-muted`, linked with `aria-describedby`. Never a placeholder as the label. |
+| Text input, select | `<input>`, `<select>` | Height `--control-h`, inline padding `--space-2`, `--color-panel` background, 1 px `--color-border`, `--radius`, `--text-md`. Query, token, keys and IDs use `--font-mono` `--text-sm`. |
 | Field error | `<p class="field-error" id role="alert">` after the control | Always rendered, empty when there is no error, so filling it is announced. `--text-sm`, `--color-danger`. Text starts with "Error: ". On error the control gets `aria-invalid="true"`, a `--color-danger` border, and the error id in `aria-describedby`. To repeat the same error, clear the text first, then set it. |
-| Notice | `<div class="notice">` | Neutral information. `--color-surface` background, 1 px `--color-divider`, `--radius`, padding `--space-1` `--space-2`, `--text-md`, `--leading`, max width `--measure`. |
-| Error panel | `<div class="error-panel" role="alert">` with `<h2 tabindex="-1">`, one `<p>`, optional button | `--color-danger-subtle` background, 1 px `--color-danger` border on all sides, `--radius`, padding `--space-3`, gap `--space-2`, max width `--measure`. Heading `--text-md` `--weight-bold` `--color-text`. |
-| Status line | `<p class="status" role="status">` | Polite live region for loading and result counts. `--text-sm`, `--color-text-muted`. One per page, in the toolbar or directly under it. |
-| Silk-screen label | `<span class="label">`, `<th scope="col">` | See Typography. Column headers are left aligned, numbers right aligned, height `--row-h`, 1 px `--color-divider` bottom border. |
-| LED state | `<span class="led led-warn">WARN</span>` | See LED state below. |
-| Data row | Page-defined (`<li>`, `<tr>`, `<summary>`) | Min height `--row-h`, padding `0` `--space-2` (cells), `--text-sm`, `--leading-tight`, items centered vertically, 1 px `--color-divider` bottom border. First column is time, in `--font-mono`, fixed width. Hover `--color-surface`. Open `--color-surface`. Selected `--color-accent-subtle` plus `aria-selected` or `aria-current`. No colored side border. A state change restyles the row in place: no column changes width. |
+| Notice | `<div class="notice">` | Neutral information inside a panel. `--color-surface` background, no border, `--radius`, padding `--space-2` `--space-3`, `--text-md`, `--leading`, max width `--measure`. |
+| Error panel | `<div class="error-panel" role="alert">` with `<h2 tabindex="-1">`, one `<p>`, optional button | `--color-danger-subtle` background, 1 px `--color-danger` border, `--radius`, padding `--space-3`, gap `--space-2`, max width `--measure`. Heading `--text-md` `--weight-bold` `--color-text`. |
+| Status line | `<p class="status" role="status">` | Polite live region for loading and result counts. `--text-sm`, `--color-text-muted`. One per page. |
+| Column label | `<span class="label">`, `<th scope="col">` | See Typography. Left aligned, numbers right aligned. |
+| Severity | `<span class="sev sev-warn">WARN</span>` | See Severity. |
+| Data row | Page-defined (`<tr>`, `<li>`) | See Row table. |
 | Visually hidden | `.visually-hidden` | `position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;` |
-| Skip link | `<a class="skip-link" href="#content">` | Visually hidden until focused. On focus: fixed at `--space-1` from the top-left, `z-index: calc(var(--z-header) + 1)`, `--color-bg` background, `--color-text` text, 1 px `--color-border`, `--radius`, height `--control-h`, inline padding `--space-3`, focus ring in `--color-chrome-accent` (it sits over the rail). |
-| Focus target | `[tabindex="-1"]` (headings, status, `<main>`) | No focus ring when focused from script: `[tabindex="-1"]:focus { outline: none; }`. |
+| Skip link | `<a class="skip-link" href="#content">` | Visually hidden until focused. On focus: fixed at `--space-2` from the top-left, `z-index: calc(var(--z-overlay) + 1)`, `--color-panel` background, `--color-text`, 1 px `--color-border`, `--radius`, `--shadow-overlay`, height `--control-h`, inline padding `--space-3`. |
+| Focus target | `[tabindex="-1"]` (headings, `<main>`) | No ring when focused from script: `[tabindex="-1"]:focus { outline: none; }`. |
 
 Every interactive element has these states:
 
-- Focus: `:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }`. Never remove it without this replacement. The rail (`.shell-header`) sets `--color-focus: var(--color-chrome-accent)` so the ring shows on graphite.
+- Focus: `:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }`, the same in the sidebar and the work area. Never remove it without this replacement. Rows and tabs draw it inside (`outline-offset: calc(-1 * var(--focus-width))`) because their container clips the outside.
 - Hover and active: as in the table, through `--duration-fast` color transitions only.
 - Disabled: avoid. Prefer a working control that explains what is wrong when used, or a busy label. If a control must be disabled, use the `disabled` attribute and `opacity: var(--opacity-stale)`.
-- Loading: the status line says so. Previous results stay at `--opacity-stale` with `aria-busy="true"` on their container. No spinner in the middle of content.
-
-## LED state
-
-State is a dot plus a word, so color is never the only cue.
-
-- `.led`: `display: inline-flex; align-items: center; gap: var(--space-1)`, `--leading-tight`. `::before` is the dot: empty content, `--led-size` square, `border-radius: 50%`, `background: currentColor`, `flex: none`.
-- The modifier sets `color`, so the dot and the word share it: `.led-ok` `--color-ok`, `.led-info` `--color-sev-info`, `.led-warn` `--color-sev-warn` + `--weight-bold`, `.led-error` `--color-sev-error` + `--weight-bold`, `.led-low` `--color-sev-low`.
-- Every state color passes 4.5:1 as text and 3:1 as a dot on `--color-bg`, `--color-surface`, `--color-surface-strong` and `--color-accent-subtle` (table above).
-- LED colors are for state only. Nothing decorative uses them.
+- Loading: the status line says so. Previous results stay at `--opacity-stale` with `aria-busy="true"` on their container. No spinner.
 
 ## Severity
 
-Severity is an LED state with an uppercase word in `--font-mono` `--text-xs`: `<span class="led sev led-error">ERROR</span>`. `.sev` gives the cell a fixed width of `calc(var(--led-size) + var(--space-1) + 5ch)`, so the column never changes width between rows.
+Severity and state are a dot plus a word, so color is never the only cue.
 
-| `severity_number` | Word | Style |
-|---|---|---|
-| 0 | `severity_text` in uppercase, cut to 5 characters, or `UNSET` when empty | `.led-low` |
-| 1 to 4 | `TRACE` | `.led-low` |
-| 5 to 8 | `DEBUG` | `.led-low` |
-| 9 to 12 | `INFO` | `.led-info` |
-| 13 to 16 | `WARN` | `.led-warn` |
-| 17 to 20 | `ERROR` | `.led-error` |
-| 21 to 24 | `FATAL` | `.led-fatal`: `--color-sev-error` background, `--color-on-sev-error` text and dot, `--weight-bold`, inline padding `--space-1`, `--radius-sm` |
+- `.sev`: `display: inline-flex; align-items: center; gap: var(--space-2)`, `--text-md`, `--color-text`, `--leading-tight`, `white-space: nowrap`. `::before` is the dot: empty content, `--dot-size` square, `border-radius: 50%`, `flex: none`, background set by the modifier.
+- In a table, the severity column has a fixed width of `calc(var(--dot-size) + var(--space-2) + 6ch)`, so it never changes width between rows.
+- The word comes from the data in uppercase. It is never recolored.
 
-The ranges are the OpenTelemetry severity numbers and match the `min_severity` values of the search API.
+| `severity_number` | Word | Class | Dot |
+|---|---|---|---|
+| 0 | `severity_text` in uppercase, cut to 5 characters, or `UNSET` when empty | `.sev-debug` | `--color-sev-debug` |
+| 1 to 4 | `TRACE` | `.sev-debug` | `--color-sev-debug` |
+| 5 to 8 | `DEBUG` | `.sev-debug` | `--color-sev-debug` |
+| 9 to 12 | `INFO` | `.sev-info` | `--color-sev-info` |
+| 13 to 16 | `WARN` | `.sev-warn` | `--color-sev-warn` |
+| 17 to 20 | `ERROR` | `.sev-error`, word `--weight-bold` | `--color-sev-error` |
+| 21 to 24 | `FATAL` | `.sev-fatal`: the word is a badge, `--color-danger` fill, `--color-on-danger` text, `--weight-bold`, inline padding `--space-1`, `--radius-sm` | `--color-sev-error` |
+
+The ranges are the OpenTelemetry severity numbers and match the `min_severity` values of the search API. A non-severity state (a span error, a Dashboard threshold) uses the same markup with `.sev-error`, `.sev-warn` or `.sev-ok` (`--color-ok`) and a word such as "OK", "Warn", "Critical".
 
 ## App shell
 
-The root layout renders the shell around every signed-in page. The sign-in, session-check and session-check-failed views use the same chrome with the wordmark only. States, copy and focus are in `sign-in-and-shell.md`.
+The root layout renders the shell around every signed-in page. Before sign-in the sidebar (desktop) or the top bar (phone) holds the wordmark only. States, copy and focus are in `sign-in-and-shell.md`.
 
 ```html
 <a class="skip-link" href="#content">Skip to content</a>
@@ -275,96 +318,155 @@ The root layout renders the shell around every signed-in page. The sign-in, sess
   </nav>
   <button type="button" class="button-chrome">Sign out</button>
 </header>
-<div class="shell-alert" role="alert"></div>   <!-- sign-out failure only -->
+<div class="shell-alert" role="alert" hidden></div>
 <main id="content" class="page" tabindex="-1">
   <div class="page-head"><h1 tabindex="-1">Logs</h1> [page controls] </div>
-  page content
+  [page panels]
 </main>
 ```
 
-The `<header>` stays a `<header>` in both layouts: it is the site banner (wordmark, navigation, Sign out), so `<aside>` (complementary) would be the wrong landmark. The wordmark is text only; the favicon image is not repeated in it.
+The `<header>` is the banner landmark in both layouts (wordmark, navigation, Sign out), so it is not an `<aside>`. The wordmark is text only, not a link.
 
-### Wide (60rem and up)
+### Desktop (60rem and up)
 
 ```
-+-------------+------------------------------------------------------------------+
-| tinyobserve | Logs                                      [page controls, right] |  36 px: wordmark cell | toolbar
-|-------------|------------------------------------------------------------------|  both bottom edges line up
-|#Logs        | 12:04:01.123  * ERROR  checkout  payment declined                |  24 px rows
-| Metrics     | 12:04:00.982  * INFO   api       GET /orders 200                 |
-| Traces      | ...                                                              |
-| Dashboards  |                                                                  |
-|             |                                                                  |
-|             |                                                                  |
-|[ Sign out ] |                                                                  |
-+-------------+------------------------------------------------------------------+
-  176 px rail     data surface (full width)
+x: 0        200 212                                                      W-12  W
+   +---------+-------------------------------------------------------------+
+   |         |                                                             |  12
+   |tinyobs. | +---------------------------------------------------------+ |
+   |         | | Logs   [query ...........................] [range] [Go] | |  44 toolbar panel
+   |#Logs####| +---------------------------------------------------------+ |
+   | Metrics |                                                             |   8 gap
+   | Traces  | +---------------------------------------------------------+ |
+   | Dashbo. | | page panels                                             | |
+   |         | |                                                         | |
+   |         | +---------------------------------------------------------+ |
+   |Sign out |                                                             |  12
+   +---------+-------------------------------------------------------------+
 ```
 
-- Rail (`.shell-header`): `position: fixed`, `inset-block: 0`, `inset-inline-start: 0`, width `--rail-w` (border included), `--color-chrome` background, 1 px `--color-chrome-hover` end border, `display: flex; flex-direction: column`, `overflow-y: auto`, block-end padding `--space-2`. `body` gets `padding-inline-start: var(--rail-w)`, so the alert and `<main>` start at the rail's edge.
-- Wordmark cell: height `--toolbar-h`, inline padding `--space-3`, 1 px `--color-chrome-hover` bottom border, "tinyobserve" in `--font-sans`, `--text-md`, `--weight-bold`, `--color-chrome-text`, centered vertically. Plain text, not a link (Logs is one item away).
-- Nav: a column with no gap and block padding `--space-2`. Each link fills the rail width, height `--control-h`, inline padding `--space-3`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline, `border-inline-start: var(--indicator) solid transparent`. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-chrome-hover` background, `--color-chrome-text`, `--weight-bold`, and the start border in `--color-chrome-accent`. The bold weight and the background are the cues that do not rely on the accent.
-- Sign out: rail button at the bottom (`margin-block-start: auto`), inline margin `--space-2`, so it is 160 px wide.
-- The nav focus ring is drawn inside the link (`outline-offset: calc(-1 * var(--focus-width))`) so the rail edge does not clip it.
+- Sidebar (`.shell-header`): `position: fixed`, `inset-block: 0`, `inset-inline-start: 0`, width `--sidebar-w`, `--color-chrome`, `display: flex; flex-direction: column`, padding `--space-3` block and `--space-2` inline, `overflow-y: auto`. No border: the slate against the ground is the edge in both themes.
+- Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
+- Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
+- Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
+- Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `height: 100dvh`, padding `--space-3`, gap `--space-2`, `overflow-y: auto`. The toolbar is `flex: none`; the page's main panel takes the remaining height (`flex: 1; min-height: 0`) and scrolls inside, so the toolbar never scrolls away. If a short window cannot fit the panels, `<main>` itself scrolls.
+- At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
 
-### Narrow (below 60rem, including 320 px phones)
+### Phone (below 60rem, including 320 and 390 px)
 
 ```
 +------------------------------------+
-| tinyobserve            [Sign out]  |  40 px top bar, --color-chrome
-+------------------------------------+  1 px --color-chrome-hover
-|  Logs  | Metrics | Traces | Dashbo.|  32 px tabs (44 px coarse), 4 equal cells
-|  ====  |         |        |        |
-+------------------------------------+
-| Logs        [page controls, wrap]  |  toolbar
-| content                            |
+| tinyobserve              Sign out  |  44 top bar, --color-chrome
++--------+--------+--------+---------+
+|  Logs  | Metrics| Traces |Dashboards  32 tabs (44 coarse), 4 equal cells
+|########|        |        |         |  current cell: accent fill
++--------+--------+--------+---------+
+| 8                                  |
+| +--------------------------------+ |
+| | Logs                           | |  44 toolbar panel
+| +--------------------------------+ |
+| +--------------------------------+ |  8 gap
+| | page panels, one column        | |
 ```
 
-- The header is in normal flow, not fixed or sticky (screen height matters more than reach on a phone). Grid areas `"wordmark signout" "nav nav"`, columns `1fr auto`, `--color-chrome` background.
-- Row 1: height `--header-h`. Wordmark inline padding `--space-3`. Sign out (28 px, or 44 px coarse) with inline end margin `--space-2`. With a coarse pointer the row grows to fit the 44 px button.
-- Tabs: `display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr))`, 1 px `--color-chrome-hover` top border. Each link fills its cell, centered text, height `--tab-h`, `--text-sm`, inline padding `--space-1`, `border-block: var(--indicator) solid transparent`. Current: bottom border `--color-chrome-accent`, `--color-chrome-text`, `--weight-bold`, `--color-chrome-hover` background. At 320 px this gives four 80 px cells in one row, and "Dashboards" in bold 12 px fits. With a larger text size the cells wrap to two rows instead of overflowing. No hamburger menu.
-- All four labels are written out ("Dashboards" too); the sketch abbreviates for width only.
+- The header is in normal flow (not fixed or sticky). Grid areas `"wordmark signout" "nav nav"`, columns `1fr auto`, `--color-chrome`.
+- Top bar: height `--toolbar-h` (44 px). Wordmark with inline padding `--space-3`. Sign out on the right, height `--control-h`, inline margin-end `--space-2`, styled as a nav item. With a coarse pointer it is 44 px and fills the bar.
+- No menu button. The contract's phone sketch names a menu, but the four pages fit one tab row at 320 px and Sign out fits in the top bar, so a menu would hide one item behind an extra tap. The tab row is the menu.
+- Tabs: `display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr))`, 1 px `--color-chrome-hover` top border. Each link fills its cell: centered text, height `--tab-h`, `--text-sm`, `--weight-medium`, inline padding `--space-1`, `--color-chrome-muted`. Hover: `--color-chrome-hover`, `--color-chrome-text`. Current: `--color-accent` fill, `--color-on-accent`, `--weight-bold`, the same cue as the desktop sidebar. Focus ring inside the cell. At 320 px the cells are 80 px and "Dashboards" in bold 12 px fits; at 390 px they are 97.5 px. A larger text size wraps the cells to two rows instead of overflowing.
+- Work area: `<main class="page">` is a flex column with padding `--space-2`, gap `--space-2`, normal document scroll, no fixed height. At 320 px panels are 304 px wide; at 390 px, 374 px.
 
-### Toolbar and content
+### Toolbar
 
-- `<main id="content" class="page" tabindex="-1">`: no padding of its own, full width of the data surface. Children after the toolbar are inset by `--space-3` inline and separated by `--space-3`; the last one has `--space-3` below it.
-- Toolbar (`.page-head`): a flex row that wraps, `justify-content: space-between`, `align-items: center`, column gap `--space-2`, row gap `--space-1`, `min-height: var(--toolbar-h)`, padding `--space-1` `--space-3` (a 28 px control plus 4 px above and below makes 36 px), `--color-bg` background, 1 px `--color-divider` bottom border. Left: the page `<h1>` (`--text-xl`, `--weight-bold`, `tabindex="-1"`). Right: the page's main controls (filled in by page stories). In narrow, the controls wrap under the heading.
-- Wide: the toolbar is sticky (`position: sticky; top: 0; z-index: var(--z-header)`), so the page controls stay in reach while rows scroll. Narrow: not sticky.
-- The toolbar height is a minimum: a long heading wraps and the toolbar grows. Nothing in it is cut or overflows.
-- Every page has a visible `<h1>`.
+- `.page-head` is a panel: `--color-panel`, 1 px `--color-panel-border`, `--radius`, `--shadow-panel`. Flex row that wraps, `align-items: center`, column gap `--space-2`, row gap `--space-1`, `min-height: var(--toolbar-h)`, padding `--space-1` `--space-3`.
+- Order, left to right: the page `<h1>` (`--text-xl`, `--weight-bold`, `tabindex="-1"`, margin-inline-end `--space-2`), the query field (`flex: 1`, `min-width: 12rem`, `--font-mono` `--text-sm`), the time range select, the primary button. Page stories add the controls; a page without a query field puts its controls after the title, right-aligned (`margin-inline-start: auto` on the first control).
+- On phones the controls wrap under the title; the query field takes the full row.
+- The toolbar height is a minimum: a long title wraps and the toolbar grows. Nothing in it is cut or overflows. It is not sticky: on desktop the frame keeps it in view, on phones screen height matters more.
+- Every page has a visible `<h1>` in the toolbar.
 
-## How the pages use the system
+## Page panels
 
-These are constraints for the page stories, not page designs.
+These panels are specified here so every page inherits them. All are built in #462 (Logs); Traces and Metrics reuse them where they fit.
 
-- **Logs**: the filter form is the toolbar controls (fields `--control-h`, gap `--space-2`). Results are 24 px data rows: time first (`--font-mono` `--text-sm`, fixed width), severity LED, service in `--text-sm` sans, body in `--font-mono`. Column headers are silk-screen labels. An open row shows its details panel on `--color-surface-strong`. "Load older logs" is a secondary button. Loading keeps old rows at `--opacity-stale`.
-- **Metrics**: form controls as on Logs. The chart sits on `--color-bg` in a 1 px `--color-divider` box with `--radius`, lines in `--color-series-1` to `-8` at `--chart-line`, grid in `--color-grid`, axis text `--text-xs` `--color-text-muted` with tabular figures. uPlot comes from npm (1.6.32) inside a Svelte component; its stylesheet is a file, never injected. Legend and value table use data rows and silk-screen column headers.
-- **Traces**: result rows are data rows. Waterfall bars are `--bar-height` tall in `--color-series-1` (not the accent), errors in `--color-sev-error` and marked with the ERROR LED. Durations use tabular figures. A selected row uses the data-row selected style.
-- **Dashboards**: Panels are hairline boxes (1 px `--color-divider`, `--radius`, padding `--space-2`) in a grid with `--space-2` gaps, one column in narrow. Panel titles are silk-screen labels. No cards inside cards. Value tiles use `--text-value` in `--font-mono` and an LED state (`.led-ok`, `.led-warn`, `.led-error`) for levels, always with a word.
+### Desktop arrangement of the Logs page (built in #462)
+
+```
++------------------------------------------------------------------------+
+| toolbar panel                                                    44    |
++------------------------------------------------------------------------+
+| histogram strip panel: "2,199 logs · 37 errors", bars 64 px            |
++-------------+------------------------------------------+---------------+
+| facets      | row table                                | detail        |
+| 200         | flex 1                                   | 320, on demand|
++-------------+------------------------------------------+---------------+
+   all gaps 8 px
+```
+
+Below the toolbar: the histogram strip at full width, then a row of facets, row table and (when a row is selected) detail. The bottom row takes the remaining height and each of its panels scrolls inside itself.
+
+### Facets (built in #462)
+
+- `<aside class="panel facets" aria-label="Filters">`, width `--facets-w`, `flex: none`.
+- Groups stack with gap `--space-3`. Each group is a `<fieldset>` with no border, its `<legend>` a column label (`.label`), margin-block-end `--space-1`.
+- Each value is a `<label>` row: `display: flex; align-items: center; gap: var(--space-2)`, min height `--row-h`, a checkbox (native, `accent-color` gives the accent), the value in `--text-md` (`flex: 1`, ellipsis), the count in `--font-mono` `--text-sm` `--color-text-muted` right aligned. Hover: `--color-surface`, `--radius`.
+- Phone: facets become a `<details class="panel">` with `<summary>` "Filters" above the row table, closed by default.
+
+### Histogram strip (built in #462)
+
+- A full-width panel. First line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the strip's accessible text. Below it the bar area, `--histogram-h` tall, `aria-hidden="true"`.
+- Bars: one per time bucket, gap 2 px, top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bucket sits on top in `--color-sev-error`.
+- The strip is a summary, not a control, in this direction. Selecting a range by dragging is out of scope until a story asks for it.
+
+### Row table (built in #462)
+
+- `<section class="panel rows-panel">` with `padding: 0 var(--space-2)`, `overflow: auto`, holding a `<table>` with `border-collapse: collapse` and `width: 100%`.
+- Header row: `<th scope="col">` column labels, height `--row-h`, sticky to the top of the panel (`position: sticky; top: 0; z-index: var(--z-sticky)`, `--color-panel` background).
+- Rows: min height `--row-h`, cells padding `0 var(--space-2)`, `white-space: nowrap`, 1 px `--color-divider` bottom border, `--leading-tight`, items centered vertically.
+- Columns: Time (`--font-mono` `--text-sm`, fixed width, same format on every page), Level (the severity cell), Service (`--text-md`), Message (`--text-md`, takes the rest, ellipsis on overflow).
+- Hover: `--color-surface`. Selected: `--color-accent-subtle` plus `aria-selected="true"`. No colored side border. A state change restyles the row in place; no column changes width.
+- Rows are focusable in one roving tab stop; Up and Down move, Enter opens the detail panel. The focus ring is drawn inside the row.
+
+### Detail panel (built in #462)
+
+- `<aside class="panel detail" aria-labelledby="detail-title">`, width `--detail-w`, `flex: none`, shown when a row is selected. It slides in (see Motion).
+- Content: a head line in `--font-mono` `--text-sm` `--color-text-muted` (time · severity · service), the message as `<h2 id="detail-title" tabindex="-1">` in `--text-md` `--weight-bold` with `overflow-wrap: anywhere`, a secondary "Close" button at the top right, then the attributes as a two-column table: keys `--font-mono` `--text-sm` `--color-text-muted`, values `--text-sm`, rows min `--row-h`.
+- Escape or "Close" closes it and returns focus to the row. Opening moves focus to its heading.
+- Desktop at 80rem and up: a column to the right of the row table. Desktop below 80rem: it overlays the right edge of the row table (`position: absolute` in the bottom row, `inset-block: 0`, `inset-inline-end: 0`, `z-index: var(--z-overlay)`, `--shadow-overlay`), so the table keeps its width. Phone: a full-width panel after the row table.
+
+## How the other pages use the system
+
+Constraints for the page stories, not page designs.
+
+- **Metrics**: toolbar holds the metric field, aggregation, time range and the primary button. The chart is a panel; lines in `--color-series-1` to `-8` at `--chart-line`, grid `--color-grid`, axis text `--text-xs` `--color-text-muted` with tabular figures. uPlot comes from npm inside a Svelte component; its stylesheet is a file, never injected. Legend and value table are row tables.
+- **Traces**: results are a row table. The waterfall is a panel; bars are `--bar-height` tall in `--color-series-1` (not the accent), error spans in `--color-sev-error` and marked with the ERROR severity word. The span detail reuses the detail panel.
+- **Dashboards**: Panels are `.panel` in a grid with `--space-2` gaps, one column on phones. Panel titles are column labels. Value tiles use `--text-value` in `--font-mono` and a state dot with a word.
 
 ## Tokens from older specs
 
-The page specs (`logs-page.md`, `metrics-page.md`, `traces-page.md`, `dashboards-page.md`) were written against the pre-Svelte tokens, and round 1 of #461 changed some again. Where they conflict, this file wins:
+The page specs (`logs-page.md`, `metrics-page.md`, `traces-page.md`, `dashboards-page.md`) were written against the pre-Svelte tokens, and rounds 1 and 2 of #461 changed some again. Where they conflict, this file wins:
 
 | Old | Now |
 |---|---|
-| `--text-base` (1rem, body and inputs), round-1 `--text-md` 14 px | `--text-md` 13 px |
-| `--text-small` | `--text-sm` 12 px (data, errors, hints) or `--text-xs` 11 px (silk-screen labels, severity words) |
+| `--text-base` (1rem), round-1 `--text-md` 14 px | `--text-md` 13 px |
+| `--text-small` | `--text-sm` 12 px (mono data, errors, hints) or `--text-xs` 11 px (column labels) |
 | `--text-title` (1.25rem), round-1 `--text-xl` 18 px | `--text-xl` 15 px |
-| `--target` (44 px everywhere), round-1 `--control-h` 32 px | `--control-h` 28 px for controls, `--row-h` 24 px for rows, `--tab-h` 32 px for narrow tabs; 44 px only with a coarse pointer |
-| `--radius` 0.375rem, round-1 0.25rem | `--radius` 3 px, `--radius-sm` 2 px |
-| `--color-border` as divider | `--color-divider`. `--color-border` stays for control borders |
-| `--content-max` (72rem, round-1 120rem) | Removed: data uses the full width of the data surface |
-| `--header-h` 3rem (round-1 header bar) | `--header-h` 2.5rem, the narrow top bar only. Wide uses `--rail-w` and `--toolbar-h` |
+| `--target` (44 px everywhere), round-1 `--control-h` 32 px | `--control-h` 28 px, `--row-h` 24 px, `--tab-h` 32 px; 44 px only with a coarse pointer |
+| `--radius` 0.375rem, round-1 0.25rem, round-2 3 px | `--radius` 6 px, `--radius-sm` 2 px |
+| `--color-bg` as the data surface (white) | `--color-bg` is the ground; panels and inputs use `--color-panel` |
+| `--color-border` as divider | `--color-divider` inside panels, `--color-panel-border` for panel edges. `--color-border` stays for control borders |
+| `--content-max` | Removed: data uses the full width of the work area |
+| `--header-h`, round-2 `--rail-w` 176 px | `--toolbar-h` 44 px (phone top bar too) and `--sidebar-w` 200 px |
+| Round-2 `--color-chrome-accent`, `--color-chrome-border`, `--indicator` | Removed: current nav item and tab are accent fills; focus is `--color-focus` everywhere |
 | `--color-accent` for links, link-styled buttons, the pressed metric-cell button | `--color-text` with an underline. The pressed state keeps `--weight-bold`, no underline and `aria-pressed` |
 | `--color-accent` for waterfall bars | `--color-series-1` |
-| `--color-accent` 2 px bottom border on the current nav link | `--color-chrome-accent` start border (wide) or bottom border (narrow tabs), in the rail |
+| Accent bottom border on the current nav link | Accent fill on the current nav item (sidebar) or tab (phone) |
 | Selected row with an inset accent side border | `--color-accent-subtle` background plus `aria-selected` |
-| Severity as colored text only (`.sev .sev-error`) | LED state: `.led .sev .led-error`, dot plus word |
-| `--leading` 1.45 | `--leading` 1.5, rows use `--leading-tight` |
+| Severity as colored text (`.sev .sev-error`), round-2 `.led` classes | Dot plus word in `--color-text`: `.sev .sev-error` |
+| Round-2 `--color-sev-low`, `--led-size` | `--color-sev-debug`, `--dot-size` 7 px |
+| "No shadows" | `--shadow-panel` on panels |
 | Error panel 2 px left border | 1 px border on all sides, `--color-danger-subtle` background |
-| "No animation and no transition" | Color transitions only, see Motion |
-| Visually hidden page `<h1>`, round-1 header bar | Visible page `<h1>` in the toolbar |
+| "No animation and no transition" | Color transitions and the detail slide-in only, see Motion |
+| Visually hidden page `<h1>` | Visible page `<h1>` in the toolbar |
+| Sticky toolbar (round 2) | Not sticky; the desktop frame keeps it in view |
 | Breakpoint `48rem` | `60rem` |
 
 ## Accessibility rules
@@ -376,16 +478,20 @@ The floor for every screen (WCAG 2.2 AA):
 3. Targets are at least 24 px, and 44 px with a coarse pointer (`--control-h`, `--row-h`, `--tab-h`).
 4. Each view has one `<h1>`. The document `<title>` is "<View> · tinyobserve".
 5. Status changes go to the one `role="status"` region. Failures go to a `role="alert"` region or move focus to the error.
-6. Never convey meaning by color alone. Errors start with "Error: ", states and severities have words next to their LED, the current nav item is bold on a lighter cell, links are underlined.
+6. Never convey meaning by color alone. Errors start with "Error: ", severities and states have a word next to the dot, the current nav item is bold as well as filled, links are underlined.
 7. No horizontal page scroll at 320 px or at 200% zoom.
-8. Contrast meets the table above in both themes. 11 px silk-screen labels still need 4.5:1: use `--color-text-muted` or stronger.
+8. Contrast meets the tables above in both themes. 11 px column labels still need 4.5:1: use `--color-text-muted` or stronger.
 9. `<meta name="viewport" content="width=device-width, initial-scale=1">`. Never block zoom.
 10. `<html lang="en">`.
 
 ## Writing
 
-- Plain words, short sentences, sentence case ("Load older logs", not "Load Older Logs"). Silk-screen labels are uppercased by CSS only; the source text stays sentence case, so screen readers read words, not letters.
-- Buttons name the action: "Search", "Sign in", "Sign out", "Try again".
+- Plain words, short sentences, sentence case ("Load older logs"). Column labels are uppercased by CSS only; the source text stays sentence case, so screen readers read words, not letters.
+- Buttons name the action: "Search", "Sign in", "Sign out", "Try again", "Close".
 - Errors say what failed and what to do next.
 - Busy labels end with the "…" character: "Signing in…", "Loading…".
 - No em dash character anywhere in the UI text.
+
+## Open questions
+
+- `--color-ok` (green) is not in the direction contract, which lists only red, amber, indigo and grey. The Dashboard thresholds need an "ok" level. Non-blocking for #461 (no page renders it); the dashboards story confirms it with the PO or uses a grey dot with the word "OK".
