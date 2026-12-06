@@ -36,6 +36,7 @@ jobs:
             exit 1
           fi
       - name: A missing UI bundle warns, or fails when required
+        shell: bash
         run: |
           env -u TINYOBSERVE_REQUIRE_UI cargo check -p tinyobserve-telemetry-ui --locked 2>&1 | tee ui-check.log
           grep -qF 'UI bundle not built' ui-check.log
@@ -43,7 +44,7 @@ jobs:
             echo "a missing UI bundle did not fail the build" >&2
             exit 1
           fi
-          grep -qF TINYOBSERVE_REQUIRE_UI ui-req.log
+          grep -qF 'UI bundle missing and TINYOBSERVE_REQUIRE_UI is set' ui-req.log
       - name: Build the UI bundle
         run: scripts/ui-bundle.sh
       - name: Format
