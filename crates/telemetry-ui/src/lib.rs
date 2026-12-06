@@ -225,6 +225,7 @@ mod tests {
             );
         }
         assert_eq!(bootstrap_hash(b"<p>x</p>").unwrap(), None);
+        assert_eq!(bootstrap_hash(b"<p><script x").unwrap(), None);
     }
 
     #[test]

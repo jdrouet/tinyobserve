@@ -43,10 +43,7 @@ fn asset_csp(script_hashes: &str) -> HeaderValue {
     HeaderValue::from_str(&format!(
         "default-src 'self'; script-src 'self'{sources}; {tail}"
     ))
-    .unwrap_or_else(|_| {
-        HeaderValue::from_str(&format!("default-src 'self'; script-src 'self'; {tail}"))
-            .expect("static policy is valid")
-    })
+    .expect("CSP hash sources are base64 in quotes")
 }
 
 mod mcp;
