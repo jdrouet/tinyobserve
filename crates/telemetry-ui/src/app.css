@@ -367,6 +367,10 @@ input[aria-invalid="true"] {
   font-weight: var(--weight-bold);
 }
 
+.shell-nav a[aria-current="page"]:focus-visible {
+  outline-color: var(--color-chrome-text);
+}
+
 .shell-alert {
   position: fixed;
   inset-block-end: var(--space-2);
@@ -493,6 +497,14 @@ main:not(.page) {
 
   .shell-nav a:focus-visible {
     outline-offset: var(--focus-offset);
+  }
+
+  .shell-nav a[aria-current="page"]:focus-visible {
+    outline-color: var(--color-focus);
+  }
+
+  .shell-header .button-chrome {
+    padding-inline: calc(var(--space-3) - var(--border-width));
   }
 
   .shell-alert {

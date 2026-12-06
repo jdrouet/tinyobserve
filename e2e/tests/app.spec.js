@@ -371,6 +371,20 @@ test("Focus rings are the indigo focus color in the sign-in panel and the sideba
   expect(await ring(link)).toEqual(["rgb(91, 108, 240)", "2px"]);
 });
 
+test("The current phone tab rings in the chrome text color, the others in the focus color", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await signedIn(page);
+  const ring = (locator) => locator.evaluate((el) => getComputedStyle(el).outlineColor);
+  await page.locator("a.skip-link").focus();
+  await page.keyboard.press("Tab");
+  const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+  await expect(links.first()).toBeFocused();
+  expect(await ring(links.first())).toBe("rgb(255, 255, 255)");
+  await page.keyboard.press("Tab");
+  await expect(links.nth(1)).toBeFocused();
+  expect(await ring(links.nth(1))).toBe("rgb(91, 108, 240)");
+});
+
 test.describe("coarse pointer", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 800 } });
 

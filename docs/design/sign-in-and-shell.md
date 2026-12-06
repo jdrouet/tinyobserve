@@ -145,7 +145,7 @@ Phone (320 x 640): top bar y 0 to 44 (wordmark, Sign out 28 px on the right); ta
 | Rest | `--color-chrome-muted` text, `--weight-medium`, transparent | same |
 | Hover | `--color-chrome-hover` background, `--color-chrome-text` | same |
 | Current (`aria-current="page"`, links only) | `--color-accent` fill, `--color-on-accent` text, `--weight-bold`, `--radius` | `--color-accent` fill of the whole cell, `--color-on-accent`, `--weight-bold` |
-| Focus | 2 px `--color-focus` ring, 2 px outside the item, on the slate | 2 px `--color-focus` ring inside the cell |
+| Focus | 2 px `--color-focus` ring, 2 px outside the item, on the slate | 2 px `--color-focus` ring inside the cell; the current tab's ring uses `--color-chrome-text`, because `--color-focus` is invisible on the accent fill |
 | Busy (Sign out only) | Label "Signing out…", `aria-busy="true"`, presses ignored | Top bar Sign out, same |
 
 ## States
