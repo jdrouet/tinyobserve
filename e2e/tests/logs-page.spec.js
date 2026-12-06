@@ -707,9 +707,26 @@ for (const again of [false, true]) {
       open();
     }
     await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
-    await expect(page).toHaveURL(/\/metrics$/);
+    await expect(page).toHaveURL(/\/metrics\?range=1h$/);
   });
 }
+
+test("the time range carries into the other pages' links", async ({ page }) => {
+  await signIn(page, "/");
+  const link = (name) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true });
+  const hrefs = () => Promise.all(["Logs", "Metrics", "Traces", "Dashboards"].map((name) => link(name).getAttribute("href")));
+
+  await field(page, "Time range").selectOption("6h");
+  await expect(link("Metrics")).toHaveAttribute("href", "/metrics?range=6h");
+  expect(await hrefs()).toEqual(["/", "/metrics?range=6h", "/traces?range=6h", "/dashboards"]);
+
+  await field(page, "Time range").selectOption("custom");
+  await field(page, "From").fill("2026-01-02T10:00:00");
+  await field(page, "To").fill("2026-01-02T11:00:00");
+  const query = "range=custom&from=2026-01-02T10%3A00&to=2026-01-02T11%3A00";
+  await expect(link("Metrics")).toHaveAttribute("href", `/metrics?${query}`);
+  expect(await hrefs()).toEqual(["/", `/metrics?${query}`, `/traces?${query}`, "/dashboards"]);
+});
 
 test("5,000 rows stop the paging with a note", async ({ page }) => {
   await page.route("**/api/logs/search", async (route) => {

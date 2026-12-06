@@ -5,6 +5,9 @@ const ENDED = "Your session has ended. Enter the token again.";
 
 export const session = $state({ view: "checking", notice: "", failure: "network", generation: 0 });
 
+// The current page's time range as a query string, carried by the links to the other pages.
+export const nav = $state({ range: "" });
+
 // Blocked storage reads as absent.
 function flag(value) {
   try {

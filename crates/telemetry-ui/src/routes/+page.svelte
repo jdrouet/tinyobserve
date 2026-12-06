@@ -4,7 +4,7 @@
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import LogDetail from "../lib/LogDetail.svelte";
-  import { request, takeResume } from "../lib/session.svelte.js";
+  import { nav, request, takeResume } from "../lib/session.svelte.js";
   import {
     DEFAULTS,
     NETWORK_ERROR,
@@ -57,6 +57,10 @@
   let leaving = false;
 
   onDestroy(() => controller?.abort());
+
+  $effect(() => {
+    nav.range = rangeParams(form).toString();
+  });
 
   // A search must not call goto while the user is leaving for another page.
   // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
