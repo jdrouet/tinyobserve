@@ -13,6 +13,15 @@ const search = (page) => page.getByRole("button", { name: "Search", exact: true 
 const older = (page) => page.getByRole("button", { name: "Load older logs" });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const failed = (page) => page.getByRole("heading", { name: "The search did not work" });
+const row = (page) => page.locator(".log-row").first();
+const detail = (page) => page.locator("#log-detail");
+const longBody = (page) =>
+  page.route("**/api/logs/search", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.logs[0].body = "x".repeat(10000);
+    await route.fulfill({ response, json });
+  });
 const overflowY = (locator) => locator.evaluate((el) => getComputedStyle(el).overflowY);
 const top = async (locator) => (await locator.boundingBox()).y;
 const near = (actual, expected, tolerance = 0.5) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
@@ -159,6 +168,124 @@ test("a URL filter opens the phone panel and counts it, and a bad attribute open
   await expect(page.getByText("Error: Line 1 needs the form key=value.")).toBeVisible();
   expect(posts).toHaveLength(0);
 });
+
+test("a row opens its detail: focus, headings, size, and the ways to close it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await expect(detail(page)).toHaveCount(0);
+  await expect(row(page)).toHaveAttribute("aria-expanded", "false");
+
+  await row(page).click();
+  await expect(row(page)).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => row(page).evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(238, 240, 254)");
+  await expect(page.locator("#detail-title")).toBeFocused();
+  await expect(detail(page).getByRole("heading", { level: 3 })).toHaveText(["Log attributes", "Resource attributes", "Details"]);
+  await expect(detail(page).getByText("None", { exact: true })).toHaveCount(1);
+  const box = await detail(page).boundingBox();
+  const rows = await page.locator(".rows-panel").boundingBox();
+  near(box.width, 320);
+  expect(box.x).toBeGreaterThanOrEqual(rows.x + rows.width + 8 - 0.5);
+  expect(await overflowY(detail(page))).toBe("auto");
+
+  await page.keyboard.press("Escape");
+  await expect(detail(page)).toHaveCount(0);
+  await expect(row(page)).toBeFocused();
+  await expect(row(page)).toHaveAttribute("aria-expanded", "false");
+
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#detail-title")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(row(page)).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(page.locator("#detail-title")).toBeFocused();
+  await detail(page).getByRole("button", { name: "Close" }).click();
+  await expect(detail(page)).toHaveCount(0);
+  await expect(row(page)).toBeFocused();
+
+  await row(page).click();
+  await row(page).click();
+  await expect(detail(page)).toHaveCount(0);
+  await row(page).click();
+  await expect(detail(page)).toBeVisible();
+  await search(page).click();
+  await expect(detail(page)).toHaveCount(0);
+});
+
+test("between 60 and 80 rem the detail overlays the rows and scrolls on its own", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await longBody(page);
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  const before = await page.locator(".rows-panel").boundingBox();
+  await row(page).click();
+  await expect(detail(page)).toBeVisible();
+  const rows = await page.locator(".rows-panel").boundingBox();
+  const box = await detail(page).boundingBox();
+  near(rows.width, before.width);
+  expect(box.x).toBeLessThan(rows.x + rows.width);
+  expect(box.x + box.width).toBeGreaterThanOrEqual(rows.x + rows.width - 0.5);
+  expect(box.y).toBeLessThan(rows.y + rows.height);
+  expect(box.y + box.height).toBeGreaterThan(rows.y);
+  expect(await detail(page).evaluate((el) => getComputedStyle(el).position)).toBe("absolute");
+
+  const scroll = page.locator(".rows-scroll");
+  await scroll.evaluate((el) => (el.scrollTop = 100));
+  const kept = await scroll.evaluate((el) => el.scrollTop);
+  expect(kept).toBeGreaterThan(0);
+  await detail(page).hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => detail(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(kept);
+});
+
+test("a 10 KB message wraps in the detail without any horizontal scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await longBody(page);
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await row(page).click();
+  const message = page.locator(".detail-message");
+  await expect(message).toBeVisible();
+  expect(await message.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await detail(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect((await message.boundingBox()).height).toBeGreaterThan(200);
+});
+
+test("the detail slides in", async ({ page }) => {
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await row(page).click();
+  expect(await detail(page).evaluate((el) => getComputedStyle(el).animationName)).not.toBe("none");
+});
+
+test.describe("reduced motion", () => {
+  test.use({ reducedMotion: "reduce" });
+
+  test("the detail does not animate", async ({ page }) => {
+    await signIn(page, "/?text=order");
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await row(page).click();
+    expect(await detail(page).evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  });
+});
+
+for (const [width, height] of [[390, 844], [320, 640]]) {
+  test(`phone ${width} px: the detail is part of the page and its long text wraps`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await longBody(page);
+    await signIn(page, "/?text=order");
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await row(page).click();
+    await expect(detail(page)).toBeVisible();
+    expect(await overflowY(detail(page))).toBe("visible");
+    expect(await detail(page).locator(".detail-message").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.evaluate(() => document.querySelector("#detail-title").scrollIntoView());
+    await expect(page.locator("#detail-title")).toBeInViewport();
+  });
+}
 
 test("rows are 24 px with aligned columns, a visible FATAL badge and a 200 px filter panel", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });

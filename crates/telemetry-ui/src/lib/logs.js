@@ -41,6 +41,11 @@ export function millis(nanos) {
   return Number(BigInt(nanos) / 1000000n);
 }
 
+export function utc(nanos) {
+  const iso = new Date(millis(nanos)).toISOString().slice(0, 19);
+  return iso + "." + pad(BigInt(nanos) % 1000000000n, 9) + "Z";
+}
+
 export function local(ms) {
   const date = new Date(ms);
   return day(date) + "T" + clock(date).slice(0, 8);
@@ -97,6 +102,18 @@ function parseAttrs(text) {
 function keyText(key) {
   return /^\s|^"|=|\s$/.test(key) ? `"${key.replace(/["\\]/g, "\\$&")}"` : key;
 }
+
+export function pretty(value) {
+  return typeof value === "string" ? value : jsonText(value, 2);
+}
+
+export function entries(object) {
+  return Object.keys(object || {})
+    .sort()
+    .map((key) => [key, object[key]]);
+}
+
+export const realId = (id, size) => new RegExp(`^[0-9a-f]{${size}}$`, "i").test(id) && !/^0+$/.test(id);
 
 // A BigInt is an Int and a Number is a Double: a whole Double keeps its ".0".
 function scalarText(v) {
@@ -174,12 +191,17 @@ function customOk(from, to) {
   return start < end && end - start <= MAX_RANGE;
 }
 
-export function snapshot(filters) {
+export function rangeParams(filters) {
   const params = new URLSearchParams({ range: filters.range });
   if (filters.range === "custom") {
     params.set("from", filters.from);
     params.set("to", filters.to);
   }
+  return params;
+}
+
+export function snapshot(filters) {
+  const params = rangeParams(filters);
   if (filters.service.trim()) params.set("service", filters.service.trim());
   if (filters.severity) params.set("severity", filters.severity);
   if (filters.text) params.set("text", filters.text);

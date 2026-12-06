@@ -3,6 +3,7 @@
   import { MediaQuery } from "svelte/reactivity";
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
+  import LogDetail from "../lib/LogDetail.svelte";
   import { post, takeResume } from "../lib/session.svelte.js";
   import {
     DEFAULTS,
@@ -18,6 +19,7 @@
     local,
     millis,
     parseExact,
+    rangeParams,
     readUrl,
     reviveLogs,
     rowTime,
@@ -43,6 +45,8 @@
   let loading = $state(false);
   let loadingMore = $state(false);
   let paged = $state(false);
+  let open = $state.raw(null);
+  let opener;
   let fromInput = $state();
   let toInput = $state();
   let attributesInput = $state();
@@ -94,6 +98,7 @@
     if (service !== undefined) names.add(String(service));
     const body = log.body;
     return {
+      log,
       date,
       word,
       cls,
@@ -163,6 +168,21 @@
     return run(true, { ...accepted.body, cursor }, accepted.window);
   }
 
+  function toggle(row, button) {
+    if (open === row) {
+      open = null;
+      return;
+    }
+    open = row;
+    opener = button;
+    tick().then(() => document.getElementById("detail-title")?.focus());
+  }
+
+  function close() {
+    open = null;
+    opener?.focus();
+  }
+
   async function run(more, body, window, sent) {
     controller?.abort();
     const mine = (controller = new AbortController());
@@ -172,6 +192,7 @@
       loadingMore = true;
     } else {
       loadingMore = false;
+      open = null;
       empty = error = "";
       status = "Searching…";
     }
@@ -388,10 +409,21 @@
             <span class="label">Time</span><span class="label">Level</span><span class="label">Service</span>
             <span class="label">Message</span>
           </div>
-          <ol class="logs" aria-label="Logs, newest first" aria-busy={loading && !loadingMore ? "true" : "false"}>
+          <ol
+            class="logs"
+            aria-label="Logs, newest first"
+            aria-busy={loading && !loadingMore ? "true" : "false"}
+            onkeydown={(event) => event.key === "Escape" && open && close()}
+          >
             {#each rows as row}
               <li>
-                <button type="button" class="log-row" aria-expanded="false">
+                <button
+                  type="button"
+                  class="log-row"
+                  aria-controls="log-detail"
+                  aria-expanded={open === row}
+                  onclick={(event) => toggle(row, event.currentTarget)}
+                >
                   <time datetime={row.date.toISOString()}>{rowTime(row.date, wide.current)}</time>
                   <span class="sev sev-{row.cls}"><span>{row.word}</span></span>
                   <span class="svc" class:muted={row.noService}>{row.service}</span>
@@ -437,6 +469,9 @@
         {/if}
       </div>
     </section>
+    {#if open}
+      <LogDetail row={open} range={rangeParams(form)} onclose={close} />
+    {/if}
   </div>
 </form>
 
