@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>tinyobserve</title>
+  </head>
+  <body>
+    <h1>The web UI is not built</h1>
+    <p>This binary was compiled without the web UI bundle. To build it:</p>
+    <ol>
+      <li><code>cd crates/telemetry-ui</code></li>
+      <li><code>npm ci</code></li>
+      <li><code>npm run build</code> (use the Node version in <code>.nvmrc</code>)</li>
+      <li>Rebuild tinyobserve with <code>cargo build</code>.</li>
+    </ol>
+    <p>
+      Or run <code>scripts/ui-bundle.sh</code>, which needs only Docker, and then
+      rebuild with <code>cargo build</code>.
+    </p>
+    <p>The API and ingest endpoints work without the UI.</p>
+  </body>
+</html>

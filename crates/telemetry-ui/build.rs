@@ -1,0 +1,95 @@
+//! Embeds the built `SvelteKit` bundle, or an empty file list when there is none.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[path = "src/inline_scripts.rs"]
+mod inline_scripts;
+
+const MISSING: &str = "UI bundle missing and TINYOBSERVE_REQUIRE_UI is set: run `npm ci && npm run build` in crates/telemetry-ui, or scripts/ui-bundle.sh";
+
+fn main() {
+    println!("cargo::rerun-if-changed=build");
+    println!("cargo::rerun-if-env-changed=TINYOBSERVE_REQUIRE_UI");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("build");
+    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("bundle.rs");
+    let code = if root.join("index.html").exists() {
+        bundle(&root)
+    } else {
+        let required = std::env::var("TINYOBSERVE_REQUIRE_UI").is_ok_and(|v| !v.is_empty());
+        assert!(!required, "{MISSING}");
+        println!(
+            "cargo::warning=UI bundle not built: serving a placeholder page. Run npm ci && npm run build in crates/telemetry-ui, or scripts/ui-bundle.sh."
+        );
+        "pub(crate) static FILES: &[(&str, &[u8], &str)] = &[];\n#[allow(dead_code)]\npub(crate) static FIRST_LOAD: &str = \"\";\n".to_string()
+    };
+    fs::write(out, code).unwrap();
+}
+
+fn bundle(root: &Path) -> String {
+    let first_load = root.join("first-load.txt");
+    assert!(
+        first_load.exists(),
+        "UI bundle incomplete: rerun npm run build in crates/telemetry-ui"
+    );
+    check_one_inline_script(&fs::read(root.join("index.html")).unwrap());
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    files.retain(|p| p != &first_load);
+    files.sort();
+    let mut code = String::from("pub(crate) static FILES: &[(&str, &[u8], &str)] = &[\n");
+    for path in &files {
+        let rel = path.strip_prefix(root).unwrap().to_str().unwrap();
+        writeln!(
+            code,
+            "    ({:?}, include_bytes!({:?}), {:?}),",
+            format!("/{rel}"),
+            path.to_str().unwrap(),
+            content_type(path)
+        )
+        .unwrap();
+    }
+    writeln!(
+        code,
+        "];\n#[allow(dead_code)]\npub(crate) static FIRST_LOAD: &str = include_str!({:?});",
+        first_load.to_str().unwrap()
+    )
+    .unwrap();
+    code
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            walk(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+fn content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        _ => panic!("no content type for UI bundle file {}", path.display()),
+    }
+}
+
+fn check_one_inline_script(html: &[u8]) {
+    let inline = inline_scripts::inline_scripts(html);
+    assert!(
+        inline.len() == 1,
+        "index.html must hold exactly one inline script, found {}",
+        inline.len()
+    );
+    assert!(
+        !inline[0].contains(&b'\r'),
+        "the inline script in index.html contains a CR"
+    );
+}
