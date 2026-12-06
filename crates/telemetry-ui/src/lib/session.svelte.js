@@ -73,12 +73,14 @@ export async function signOut() {
   const started = session.generation;
   const request = fetch("/api/session", { method: "DELETE" });
   signingOut = request.catch(() => {});
+  let ok;
   try {
-    if (!(await request).ok) return false;
+    ok = (await request).ok;
   } catch {
-    return false;
+    ok = false;
   }
   if (session.generation !== started) return true;
+  if (!ok) return false;
   flag(false);
   show("signin", "You are signed out.");
   return true;

@@ -18,8 +18,8 @@ Color strategy: restrained. Neutrals are a cool slate ramp, plus one accent and 
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `--color-bg` | `#ffffff` | `#0f1217` | Page and input background, data surface |
-| `--color-surface` | `#f4f6f8` | `#161b22` | Notices, row hover, open row, toolbars, sign-in card |
+| `--color-bg` | `#ffffff` | `#0f1217` | Page and input background, data surface, sign-in card |
+| `--color-surface` | `#f4f6f8` | `#161b22` | Notices, row hover, open row, toolbars |
 | `--color-surface-strong` | `#e9edf1` | `#1f252e` | Pressed secondary button, details panel inside an open row |
 | `--color-divider` | `#d5dae0` | `#2b323c` | Hairlines between rows and regions (decorative, no contrast requirement) |
 | `--color-border` | `#7d8590` | `#6e7886` | Input, select and secondary button borders (UI component, 3:1) |
@@ -272,6 +272,7 @@ The root layout renders the shell around every signed-in page. The sign-in, sess
 
 - Header is not sticky (screen height matters more than reach on a phone). Grid areas `"wordmark signout" "nav nav"`, inline padding `--space-3` on row 1.
 - Nav row: `display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr))`, 1 px `--color-chrome-hover` top border. Each link fills its cell, centered text, height `--control-h`, `--text-sm`. At 320 px this gives four cells in one row. With a larger text size the cells wrap to two rows instead of overflowing. No hamburger menu: four items fit, and a visible nav costs one tap less.
+- Narrow nav links use `--space-1` inline padding so "Dashboards" fits its 80 px cell at 320 px. The nav focus ring is drawn inside the link (`outline-offset: -2px`) so the header and cell edges do not clip it.
 - All four labels are written out ("Dashboards" too); the sketch abbreviates for width only.
 
 ### Page head and content

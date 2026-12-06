@@ -212,6 +212,9 @@ test("A sign-out reply that arrives after a new sign-in does not end it", async 
     await route.continue();
   });
   await page.route("**/api/dashboards", (route) => route.fulfill({ status: 401 }));
+  const order = [];
+  page.on("response", (r) => r.request().method() === "DELETE" && order.push("delete finished"));
+  page.on("request", (r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/session" && order.push("post started"));
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.evaluate(() => {
     const link = document.body.appendChild(document.createElement("a"));
@@ -226,6 +229,7 @@ test("A sign-out reply that arrives after a new sign-in does not end it", async 
   release();
   const signOut = page.getByRole("button", { name: "Sign out" });
   await expect(signOut).toBeVisible();
+  expect(order).toEqual(["delete finished", "post started"]);
   await page.waitForLoadState("networkidle");
   await expect(signOut).toBeVisible();
   expect(await flag(page)).toBe("1");
@@ -249,6 +253,15 @@ test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {
   for (const box of boxes) expect(Math.abs(box.height - 32)).toBeLessThanOrEqual(0.5);
   const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
   expect(Math.abs(signOut.height - 32)).toBeLessThanOrEqual(0.5);
+
+  await page.route("**/api/dashboards", (route) =>
+    route.fulfill({ json: { dashboards: [{ name: "checkout", title: "x".repeat(200) }] } }),
+  );
+  await page.goto("/dashboards?name=checkout");
+  await expect(page.getByRole("heading", { level: 1, name: "x".repeat(200) })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+  ).toBeLessThanOrEqual(0);
 });
 
 test("The dark theme paints the dark tokens", async ({ page }) => {
