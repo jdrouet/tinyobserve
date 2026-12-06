@@ -119,6 +119,8 @@ test("Client navigation sets the title in an assertive announcer", async ({ page
   const box = await announcer.evaluate((el) => el.getBoundingClientRect().toJSON());
   expect(box.width).toBeLessThanOrEqual(1);
   expect(box.height).toBeLessThanOrEqual(1);
+  await expect(announcer).not.toHaveAttribute("style");
+  expect(await announcer.evaluate((el) => getComputedStyle(el).display)).not.toBe("none");
 });
 
 test("A wrong token is refused in the field", async ({ page }) => {
@@ -140,9 +142,14 @@ test("A failed session check shows a retry panel, not the sign-in card", async (
     route.request().method() === "GET" ? route.abort() : route.continue(),
   );
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 2, name: "Can't reach tinyobserve" })).toBeVisible();
+  const heading = page.getByRole("heading", { level: 2, name: "Can't reach tinyobserve" });
+  await expect(heading).toBeVisible();
+  await expect(heading).toBeFocused();
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   await expect(page.getByLabel("API token")).toHaveCount(0);
+  await page.unroute("**/api/session");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByLabel("API token")).toBeVisible();
 });
 
 test("A revoked token ends the session on reload", async ({ page, context, baseURL }) => {
@@ -193,6 +200,35 @@ test("A page reply that arrives after sign out is ignored", async ({ page }) => 
   await page.waitForLoadState("networkidle");
   await expect(page.getByText("You are signed out.")).toBeVisible();
   await expect(page.getByText(ENDED)).toHaveCount(0);
+});
+
+test("A sign-out reply that arrives after a new sign-in does not end it", async ({ page }) => {
+  await signedIn(page);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/session", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/dashboards", (route) => route.fulfill({ status: 401 }));
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.evaluate(() => {
+    const link = document.body.appendChild(document.createElement("a"));
+    link.href = "/dashboards?name=checkout";
+    link.click();
+  });
+  await expect(page.getByText(ENDED)).toBeVisible();
+  await page.unroute("**/api/dashboards");
+
+  await page.getByLabel("API token").fill("e2e-api-token");
+  await page.getByRole("button", { name: "Sign in" }).dispatchEvent("click");
+  release();
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  await expect(signOut).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await expect(signOut).toBeVisible();
+  expect(await flag(page)).toBe("1");
 });
 
 test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {

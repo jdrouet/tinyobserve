@@ -7,6 +7,10 @@ const done = new Set();
 const announcerWithoutStyle = {
   name: "announcer-without-style",
   enforce: "pre",
+  apply: "build",
+  buildStart() {
+    done.delete(this.environment.name);
+  },
   transform(code, id) {
     if (!id.endsWith("/@sveltejs/kit/src/runtime/components/root.svelte")) return;
     const re = /(id="svelte-announcer"[^>]*?)\s+style="[^"]*"/g;

@@ -63,7 +63,7 @@
   async function submit(event) {
     event.preventDefault();
     if (signingIn) return;
-    if (!token.trim()) return fail("Error: Enter a token.");
+    if (!token) return fail("Error: Enter a token.");
     signingIn = true;
     error = "";
     const outcome = await signIn(token);

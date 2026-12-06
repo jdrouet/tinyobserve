@@ -50,8 +50,12 @@ export async function check() {
   session.view = signedIn ? "shell" : "signin";
 }
 
+// The pending sign-out, so a later sign-in cannot be undone by its late reply.
+let signingOut = Promise.resolve();
+
 // Resolves to null on success, else "rejected" (401) or "network".
 export async function signIn(token) {
+  await signingOut;
   let response;
   try {
     response = await fetch("/api/session", json("POST", { token }));
@@ -66,11 +70,15 @@ export async function signIn(token) {
 }
 
 export async function signOut() {
+  const started = session.generation;
+  const request = fetch("/api/session", { method: "DELETE" });
+  signingOut = request.catch(() => {});
   try {
-    if (!(await fetch("/api/session", { method: "DELETE" })).ok) return false;
+    if (!(await request).ok) return false;
   } catch {
     return false;
   }
+  if (session.generation !== started) return true;
   flag(false);
   show("signin", "You are signed out.");
   return true;
