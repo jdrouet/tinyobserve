@@ -55,7 +55,7 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 - Domain and adapter crates use typed `thiserror` errors. Only the binary uses `anyhow` (0003).
 - OTLP types stay in telemetry-otlp, and domain crates have no prost derives. A storage adapter may encode its own private types with prost (0003).
 - telemetry-api never depends on telemetry-ui or alerting. The binary injects them (0004, 0008).
-- A Batch gets 200 only after its transaction commits. A dead storage thread ends the process (0010). A retried Batch is stored once (0016).
+- A Batch gets 200 only after its transaction commits. A dead storage thread ends the process (0010). A retried Batch is stored once (0016, 0032).
 - Alert changes reach Connectors only through the notifications outbox (0013).
 - Self-metrics go straight to the MetricStore (0014).
 - Retention deletes whole day files (0011).
