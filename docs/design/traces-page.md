@@ -2,6 +2,8 @@
 
 Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 300 KiB for all JS and CSS and 150 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system").
 
+Note: design-system.md round 2 (#461) removed `--content-max`: data pages use the full width of the data surface.
+
 Design spec for story #18, "See a trace as a waterfall in the web page". It uses the tokens, components and rules in `README.md` and reuses the sign-in, header, nav, filter form, status line, notice, error panel, severity badge and detail groups of `logs-page.md` and `metrics-page.md`. Anything not said here works as on the logs page.
 
 ## Job
