@@ -390,6 +390,18 @@ fn root_serves_the_web_ui() {
     let content_type = response.header("content-type").unwrap();
     assert!(content_type.starts_with("text/html"));
     assert!(response.text().contains("<html lang=\"en\""));
+    let csp = response.header("content-security-policy").unwrap();
+    assert!(csp.contains("script-src 'self'"));
+    assert!(!csp.contains("unsafe-inline"));
+    let hashes = tinyobserve_telemetry_ui::script_hashes();
+    if hashes.is_empty() {
+        let body = response.text();
+        assert!(body.contains("not built"));
+        assert!(body.contains("npm run build"));
+    } else {
+        assert!(csp.contains(hashes));
+        assert!(!response.text().contains("not built"));
+    }
 }
 
 #[cfg(not(feature = "ui"))]
