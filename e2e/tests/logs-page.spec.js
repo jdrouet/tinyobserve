@@ -568,6 +568,15 @@ test("a server that stays busy gets one retry and then an error with its sentenc
   expect(posts).toHaveLength(2);
 });
 
+test("a 500 whose JSON body is null shows the server-error sentence", async ({ page }) => {
+  await page.route("**/api/logs/search", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: "null" }),
+  );
+  await signIn(page, "/?text=order");
+  await expect(failed(page)).toBeVisible();
+  await expect(page.getByText("The server could not run the search. Check the tinyobserve logs, then try again.")).toBeVisible();
+});
+
 test("a failed search clears the list, says why and recovers on Try again", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page, "/?text=order");

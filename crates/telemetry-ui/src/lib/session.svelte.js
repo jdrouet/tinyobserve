@@ -133,6 +133,7 @@ export async function request(path, text, signal, expired) {
   const send = () => post(path, text, signal, expired);
   try {
     let response = await send();
+    if (stale()) return null;
     if (response?.status === 503) {
       await pause(Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000, signal);
       response = stale() ? null : await send();
@@ -140,7 +141,7 @@ export async function request(path, text, signal, expired) {
     if (!response || stale()) return null;
     const result = response.ok
       ? { data: parseExact(await response.text()) }
-      : { error: { status: response.status, message: await response.json().then((b) => b.error || "", () => "") } };
+      : { error: { status: response.status, message: await response.json().then((b) => b?.error || "", () => "") } };
     return stale() ? null : result;
   } catch (e) {
     if (!stale()) throw e;
