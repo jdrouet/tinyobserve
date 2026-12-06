@@ -517,28 +517,58 @@ test("Back to the URL already shown reloads a chart that was in flight", async (
   }
 });
 
-test("a Metrics chunk that fails to load shows the error page in the shell", async ({ page }) => {
-  const documents = [];
+const DID_NOT_LOAD = "The Metrics page did not load. Reload the page, then try again.";
+
+const blockMetrics = async (page) => {
   const blocked = [];
-  page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
-  await signIn(page, "/");
-  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
   await page.route("**/_app/immutable/**/*.js", async (route) => {
-    const response = await route.fetch();
+    const response = await route.fetch({ timeout: 5000 });
     if ((await response.text()).includes("Show chart")) {
       blocked.push(route.request().url());
       return route.abort();
     }
     return route.fulfill({ response });
   });
+  return blocked;
+};
+
+const failed = (page) => page.getByRole("status").filter({ hasText: DID_NOT_LOAD });
+
+test("a Metrics chunk that fails to load shows the error page in the shell", async ({ page }) => {
+  const documents = [];
+  page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
+  await signIn(page, "/");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
+  const blocked = await blockMetrics(page);
   const before = documents.length;
 
-  await page.goto("/metrics");
-  const message = page.getByRole("status").filter({ hasText: "The Metrics page did not load. Reload the page, then try again." });
-  await expect(message).toBeVisible({ timeout: 5000 });
-  await expect(message).toBeFocused({ timeout: 5000 });
+  await page.goto("/metrics", { timeout: 5000 });
+  await expect(failed(page)).toBeVisible({ timeout: 5000 });
+  await expect(failed(page)).toBeFocused({ timeout: 5000 });
   await expect(page.locator("main#content").getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible({ timeout: 5000 });
   await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible({ timeout: 5000 });
   expect(documents.length - before).toBe(1);
   expect(blocked).toHaveLength(1);
+});
+
+test("the Metrics link shows the error page without a document request", async ({ page }) => {
+  const documents = [];
+  await signIn(page, "/");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
+  const blocked = await blockMetrics(page);
+  page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
+
+  await link(page, "Metrics").click();
+  await expect(failed(page)).toBeVisible({ timeout: 5000 });
+  await expect(failed(page)).toBeFocused({ timeout: 5000 });
+  expect(documents).toEqual([]);
+  expect(new Set(blocked).size).toBe(1);
+});
+
+test("signing in straight into a page that did not load focuses its status", async ({ page }) => {
+  await blockMetrics(page);
+  await page.goto("/metrics", { timeout: 5000 });
+  await submitSignIn(page);
+  await expect(failed(page)).toBeVisible({ timeout: 5000 });
+  await expect(failed(page)).toBeFocused({ timeout: 5000 });
 });
