@@ -23,7 +23,7 @@ Issues #460 and #87. The UI was hand-written HTML, CSS and JavaScript with no bu
 - A Rust-only build serves the placeholder page.
 - The runtime adds a baseline of about 86 KB.
 - SvelteKit stamps each build with a version, so the hash changes with every build and bundles are not byte-reproducible.
-- SvelteKit's `#svelte-announcer` element has an inline style that the CSP blocks, and the browser logs a console report. The design story hides the element in CSS.
+- SvelteKit's `#svelte-announcer` element has an inline style that the CSP blocks, and the browser logs a console report. ADR 0035 removes that style at build time, and the global stylesheet hides the element.
 - The first-load script reads SvelteKit's internal server manifest. It fails the build if that shape changes.
 - Until each page story ports its page, the old pages are removed on `ui/svelte`.
 
