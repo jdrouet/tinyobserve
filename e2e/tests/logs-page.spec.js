@@ -353,6 +353,23 @@ test("rows are 24 px with aligned columns, a visible FATAL badge and a 200 px fi
   near((await page.locator("aside.filters").boundingBox()).width, 200);
 });
 
+test("the custom range fields share the toolbar row with Time range, and the error sits below", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, "/");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await field(page, "Time range").selectOption("custom");
+  await field(page, "From").fill("2026-01-02T10:00:00");
+  await field(page, "To").fill("2026-01-02T10:00:00");
+  await search(page).click();
+  const error = page.getByText("Error: To must be after From.");
+  await expect(error).toBeVisible();
+
+  const ys = await Promise.all([field(page, "Time range"), field(page, "From"), field(page, "To")].map(top));
+  for (const y of ys) near(y, ys[0], 1);
+  const row = await search(page).boundingBox();
+  expect(await top(error)).toBeGreaterThanOrEqual(row.y + row.height);
+});
+
 test("a bad field sends nothing, names the first bad field and keeps the form", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page, "/");

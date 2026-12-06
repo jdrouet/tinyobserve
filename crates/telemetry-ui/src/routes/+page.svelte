@@ -304,11 +304,9 @@
         <option value="31d">Last 31 days</option>
         <option value="custom">Custom</option>
       </select>
-      {#if form.range === "custom"}
-        <p class="hint" id="range-hint">{RANGE_HINT}</p>
-      {/if}
     </div>
     {#if form.range === "custom"}
+      <p class="hint" id="range-hint">{RANGE_HINT}</p>
       <div class="field-inline">
         <label for="from">From</label>
         <input
@@ -321,8 +319,8 @@
           bind:value={form.from}
           bind:this={fromInput}
         />
-        <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
       </div>
+      <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
       <div class="field-inline">
         <label for="to">To</label>
         <input
@@ -335,8 +333,8 @@
           bind:value={form.to}
           bind:this={toInput}
         />
-        <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
       </div>
+      <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
     {/if}
     <button type="submit" class="button-primary" aria-busy={loading && !loadingMore ? "true" : undefined}>Search</button>
   </div>
@@ -509,12 +507,12 @@
     max-width: 100%;
   }
 
-  .field-inline .hint,
-  .field-inline .field-error {
+  .page-head > .hint,
+  .page-head > .field-error {
     flex-basis: 100%;
   }
 
-  .field-inline .field-error:empty {
+  .page-head > .field-error:empty {
     position: absolute;
   }
 
@@ -666,6 +664,11 @@
   }
 
   @media (min-width: 60rem) {
+    .page-head > .hint,
+    .page-head > .field-error {
+      order: 1;
+    }
+
     form.logs {
       height: calc(100dvh - 2 * var(--space-3));
       min-height: var(--panes-min-h);

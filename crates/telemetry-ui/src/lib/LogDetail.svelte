@@ -133,6 +133,7 @@
   }
 
   dt {
+    overflow-wrap: break-word;
     color: var(--color-text-muted);
   }
 
