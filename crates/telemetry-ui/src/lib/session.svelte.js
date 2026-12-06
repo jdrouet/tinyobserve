@@ -54,6 +54,9 @@ export async function check() {
 // What a page gives up when its request ends the session, for the same page after sign-in.
 let resume = null;
 
+// Leaving the interrupted visit by history drops the snapshot.
+addEventListener("popstate", () => (resume = null));
+
 // Returns the value saved for this exact URL once, and drops it otherwise.
 export function takeResume() {
   const saved = resume;
@@ -90,10 +93,10 @@ export async function signOut() {
   } catch {
     ok = false;
   }
+  resume = null;
   if (session.generation !== started) return true;
   if (!ok) return false;
   flag(false);
-  resume = null;
   show("signin", "You are signed out.");
   return true;
 }

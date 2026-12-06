@@ -222,6 +222,9 @@ test("a bad field sends nothing, names the first bad field and keeps the form", 
   await page.goto("/?range=custom&from=nope&to=nope");
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
+  await page.goto("/?range=custom&from=2026-02-30T00:00&to=2026-03-05T00:00");
+  await expect(field(page, "Time range")).toHaveValue("1h");
+  await expect(field(page, "From")).toHaveCount(0);
 });
 
 test("Load older sends the accepted query, not what was typed since", async ({ page }) => {
@@ -263,15 +266,25 @@ test("the URL follows the last search, and the Logs link and Back read it", asyn
   await expect(field(page, "Message contains")).toHaveValue("card expired");
   await expect(status(page)).toContainText("Showing 2 logs");
   expect(posts.at(-1).request.postDataJSON().text).toBe("card expired");
+});
 
-  // From a URL without a query the link must reset the form as well.
-  await link.click();
+test("the Logs link from a bare URL resets a form that was never searched", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const posts = searches(page);
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await signIn(page, "/");
+  await expect(failed(page)).toBeVisible();
+  expect(new URL(page.url()).search).toBe("");
+  await field(page, "Message contains").fill("draft");
+
+  await page
+    .getByRole("navigation", { name: "Pages" })
+    .getByRole("link", { name: "Logs", exact: true })
+    .click();
   await expect(field(page, "Message contains")).toHaveValue("");
-  await field(page, "Message contains").fill("order");
-  await search(page).click();
   await expect(status(page)).toContainText("Showing 100 logs");
-  await link.click();
-  await expect(field(page, "Message contains")).toHaveValue("");
+  expect(posts).toHaveLength(2);
+  expect(posts[1].request.postDataJSON().text).toBeUndefined();
 });
 
 test("a search that ends the session resumes with the form after sign-in", async ({ page }) => {
@@ -328,14 +341,14 @@ test("a busy server is retried once, after its Retry-After wait", async ({ page 
   let calls = 0;
   await page.route("**/api/logs/search", (route) =>
     calls++ === 0
-      ? route.fulfill({ status: 503, headers: { "retry-after": "1" }, json: { error: "search timed out" } })
+      ? route.fulfill({ status: 503, headers: { "retry-after": "2" }, json: { error: "search timed out" } })
       : route.continue(),
   );
   await signIn(page, "/?text=order");
   await expect(status(page)).toContainText("Showing 100 logs");
   expect(posts).toHaveLength(2);
   expect(posts[1].request.postData()).toBe(posts[0].request.postData());
-  expect(posts[1].at - posts[0].at).toBeGreaterThanOrEqual(900);
+  expect(posts[1].at - posts[0].at).toBeGreaterThanOrEqual(1900);
   await expect(failed(page)).toHaveCount(0);
 });
 
@@ -415,6 +428,57 @@ test("a page with no matches but more to read says so and loads the next stretch
   await expect(page.getByRole("heading", { name: "No logs found" })).toHaveCount(0);
   await older(page).click();
   await expect(status(page)).toContainText("Showing 50 logs");
+});
+
+test("a stretch that ends the logs shows the end note and keeps the focus", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/logs/search", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.logs = [];
+    if (calls++ > 0) json.next_cursor = null;
+    await route.fulfill({ response, json });
+  });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toHaveText("No more matches in this stretch. Older logs may still match.");
+  await older(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(status(page)).toHaveText("No logs found.");
+  await expect(page.getByText("No older logs in this range.")).toBeFocused();
+});
+
+test("a reply that lands while another page loads does not cancel the navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  let open;
+  const slow = new Promise((done) => (open = done));
+  await page.route("**/api/logs/search", async (route) => {
+    hit();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  // The Metrics code stays unloaded until the search reply has been handled.
+  await page.route("**/_app/immutable/nodes/*.js", async (route) => {
+    await slow;
+    await route.continue().catch(() => {});
+  });
+  await field(page, "Message contains").fill("card expired");
+  await search(page).click();
+  await requested;
+  try {
+    await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics", exact: true }).click({ noWaitAfter: true });
+    release();
+    await page.waitForTimeout(500);
+  } finally {
+    open();
+  }
+  await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/\/metrics$/);
 });
 
 test("5,000 rows stop the paging with a note", async ({ page }) => {

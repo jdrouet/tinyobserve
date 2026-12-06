@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { goto } from "$app/navigation";
+  import { beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { post, takeResume } from "../lib/session.svelte.js";
   import {
@@ -42,6 +42,7 @@
   let moreError = $state("");
   let loading = $state(false);
   let loadingMore = $state(false);
+  let paged = $state(false);
   let fromInput = $state();
   let toInput = $state();
   let attributesInput = $state();
@@ -59,17 +60,27 @@
 
   onDestroy(() => controller?.abort());
 
+  // A reply must not call goto once the user is leaving for another page.
+  // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
+  beforeNavigate(({ to, type }) => {
+    if (!to) return;
+    if (to.route.id !== page.route.id) controller?.abort();
+    else if (type === "link" && to.url.search === written) load(written);
+  });
+
   // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
   $effect(() => {
     const search = (page.shallow?.url ?? page.url).search;
     if (search === written) return;
-    untrack(() => {
-      written = search;
-      form = takeResume() ?? readUrl(search);
-      phoneOpen = activeCount(form) > 0;
-      begin(form);
-    });
+    untrack(() => load(search));
   });
+
+  function load(search) {
+    written = search;
+    form = takeResume() ?? readUrl(search);
+    phoneOpen = activeCount(form) > 0;
+    begin(form);
+  }
 
   function toRow(log) {
     const date = new Date(millis(log.time_unix_nano));
@@ -195,6 +206,7 @@
     const added = data.logs.map(toRow);
     const hadFocus = document.activeElement === loadButton;
     rows = more ? [...rows, ...added] : added;
+    paged = more;
     cursor = data.next_cursor;
     services = [...names].sort();
     moreError = "";
@@ -394,7 +406,7 @@
             <button type="button" class="button" onclick={() => begin(form)}>Try again</button>
           </div>
         {/if}
-        {#if rows.length || cursor !== null}
+        {#if rows.length || cursor !== null || paged}
           <div class="list-footer">
             {#if moreError}
               <div class="error-panel" role="alert">

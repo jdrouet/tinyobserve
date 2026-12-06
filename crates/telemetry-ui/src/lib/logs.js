@@ -194,7 +194,8 @@ export function readUrl(search) {
   if (range === "custom" || Object.hasOwn(RANGES, range)) filters.range = range;
   for (const id of ["from", "to"]) {
     const value = params.get(id);
-    if (LOCAL_TIME.test(value) && !Number.isNaN(new Date(value).getTime())) filters[id] = value;
+    // A date that rolls over (February 30) does not read back as itself.
+    if (LOCAL_TIME.test(value) && local(new Date(value).getTime()).slice(0, 16) === value.slice(0, 16)) filters[id] = value;
   }
   if (filters.range === "custom" && !customOk(filters.from, filters.to)) {
     filters.range = "1h";
