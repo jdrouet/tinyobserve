@@ -110,7 +110,7 @@
   <a class="skip-link" href="#content" onclick={skip}>Skip to content</a>
 {/if}
 <header class="shell-header">
-  <span class="wordmark"><img src="/favicon.svg" alt="" width="16" height="16" /> tinyobserve</span>
+  <span class="wordmark">tinyobserve</span>
   {#if session.view === "shell"}
     <nav class="shell-nav" aria-label="Pages">
       {#each pages as [href, label]}

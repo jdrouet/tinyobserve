@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { signIn } from "./sign-in.js";
+import { signIn, submitSignIn } from "./sign-in.js";
 
 test("The app boots under the CSP with its bootstrap script allowed by hash", async ({
   page,
@@ -235,7 +235,7 @@ test("A sign-out reply that arrives after a new sign-in does not end it", async 
   expect(await flag(page)).toBe("1");
 });
 
-test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {
+test("The shell fits a 320 px screen with 32 px tabs and 28 px controls", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await signedIn(page);
   const overflow = await page.evaluate(
@@ -252,7 +252,7 @@ test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {
   expect(new Set(boxes.map((box) => box.y)).size).toBe(1);
   for (const box of boxes) expect(Math.abs(box.height - 32)).toBeLessThanOrEqual(0.5);
   const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
-  expect(Math.abs(signOut.height - 32)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(signOut.height - 28)).toBeLessThanOrEqual(0.5);
 
   await page.route("**/api/dashboards", (route) =>
     route.fulfill({ json: { dashboards: [{ name: "checkout", title: "x".repeat(200) }] } }),
@@ -264,11 +264,100 @@ test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {
   ).toBeLessThanOrEqual(0);
 });
 
+const near = (actual, expected) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(0.5);
+const paint = (page) =>
+  page.evaluate(() => {
+    const color = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor;
+    const primary = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Sign in");
+    return { body: color("body"), header: color("header"), button: getComputedStyle(primary).backgroundColor };
+  });
+
 test("The dark theme paints the dark tokens", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
   const button = page.getByRole("button", { name: "Sign in" });
   await expect(button).toBeVisible();
-  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(15, 18, 23)");
-  expect(Math.abs((await button.boundingBox()).height - 32)).toBeLessThanOrEqual(0.5);
+  expect(await paint(page)).toEqual({
+    body: "rgb(18, 20, 24)",
+    header: "rgb(23, 25, 29)",
+    button: "rgb(126, 166, 255)",
+  });
+  near((await button.boundingBox()).height, 28);
+});
+
+test("The light theme paints the light tokens", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  expect(await paint(page)).toEqual({
+    body: "rgb(255, 255, 255)",
+    header: "rgb(23, 25, 29)",
+    button: "rgb(47, 111, 222)",
+  });
+});
+
+test("The wide sign-in panel is 320 px, 64 px down, centered right of an empty rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const button = page.getByRole("button", { name: "Sign in" });
+  await expect(button).toBeVisible();
+  const card = await page.locator(".signin-card").boundingBox();
+  near(card.width, 320);
+  near(card.y, 64);
+  near(card.x + card.width / 2, (176 + 1280) / 2);
+  near((await page.getByLabel("API token").boundingBox()).height, 28);
+  near((await button.boundingBox()).height, 28);
+  await expect(page.locator("header").getByRole("link")).toHaveCount(0);
+  await expect(page.locator("header").getByRole("button")).toHaveCount(0);
+});
+
+test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion under reduced motion", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signedIn(page);
+  const header = await page.locator("header").boundingBox();
+  expect(header).toMatchObject({ x: 0, width: 176, height: 800 });
+  near((await page.locator("main#content").boundingBox()).x, 176);
+  const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+  const boxes = [];
+  for (const link of await links.all()) boxes.push(await link.boundingBox());
+  expect(boxes).toHaveLength(4);
+  expect(new Set(boxes.map((box) => box.x)).size).toBe(1);
+  expect(new Set(boxes.map((box) => box.y)).size).toBe(4);
+  for (const box of boxes) near(box.height, 28);
+  const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
+  near(signOut.height, 28);
+  expect(800 - (signOut.y + signOut.height)).toBeLessThanOrEqual(16);
+  const current = links.first();
+  expect(await current.evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  expect(await current.evaluate((el) => getComputedStyle(el).borderLeftColor)).toBe("rgb(126, 166, 255)");
+  expect(await links.nth(1).evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
+
+  const toolbar = page.locator(".page-head");
+  near((await toolbar.boundingBox()).height, 36);
+  expect(await toolbar.evaluate((el) => getComputedStyle(el).position)).toBe("sticky");
+  const sizes = await page.evaluate(() => ({
+    body: getComputedStyle(document.body).fontSize,
+    h1: getComputedStyle(document.querySelector(".page-head h1")).fontSize,
+    weight: getComputedStyle(document.querySelector(".page-head h1")).fontWeight,
+  }));
+  expect(sizes).toEqual({ body: "13px", h1: "15px", weight: "600" });
+});
+
+test.describe("coarse pointer", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("tabs, Sign out, the token input and Sign in are 44 px tall", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Firefox has no isMobile emulation");
+    await page.goto("/");
+    near((await page.getByLabel("API token").boundingBox()).height, 44);
+    near((await page.getByRole("button", { name: "Sign in" }).boundingBox()).height, 44);
+    await submitSignIn(page);
+    await expect(logs(page)).toBeVisible();
+    const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+    for (const link of await links.all()) near((await link.boundingBox()).height, 44);
+    near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 44);
+  });
 });
