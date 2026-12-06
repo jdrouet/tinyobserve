@@ -380,7 +380,7 @@ x: 0        200 212                                                      W-12  W
 - `.page-head` is a panel: `--color-panel`, 1 px `--color-panel-border`, `--radius`, `--shadow-panel`. Flex row that wraps, `align-items: center`, column gap `--space-2`, row gap `--space-1`, `min-height: var(--toolbar-h)`, padding `--space-1` `--space-3`.
 - Order, left to right: the page `<h1>` (`--text-xl`, `--weight-bold`, `tabindex="-1"`, margin-inline-end `--space-2`), the query field (`flex: 1`, `min-width: 12rem`, `--font-mono` `--text-sm`), the time range select, the primary button. Page stories add the controls; a page without a query field puts its controls after the title, right-aligned (`margin-inline-start: auto` on the first control).
 - On phones the controls wrap under the title; the query field takes the full row.
-- The toolbar height is a minimum: a long title wraps and the toolbar grows. Nothing in it is cut or overflows. It is not sticky: on desktop the frame keeps it in view, on phones screen height matters more.
+- The toolbar height is a minimum: a long title wraps and the toolbar grows. Nothing in it is cut or overflows. It is not sticky: it scrolls away with the page, which gives the rows the full screen height.
 - Every page has a visible `<h1>` in the toolbar.
 
 ## Page panels
@@ -466,7 +466,7 @@ The page specs (`logs-page.md`, `metrics-page.md`, `traces-page.md`, `dashboards
 | Error panel 2 px left border | 1 px border on all sides, `--color-danger-subtle` background |
 | "No animation and no transition" | Color transitions and the detail slide-in only, see Motion |
 | Visually hidden page `<h1>` | Visible page `<h1>` in the toolbar |
-| Sticky toolbar (round 2) | Not sticky; the desktop frame keeps it in view |
+| Sticky toolbar (round 2) | Not sticky; it scrolls with the document |
 | Breakpoint `48rem` | `60rem` |
 
 ## Accessibility rules

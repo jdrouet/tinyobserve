@@ -366,6 +366,7 @@ test("Navigating from a scrolled page opens the next page at the top", async ({ 
   await main.evaluate((el) => {
     const tall = document.createElement("div");
     tall.style.height = "3000px";
+    tall.style.flexShrink = "0";
     el.append(tall);
     window.scrollTo(0, 800);
     el.scrollTop = 800;
