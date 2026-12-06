@@ -349,7 +349,7 @@ x: 0        200 212                                                      W-12  W
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
-- Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `height: 100dvh`, padding `--space-3`, gap `--space-2`, `overflow-y: auto`. The toolbar is `flex: none`; the page's main panel takes the remaining height (`flex: 1; min-height: 0`) and scrolls inside, so the toolbar never scrolls away. If a short window cannot fit the panels, `<main>` itself scrolls.
+- Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page panel that needs its own scroll (the #462 row table) sets it itself.
 - At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
 
 ### Phone (below 60rem, including 320 and 390 px)
@@ -401,7 +401,7 @@ These panels are specified here so every page inherits them. All are built in #4
    all gaps 8 px
 ```
 
-Below the toolbar: the histogram strip at full width, then a row of facets, row table and (when a row is selected) detail. The bottom row takes the remaining height and each of its panels scrolls inside itself.
+Below the toolbar: the histogram strip at full width, then a row of facets, row table and (when a row is selected) detail. Each panel of the bottom row that needs its own scroll sets it itself.
 
 ### Facets (built in #462)
 

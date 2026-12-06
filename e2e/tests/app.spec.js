@@ -350,7 +350,32 @@ test("A short wide screen keeps 28 px sidebar targets and scrolls the sidebar", 
   await signedIn(page);
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
   for (const link of await links.all()) near((await link.boundingBox()).height, 28);
-  near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 28);
+  const signOut = page.getByRole("button", { name: "Sign out" });
+  near((await signOut.boundingBox()).height, 28);
+  await signOut.scrollIntoViewIfNeeded();
+  await expect(signOut).toBeInViewport({ ratio: 1 });
+  await signOut.click();
+  await expect(page.getByLabel("API token")).toBeVisible();
+});
+
+test("Navigating from a scrolled page opens the next page at the top", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await signedIn(page);
+  const main = page.locator("main#content");
+  const scrolled = () => main.evaluate((el) => window.scrollY + el.scrollTop);
+  await main.evaluate((el) => {
+    const tall = document.createElement("div");
+    tall.style.height = "3000px";
+    el.append(tall);
+    window.scrollTo(0, 800);
+    el.scrollTop = 800;
+  });
+  await expect.poll(scrolled).toBe(800);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  const heading = page.getByRole("heading", { level: 1, name: "Metrics", exact: true });
+  await expect(heading).toBeVisible();
+  await expect.poll(scrolled).toBe(0);
+  await expect(heading).toBeInViewport();
 });
 
 test("Focus rings are the indigo focus color in the sign-in panel and the sidebar", async ({ page }) => {
@@ -374,15 +399,19 @@ test("Focus rings are the indigo focus color in the sign-in panel and the sideba
 test("The current phone tab rings in the chrome text color, the others in the focus color", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await signedIn(page);
-  const ring = (locator) => locator.evaluate((el) => getComputedStyle(el).outlineColor);
+  const ring = (locator) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.outlineColor, style.outlineStyle !== "none", style.outlineWidth];
+    });
   await page.locator("a.skip-link").focus();
   await page.keyboard.press("Tab");
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
   await expect(links.first()).toBeFocused();
-  expect(await ring(links.first())).toBe("rgb(255, 255, 255)");
+  expect(await ring(links.first())).toEqual(["rgb(255, 255, 255)", true, "2px"]);
   await page.keyboard.press("Tab");
   await expect(links.nth(1)).toBeFocused();
-  expect(await ring(links.nth(1))).toBe("rgb(91, 108, 240)");
+  expect(await ring(links.nth(1))).toEqual(["rgb(91, 108, 240)", true, "2px"]);
 });
 
 test.describe("coarse pointer", () => {

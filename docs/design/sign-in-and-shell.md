@@ -168,7 +168,7 @@ Phone (320 x 640): top bar y 0 to 44 (wordmark, Sign out 28 px on the right); ta
 | Signed out | Sign-in panel with notice "You are signed out." Page state is dropped. | Token input |
 | Sign-out failed | Shell alert: "Can't sign out. Check your connection, then try again." The page stays. The alert clears on the next sign-out attempt or navigation. | Stays on Sign out |
 | Session ended during use | Sign-in panel with notice "Your session has ended. Enter the token again." | Token input |
-| Hover, focus | Sidebar item states above; work-area controls per `design-system.md`. One focus color, `--color-focus`, everywhere. | |
+| Hover, focus | Sidebar item states above; work-area controls per `design-system.md`. One focus color, `--color-focus`, everywhere, except the current phone tab, whose ring uses `--color-chrome-text`. | |
 | Disabled | No control is ever disabled. Busy buttons say so in their label. | |
 
 Shell alert: `<div class="shell-alert" role="alert">`, empty and `hidden` unless filled. When filled, it floats over the bottom of the work area so the frame does not shift: `position: fixed`, `z-index: var(--z-overlay)`, `--color-danger-subtle` background, 1 px `--color-danger` border, `--radius`, `--shadow-overlay`, `--text-md` `--color-text`, min height `--row-h`, padding `--space-2` `--space-3`, max width `--measure`. Desktop: `inset-block-end: var(--space-3)`, `inset-inline-start: calc(var(--sidebar-w) + var(--space-3))`. Phone: `inset-block-end` and `inset-inline` `--space-2`.
@@ -271,7 +271,7 @@ Look (round 3). CSS px from `getBoundingClientRect` or `getComputedStyle`, 0.5 p
 20. Coarse pointer (Chromium, `hasTouch` and `isMobile`): nav tabs, Sign out, the token input and Sign in are 44 px tall.
 21. Light theme: `body` background `rgb(247, 248, 250)`, `<header>` `rgb(30, 31, 38)`, `.signin-card` `rgb(255, 255, 255)`, Sign in `rgb(79, 95, 232)`.
 22. Dark theme: `body` `rgb(20, 21, 26)`, `<header>` `rgb(30, 31, 38)`, `.signin-card` `rgb(28, 29, 36)`, Sign in `rgb(79, 95, 232)` and 28 px tall. A dark-theme reload shows no white flash.
-23. Focus: a focused nav link and the focused token input compute `outline-color: rgb(91, 108, 240)` and `outline-width: 2px`.
+23. Focus: a focused nav link and the focused token input compute `outline-color: rgb(91, 108, 240)` and `outline-width: 2px`. Exception: the current phone tab computes `rgb(255, 255, 255)`.
 24. Reduced motion: a nav link computes `transition-duration: 0s`.
 25. Page stories, not this one: rows 24 px tall (44 coarse), column labels 11 px uppercase, a severity dot 7 px, facets 200 px, detail 320 px. The empty pages render none of them.
 

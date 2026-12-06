@@ -513,9 +513,8 @@ main:not(.page) {
   }
 
   .page {
-    height: 100dvh;
+    min-height: 100dvh;
     padding: var(--space-3);
-    overflow-y: auto;
   }
 
   main:not(.page) {
