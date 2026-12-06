@@ -18,18 +18,10 @@ const BUSY_SENTENCES = {
     "The storage is not available. Check that tinyobserve is running correctly, then try again.",
 };
 
-function pad(number, width = 2) {
-  return String(number).padStart(width, "0");
-}
-
-function clock(date) {
-  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map((n) => pad(n)).join(":");
-  return time + "." + pad(date.getMilliseconds(), 3);
-}
-
-function day(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
+// The local wall-clock time as an ISO string: its UTC fields are the local ones.
+const iso = (date) => new Date(date - date.getTimezoneOffset() * 60000).toISOString();
+const clock = (date) => iso(date).slice(11, 23);
+const day = (date) => iso(date).slice(0, 10);
 
 export function rowTime(date, wide) {
   if (wide) return day(date) + " " + clock(date);
@@ -42,13 +34,12 @@ export function millis(nanos) {
 }
 
 export function utc(nanos) {
-  const iso = new Date(millis(nanos)).toISOString().slice(0, 19);
-  return iso + "." + pad(BigInt(nanos) % 1000000000n, 9) + "Z";
+  const whole = new Date(millis(nanos)).toISOString().slice(0, 19);
+  return whole + "." + String(BigInt(nanos) % 1000000000n).padStart(9, "0") + "Z";
 }
 
 export function local(ms) {
-  const date = new Date(ms);
-  return day(date) + "T" + clock(date).slice(0, 8);
+  return iso(new Date(ms)).slice(0, 19);
 }
 
 export function severity(log) {
@@ -186,11 +177,6 @@ export function activeCount(filters) {
   return (filters.service.trim() ? 1 : 0) + (filters.severity ? 1 : 0) + attrLines(filters.attributes).length;
 }
 
-function customOk(from, to) {
-  const [start, end] = [new Date(from).getTime(), new Date(to).getTime()];
-  return start < end && end - start <= MAX_RANGE;
-}
-
 export function rangeParams(filters) {
   const params = new URLSearchParams({ range: filters.range });
   if (filters.range === "custom") {
@@ -225,7 +211,7 @@ export function readUrl(search) {
     const value = params.get(id);
     if (LOCAL_TIME.test(value) && calendarOk(value) && !Number.isNaN(new Date(value).getTime())) filters[id] = value;
   }
-  if (filters.range === "custom" && !customOk(filters.from, filters.to)) {
+  if (filters.range === "custom" && check({ ...filters, attributes: "" }, 0).errors) {
     filters.range = "1h";
     filters.from = filters.to = "";
   }

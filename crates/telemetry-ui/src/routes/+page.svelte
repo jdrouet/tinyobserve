@@ -28,9 +28,6 @@
   } from "../lib/logs.js";
 
   const wide = new MediaQuery("(min-width: 60rem)");
-  const RANGE_HINT = `In your local time zone, ${TZ}.`;
-  const ATTRIBUTES_HINT =
-    'One key=value per line, for example http.status_code=500. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on.';
 
   let form = $state({ ...DEFAULTS });
   let errors = $state({});
@@ -47,9 +44,6 @@
   let paged = $state(false);
   let open = $state.raw(null);
   let opener;
-  let fromInput = $state();
-  let toInput = $state();
-  let attributesInput = $state();
   let errorHeading = $state();
   let moreRetry = $state();
   let loadButton = $state();
@@ -108,7 +102,6 @@
         body === null
           ? "(no message)"
           : (typeof body === "string" ? body : jsonText(body)).replace(/\s*[\r\n]+\s*/g, " "),
-      noMessage: body === null,
     };
   }
 
@@ -119,13 +112,7 @@
     });
   }
 
-  async function errorMessage(response) {
-    try {
-      return (await response.json()).error || "";
-    } catch {
-      return "";
-    }
-  }
+  const errorMessage = (response) => response.json().then((body) => body.error || "", () => "");
 
   // Resolves to null when the request was replaced or ended the session: the caller ignores it.
   async function request(body, signal) {
@@ -134,7 +121,6 @@
     let response = await send();
     if (response?.status === 503) {
       await pause(Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000, signal);
-      if (signal.aborted) return null;
       response = await send();
     }
     if (!response || signal.aborted) return null;
@@ -152,7 +138,7 @@
     errors = found;
     if (found.attributes) phoneOpen = true;
     await tick();
-    ({ from: fromInput, to: toInput, attributes: attributesInput })[Object.keys(found)[0]]?.focus();
+    document.getElementById(Object.keys(found)[0])?.focus();
   }
 
   function begin(filters) {
@@ -306,7 +292,7 @@
       </select>
     </div>
     {#if form.range === "custom"}
-      <p class="hint" id="range-hint">{RANGE_HINT}</p>
+      <p class="hint" id="range-hint">In your local time zone, {TZ}.</p>
       <div class="field-inline">
         <label for="from">From</label>
         <input
@@ -317,7 +303,6 @@
           aria-invalid={errors.from ? "true" : undefined}
           aria-describedby={errors.from ? "from-error" : undefined}
           bind:value={form.from}
-          bind:this={fromInput}
         />
       </div>
       <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
@@ -331,7 +316,6 @@
           aria-invalid={errors.to ? "true" : undefined}
           aria-describedby={errors.to ? "to-error" : undefined}
           bind:value={form.to}
-          bind:this={toInput}
         />
       </div>
       <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
@@ -392,9 +376,11 @@
               aria-invalid={errors.attributes ? "true" : undefined}
               aria-describedby={errors.attributes ? "attributes-hint attributes-error" : "attributes-hint"}
               bind:value={form.attributes}
-              bind:this={attributesInput}
             ></textarea>
-            <p class="hint" id="attributes-hint">{ATTRIBUTES_HINT}</p>
+            <p class="hint" id="attributes-hint">
+              One key=value per line, for example http.status_code=500. Put a value in quotes to match it as text.
+              Quote a key that contains =, for example "flag=checkout.v2"=on.
+            </p>
             <p class="field-error" id="attributes-error" role="alert">{errors.attributes ?? ""}</p>
           </div>
         </div>
@@ -427,7 +413,7 @@
                   <time datetime={row.date.toISOString()}>{rowTime(row.date, wide.current)}</time>
                   <span class="sev sev-{row.cls}"><span>{row.word}</span></span>
                   <span class="svc" class:muted={row.noService}>{row.service}</span>
-                  <span class="msg" class:muted={row.noMessage}>{row.msg}</span>
+                  <span class="msg" class:muted={row.log.body === null}>{row.msg}</span>
                 </button>
               </li>
             {/each}

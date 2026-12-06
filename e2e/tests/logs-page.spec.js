@@ -290,22 +290,13 @@ test("a 10 KB message wraps in the detail without any horizontal scroll", async 
   expect((await message.boundingBox()).height).toBeGreaterThan(200);
 });
 
-test("the detail slides in", async ({ page }) => {
+test("the detail slides in, and does not under reduced motion", async ({ page }) => {
   await signIn(page, "/?text=order");
   await expect(status(page)).toContainText("Showing 100 logs");
   await row(page).click();
   expect(await detail(page).evaluate((el) => getComputedStyle(el).animationName)).not.toBe("none");
-});
-
-test.describe("reduced motion", () => {
-  test.use({ reducedMotion: "reduce" });
-
-  test("the detail does not animate", async ({ page }) => {
-    await signIn(page, "/?text=order");
-    await expect(status(page)).toContainText("Showing 100 logs");
-    await row(page).click();
-    expect(await detail(page).evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
-  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await detail(page).evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
 });
 
 for (const [width, height] of [[390, 844], [320, 640]]) {
