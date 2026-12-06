@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
-  import { afterNavigate } from "$app/navigation";
+  import { afterNavigate, beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { activeCount, check, encode, local, rangeParams, TZ } from "../../lib/logs.js";
   import {
@@ -64,16 +64,16 @@
     const one = hits.length && new Set(hits.map((metric) => metric.kind)).size === 1;
     return one && !(names.truncated && names.metrics.at(-1).name === hits[0].name) ? hits[0].kind : undefined;
   });
-  const aggregations = $derived(aggregationsFor(kind));
+  // Offer every aggregation while names load, so a value from the URL never shows blank.
+  const aggregations = $derived(aggregationsFor(names.loading ? undefined : kind));
   const auto = $derived.by(() => {
     const { window } = check({ ...form, attributes: "" }, Date.now());
     return window ? `Auto (${stepLabel(autoStep((window[1] - window[0]) / 1000))})` : "Auto";
   });
   const active = $derived(activeCount(form));
 
-  // Descriptors from the previous range must not narrow the aggregation a new URL restored.
   $effect(() => {
-    if (!names.loading && !aggregations.includes(form.agg)) form.agg = aggregations[0];
+    if (!aggregations.includes(form.agg)) form.agg = aggregations[0];
   });
 
   $effect(() => {
@@ -81,6 +81,10 @@
   });
 
   onDestroy(() => controller?.abort());
+
+  beforeNavigate(({ to }) => {
+    if (to && to.route.id !== page.route.id) controller?.abort();
+  });
 
   afterNavigate(({ from, to, type }) => {
     const same = from && to && from.route.id === to.route.id && from.url.search !== to.url.search;

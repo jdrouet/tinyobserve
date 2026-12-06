@@ -121,6 +121,7 @@ test("the aggregation from a URL waits for the descriptors of its own range", as
 
   await page.goBack();
   await expect.poll(() => calls).toBe(3);
+  await expect(field(page, "Aggregation").locator("option:checked")).toHaveText("p99");
   release();
   await expect(field(page, "Aggregation").locator("option:checked")).toHaveText("p99");
 });
@@ -139,7 +140,49 @@ test("an invalid Custom range settles the names request and drops its reply", as
 });
 
 test("a quantile that is not a plain decimal is rejected, not shown blank", async ({ page }) => {
-  await signIn(page, "/metrics?name=e2e.none&agg=quantile&quantile=0x1");
+  const error = page.getByText("Error: Enter a quantile from 0 to 1, for example 0.75.");
+  await signIn(page, "/metrics?name=e2e.none&agg=quantile&quantile=7.5e-1");
+  await expect(field(page, "Quantile")).toHaveValue("7.5e-1");
   await page.getByRole("button", { name: "Show chart" }).click();
-  await expect(page.getByText("Error: Enter a quantile from 0 to 1, for example 0.75.")).toBeVisible();
+  await expect(error).toHaveCount(0);
+
+  await page.goto("/metrics?name=e2e.none&agg=quantile&quantile=0x1");
+  await page.getByRole("button", { name: "Show chart" }).click();
+  await expect(error).toBeVisible();
+});
+
+test("leaving for another page aborts the names request, so its late 401 cannot sign out", async ({ page }) => {
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  let reached;
+  const gated = new Promise((done) => (reached = done));
+  let open;
+  const slow = new Promise((done) => (open = done));
+  await page.route("**/api/metrics/names", async (route) => {
+    hit();
+    await held;
+    await route.fulfill({ status: 401, json: { error: "expired" } }).catch(() => {});
+  });
+  await signIn(page, "/metrics");
+  await requested;
+  await page.route("**/_app/immutable/nodes/*.js", async (route) => {
+    reached();
+    await slow;
+    await route.continue().catch(() => {});
+  });
+  const aborted = page.waitForEvent("requestfailed", { predicate: isNames, timeout: 5000 });
+  try {
+    await link(page, "Logs").click({ noWaitAfter: true });
+    await gated;
+    await aborted;
+    release();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  } finally {
+    open();
+  }
+  await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/\/\?range=1h$/);
+  await expect(page.getByLabel("API token")).toHaveCount(0);
 });

@@ -64,7 +64,7 @@ export function readMetricsUrl(search) {
     text: "",
     name: (params.get("name") ?? "").trim(),
     agg: params.get("agg") ?? "",
-    quantile: /^\d*\.?\d+$/.test(quantile) ? quantile : "",
+    quantile: /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(quantile) ? quantile : "",
     step: STEP_OPTIONS.some(([seconds]) => String(seconds) === step) ? step : "0",
     by: params.get("by") ?? "",
   };
