@@ -338,6 +338,10 @@ test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion und
   const toolbar = page.locator(".page-head");
   near((await toolbar.boundingBox()).height, 36);
   expect(await toolbar.evaluate((el) => getComputedStyle(el).position)).toBe("sticky");
+  await page.locator("main#content").evaluate((el) => (el.style.minHeight = "3000px"));
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await expect.poll(() => page.evaluate(() => window.scrollY), { timeout: 5000 }).toBe(400);
+  expect((await toolbar.boundingBox()).y).toBe(0);
   const sizes = await page.evaluate(() => ({
     body: getComputedStyle(document.body).fontSize,
     h1: getComputedStyle(document.querySelector(".page-head h1")).fontSize,
@@ -346,8 +350,16 @@ test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion und
   expect(sizes).toEqual({ body: "13px", h1: "15px", weight: "600" });
 });
 
+test("A short wide screen keeps 28 px rail targets and scrolls the rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 150 });
+  await signedIn(page);
+  const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+  for (const link of await links.all()) near((await link.boundingBox()).height, 28);
+  near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 28);
+});
+
 test.describe("coarse pointer", () => {
-  test.use({ hasTouch: true, isMobile: true });
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 800 } });
 
   test("tabs, Sign out, the token input and Sign in are 44 px tall", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "Firefox has no isMobile emulation");
@@ -357,7 +369,11 @@ test.describe("coarse pointer", () => {
     await submitSignIn(page);
     await expect(logs(page)).toBeVisible();
     const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
-    for (const link of await links.all()) near((await link.boundingBox()).height, 44);
+    const boxes = [];
+    for (const link of await links.all()) boxes.push(await link.boundingBox());
+    expect(boxes).toHaveLength(4);
+    expect(new Set(boxes.map((box) => box.y)).size).toBe(1);
+    for (const box of boxes) near(box.height, 44);
     near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 44);
   });
 });

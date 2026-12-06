@@ -6,7 +6,6 @@
 
   --color-bg: #ffffff;
   --color-surface: #f4f5f7;
-  --color-surface-strong: #e8eaee;
   --color-divider: #dde0e5;
   --color-border: #7b828c;
   --color-text: #16181c;
@@ -27,7 +26,6 @@
 
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --text-xs: 0.6875rem;
   --text-sm: 0.75rem;
   --text-md: 0.8125rem;
   --text-lg: 0.875rem;
@@ -67,7 +65,6 @@
   :root {
     --color-bg: #121418;
     --color-surface: #1a1d22;
-    --color-surface-strong: #23272e;
     --color-divider: #2c3038;
     --color-border: #6c737e;
     --color-text: #e3e6ea;
@@ -452,12 +449,14 @@ input[aria-invalid="true"] {
   }
 
   .shell-header .button-chrome {
+    flex: none;
     margin-block-start: auto;
     margin-inline: var(--space-2);
   }
 
   .shell-nav {
     display: flex;
+    flex: none;
     flex-direction: column;
     padding-block: var(--space-2);
     border-top: 0;

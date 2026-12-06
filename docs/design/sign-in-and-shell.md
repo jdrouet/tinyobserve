@@ -170,7 +170,7 @@ Shell alert: `<div class="shell-alert" role="alert">`, empty and `hidden` unless
 - Sign-in order: token input, Sign in. The chrome has no focusable element. Enter in the input submits.
 - Check-failed order: Try again.
 - Shell order: Skip to content, Logs, Metrics, Traces, Dashboards, Sign out, then the page. Skip to content moves focus to `<main id="content" tabindex="-1">`.
-- Accessible names: nav landmark "Pages", links by their text, the current one with `aria-current="page"`. Sign out, Sign in and Try again by their text. The token input by its label "API token". The wordmark image has `alt=""`.
+- Accessible names: nav landmark "Pages", links by their text, the current one with `aria-current="page"`. Sign out, Sign in and Try again by their text. The token input by its label "API token".
 - Live regions: the field error (`role="alert"`, always in the DOM), the error panel (`role="alert"`) and the shell alert (`role="alert"`). The notice is not live: it shows with the view, and the input's description carries it. The Checking text is not live.
 - SvelteKit's `#svelte-announcer` stays in the DOM, visually hidden by the global CSS, and announces page titles on client-side navigation.
 - Landmarks: one `<header>` (banner: the rail or the top bar), one `<nav>` (signed in only), one `<main>`. The rail stays a `<header>`, not an `<aside>`.
