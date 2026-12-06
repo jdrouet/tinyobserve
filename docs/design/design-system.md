@@ -2,6 +2,8 @@
 
 Note: round 3 (2026-12-06) replaced the round-2 look with the observability console direction the PO chose on #461. Rounds 1 and 2 are superseded; their tokens are mapped in "Tokens from older specs".
 
+Note: #462 (2026-12-06) builds the Logs panels at parity with today's Logs page (PO decision on #462). Facet value rows with counts wait for #470 and the histogram strip for #471. Page panels below says what #462 builds; `logs-page.md` has the page.
+
 The visual system of the SvelteKit web UI (ADR 0033, #87, #461). Every page uses these tokens, components and rules. A raw color, size, spacing or duration value in a rule is a defect: add a token here first.
 
 ## Direction
@@ -173,7 +175,7 @@ System stacks only. No web font, no icon font, nothing from another host.
 | `--tracking-label` | `0.04em` | Column labels only |
 | `--weight-regular` | `400` | Body, data |
 | `--weight-medium` | `500` | Field labels, nav items, secondary buttons |
-| `--weight-bold` | `600` | Headings, wordmark, column labels, primary button, current nav item, ERROR and FATAL words, the message line of the detail panel |
+| `--weight-bold` | `600` | Headings, wordmark, column labels, primary button, current nav item, ERROR and FATAL words, the detail panel heading |
 
 - Sizes are in `rem`; the root size is left to the browser, so the user's text size setting applies. Pixel values assume the 16 px default.
 - `body`: `--font-sans`, `--text-md`, `--leading`, `--color-text` on `--color-bg`, `font-variant-numeric: tabular-nums`, so numbers line up in columns in both stacks.
@@ -199,7 +201,9 @@ The spacing scale is a 4 px grid.
 | `--sidebar-w` | `12.5rem` (200) | Sidebar width |
 | `--facets-w` | `12.5rem` (200) | Facet panel width (#462) |
 | `--detail-w` | `20rem` (320) | Detail panel width (#462) |
-| `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#462) |
+| `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#471; unused until then) |
+| `--rows-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr)` | Desktop columns of the Logs row table: time, level, service, message. Used on an element whose font is `--font-mono` `--text-sm`, so `23ch` is 23 mono characters (#462) |
+| `--panes-min-h` | `20rem` (320) | Minimum height of the Logs page on desktop, so a short window scrolls the document instead of crushing the panels (#462) |
 | `--card-max` | `22.5rem` (360) | Sign-in panel width |
 | `--measure` | `40rem` | Maximum width of prose (notices, empty states, intro text) |
 | `--dot-size` | `0.4375rem` (7) | Severity and state dot diameter |
@@ -258,7 +262,7 @@ Shared primitives are global classes in the one global stylesheet. Pages add Sve
 
 | Component | Markup | Spec |
 |---|---|---|
-| Panel | `<section class="panel">` or any element with `.panel` | `--color-panel` background, 1 px `--color-panel-border`, `--radius`, `--shadow-panel`, padding `--space-3`. A panel that scrolls (row table, facets) has `overflow: auto` and `min-height: 0`. Panels never nest. |
+| Panel | `<section class="panel">` or any element with `.panel` | `--color-panel` background, 1 px `--color-panel-border`, `--radius`, `--shadow-panel`, padding `--space-3`. A panel that scrolls (filters, the row table's scroll region, detail) has `overflow: auto` and `min-height: 0`. Panels never nest. |
 | Toolbar | `<div class="page-head">` | A panel: see App shell, Toolbar. |
 | Primary button | `<button class="button-primary">` | `--color-accent` background, `--color-on-accent` text, `--weight-bold`, `--text-md`, height `--control-h`, inline padding `--space-3`, `--radius`, no visible border. Hover and active: `--color-accent-hover`. One per view. |
 | Secondary button | `<button class="button">` | `--color-panel` background, `--color-text`, `--weight-medium`, 1 px `--color-border`, same size. Hover `--color-surface`, active `--color-surface-strong`. |
@@ -289,7 +293,7 @@ Every interactive element has these states:
 Severity and state are a dot plus a word, so color is never the only cue.
 
 - `.sev`: `display: inline-flex; align-items: center; gap: var(--space-2)`, `--text-md`, `--color-text`, `--leading-tight`, `white-space: nowrap`. `::before` is the dot: empty content, `--dot-size` square, `border-radius: 50%`, `flex: none`, background set by the modifier.
-- In a table, the severity column has a fixed width of `calc(var(--dot-size) + var(--space-2) + 6ch)`, so it never changes width between rows.
+- In a table, the severity column has a fixed width of `calc(var(--dot-size) + var(--space-2) + 6ch)`, so it never changes width between rows. The Logs row table uses the `5rem` level column of `--rows-columns` instead (#462).
 - The word comes from the data in uppercase. It is never recolored.
 
 | `severity_number` | Word | Class | Dot |
@@ -349,7 +353,7 @@ x: 0        200 212                                                      W-12  W
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
-- Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page panel that needs its own scroll (the #462 row table) sets it itself.
+- Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page that needs panels with their own scroll (Logs, #462) gives its own wrapper a height; see Page panels.
 - At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
 
 ### Phone (below 60rem, including 320 and 390 px)
@@ -385,32 +389,46 @@ x: 0        200 212                                                      W-12  W
 
 ## Page panels
 
-These panels are specified here so every page inherits them. All are built in #462 (Logs); Traces and Metrics reuse them where they fit.
+These panels are specified here so every page inherits them. #462 (Logs) builds the filter panel, the row table and the detail panel. The facet value rows (#470) and the histogram strip (#471) are specified but not built yet. Traces and Metrics reuse the panels where they fit.
 
 ### Desktop arrangement of the Logs page (built in #462)
 
 ```
 +------------------------------------------------------------------------+
-| toolbar panel                                                    44    |
-+------------------------------------------------------------------------+
-| histogram strip panel: "2,199 logs · 37 errors", bars 64 px            |
+| toolbar panel                                                    44+   |
 +-------------+------------------------------------------+---------------+
-| facets      | row table                                | detail        |
-| 200         | flex 1                                   | 320, on demand|
+| filters     | row table: status line (fixed)           | detail        |
+| 200         |            column head (sticky)          | 320, on demand|
+| own scroll  |            rows ... Load older logs      | own scroll    |
+|             |            (own scroll)                  |               |
 +-------------+------------------------------------------+---------------+
-   all gaps 8 px
+   all gaps 8 px; the whole arrangement is exactly one viewport tall
 ```
 
-Below the toolbar: the histogram strip at full width, then a row of facets, row table and (when a row is selected) detail. Each panel of the bottom row that needs its own scroll sets it itself.
+Height and scroll, desktop (60rem and up). This is the only place the page gets a fixed height; the shell stays as it is (`<main>` has `min-height`, the document scrolls):
 
-### Facets (built in #462)
+- The page wraps its toolbar and panels in one element (the search `<form class="logs">`), a flex column with gap `--space-2`, `height: calc(100dvh - 2 * var(--space-3))` and `min-height: var(--panes-min-h)`. It fills `<main>`'s content box, so the document does not scroll.
+- The toolbar is `flex: none` and keeps its natural height (it grows when it wraps).
+- The bottom row (`.panes`) is `flex: 1 1 0; min-height: 0; display: flex; gap: var(--space-2); position: relative`. Its panels take its full height.
+- Three elements scroll, each on its own: the filter panel, the row table's scroll region (`.rows-scroll`) and the detail panel. Nothing else does. A window shorter than `--panes-min-h` plus the padding scrolls the document as well.
 
-- `<aside class="panel facets" aria-label="Filters">`, width `--facets-w`, `flex: none`.
+Phone (below 60rem): no fixed height and no inner scroll. The form, the filter panel, the row table and the detail panel are in normal flow and the document scrolls, as in the shell.
+
+When #471 lands, the histogram strip goes between the toolbar and `.panes`, `flex: none`.
+
+### Facets (filter panel built in #462, value rows wait for #470)
+
+#462 builds the panel and fills it with today's filter fields:
+
+- `<aside class="panel filters" aria-label="Filters">`, width `--facets-w`, `flex: none`, `overflow: auto`, `min-height: 0` on desktop. It holds one `<details>`: on desktop it is always open and its `<summary>` is `display: none`; on phones the summary shows and the details is closed by default.
+- Its fields are `.field` blocks stacked with gap `--space-3`, each control full width.
+
+#470 adds the value rows below. Until then nothing in the panel is a checkbox:
+
 - Groups stack with gap `--space-3`. Each group is a `<fieldset>` with no border, its `<legend>` a column label (`.label`), margin-block-end `--space-1`.
 - Each value is a `<label>` row: `display: flex; align-items: center; gap: var(--space-2)`, min height `--row-h`, a checkbox (native, `accent-color` gives the accent), the value in `--text-md` (`flex: 1`, ellipsis), the count in `--font-mono` `--text-sm` `--color-text-muted` right aligned. Hover: `--color-surface`, `--radius`.
-- Phone: facets become a `<details class="panel">` with `<summary>` "Filters" above the row table, closed by default.
 
-### Histogram strip (built in #462)
+### Histogram strip (#471, not built in #462)
 
 - A full-width panel. First line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the strip's accessible text. Below it the bar area, `--histogram-h` tall, `aria-hidden="true"`.
 - Bars: one per time bucket, gap 2 px, top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bucket sits on top in `--color-sev-error`.
@@ -418,19 +436,49 @@ Below the toolbar: the histogram strip at full width, then a row of facets, row 
 
 ### Row table (built in #462)
 
-- `<section class="panel rows-panel">` with `padding: 0 var(--space-2)`, `overflow: auto`, holding a `<table>` with `border-collapse: collapse` and `width: 100%`.
-- Header row: `<th scope="col">` column labels, height `--row-h`, sticky to the top of the panel (`position: sticky; top: 0; z-index: var(--z-sticky)`, `--color-panel` background).
-- Rows: min height `--row-h`, cells padding `0 var(--space-2)`, `white-space: nowrap`, 1 px `--color-divider` bottom border, `--leading-tight`, items centered vertically.
-- Columns: Time (`--font-mono` `--text-sm`, fixed width, same format on every page), Level (the severity cell), Service (`--text-md`), Message (`--text-md`, takes the rest, ellipsis on overflow).
-- Hover: `--color-surface`. Selected: `--color-accent-subtle` plus `aria-selected="true"`. No colored side border. A state change restyles the row in place; no column changes width.
-- Rows are focusable in one roving tab stop; Up and Down move, Enter opens the detail panel. The focus ring is drawn inside the row.
+The rows are a list of buttons, not a `<table>`: each row must be one focus stop that opens the detail panel and, below 60rem, wraps onto several lines. `aria-selected` is not valid on a table row outside a grid, and a grid would need roving focus that today's page does not have.
+
+```html
+<section class="panel rows-panel" aria-label="Results">
+  <p class="status" role="status">Showing 100 logs, newest first. Times are in Europe/Paris.</p>
+  <div class="rows-scroll">
+    <div class="rows-head" aria-hidden="true"><span class="label">Time</span><span class="label">Level</span><span class="label">Service</span><span class="label">Message</span></div>
+    <ol class="logs" aria-label="Logs, newest first">
+      <li><button type="button" class="log-row" aria-expanded="false" aria-controls="log-detail">
+        <time datetime="…">2026-11-29 14:03:27.512</time><span class="sev sev-error">ERROR</span><span class="svc">api</span><span class="msg">connection refused…</span>
+      </button></li>
+    </ol>
+    [list footer: Load older logs / end note / error panel]
+  </div>
+</section>
+```
+
+- `.rows-panel`: `flex: 1; min-width: 0`, padding `0 var(--space-2)`. Desktop: a flex column; the status line is `flex: none`, padding-block `--space-1`; `.rows-scroll` is `flex: 1 1 0; min-height: 0; overflow: auto; scroll-padding-block-start: var(--row-h)` (a focused row is never hidden under the sticky head). Phone: block, no overflow.
+- `.rows-head` (desktop only, `display: none` on phones): the same grid as a row, height `--row-h`, sticky (`position: sticky; top: 0; z-index: var(--z-sticky)`, `--color-panel` background), 1 px `--color-divider` bottom border. It is visual only; each row reads as its own text.
+- `.log-row`, desktop: full width, `display: grid; grid-template-columns: var(--rows-columns); column-gap: var(--space-2); align-items: center`, padding `0 var(--space-2)` (so no cell padding eats a track), min height `--row-h`, `--leading-tight`, 1 px `--color-divider` bottom border, no other border, transparent background, text left aligned. Its own font is `--font-mono` `--text-sm` (the time cell and the `ch` of `--rows-columns`); `.sev`, `.svc` and `.msg` use `--font-sans` `--text-md`. Every cell is one line: `white-space: nowrap; overflow: hidden; text-overflow: ellipsis`; the severity cell never cuts.
+- `.log-row`, phone: the narrow row of `logs-page.md`: a wrapping flex row, padding `--space-1` `--space-2`, the message on its own lines, 3 lines at most.
+- Hover: `--color-surface`. Open (`aria-expanded="true"`): `--color-accent-subtle`. No colored side border. No column changes width.
+- Focus: each row is its own Tab stop (parity with today's page); Enter, Space or a click opens the detail panel, and the same on the open row closes it. The focus ring is drawn inside the row.
 
 ### Detail panel (built in #462)
 
-- `<aside class="panel detail" aria-labelledby="detail-title">`, width `--detail-w`, `flex: none`, shown when a row is selected. It slides in (see Motion).
-- Content: a head line in `--font-mono` `--text-sm` `--color-text-muted` (time · severity · service), the message as `<h2 id="detail-title" tabindex="-1">` in `--text-md` `--weight-bold` with `overflow-wrap: anywhere`, a secondary "Close" button at the top right, then the attributes as a two-column table: keys `--font-mono` `--text-sm` `--color-text-muted`, values `--text-sm`, rows min `--row-h`.
-- Escape or "Close" closes it and returns focus to the row. Opening moves focus to its heading.
-- Desktop at 80rem and up: a column to the right of the row table. Desktop below 80rem: it overlays the right edge of the row table (`position: absolute` in the bottom row, `inset-block: 0`, `inset-inline-end: 0`, `z-index: var(--z-overlay)`, `--shadow-overlay`), so the table keeps its width. Phone: a full-width panel after the row table.
+```html
+<aside class="panel detail" id="log-detail" aria-labelledby="detail-title">
+  <div class="detail-head">
+    <h2 id="detail-title" tabindex="-1"><time …>2026-11-29 14:03:27.512</time> <span class="sev sev-error">ERROR</span> api</h2>
+    <button type="button" class="button">Close</button>
+  </div>
+  <pre class="detail-message">full body</pre>
+  <h3>Log attributes</h3><dl>…</dl>  <h3>Resource attributes</h3><dl>…</dl>  <h3>Details</h3><dl>…</dl>
+</aside>
+```
+
+- Rendered only while a row is open (`{#if}`), so it slides in on insertion (see Motion). Width `--detail-w`, `flex: none`. One at a time: opening another row replaces its content.
+- Head: a flex row, `align-items: flex-start`, gap `--space-2`. The heading is `--text-md` `--weight-bold` `--color-text`, `flex: 1`, `overflow-wrap: anywhere`; its time is `--font-mono` `--text-sm`. "Close" is a secondary button.
+- Message: `<pre>`, `--font-mono` `--text-sm` `--color-text`, `white-space: pre-wrap; overflow-wrap: anywhere`, margin-block `--space-2`. A 10 KB body wraps fully, with no inner or page horizontal scroll.
+- Groups: `<h3>` in `--text-sm` `--weight-bold` `--color-text`, margin-block-start `--space-3`. Each `<dl>` is a grid `minmax(6rem, 40%) 1fr`, column gap `--space-2`; each pair min height `--row-h` with a 1 px `--color-divider` bottom border. Keys `--font-mono` `--text-sm` `--color-text-muted`; values `--font-mono` `--text-sm` `--color-text`; both `overflow-wrap: anywhere`. Object and array values are a `<pre>` with the message's wrapping. An empty group shows "None" in `--color-text-muted`.
+- Focus: opening moves focus to the heading (no ring, see Focus target). Close, or Escape while focus is in the panel or on a row, closes it and returns focus to the row that opened it. A new search that replaces the list closes it.
+- 80rem and up: a column to the right of the row table, its own scroll (`overflow: auto; min-height: 0`). 60rem to 80rem: it overlays the right edge of the row table (`position: absolute` in `.panes`, `inset-block: 0`, `inset-inline-end: 0`, `z-index: var(--z-overlay)`, `--shadow-overlay`, own scroll), so the table keeps its width. Phone: a full-width panel in flow after the row table, no own scroll.
 
 ## How the other pages use the system
 

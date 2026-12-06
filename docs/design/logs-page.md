@@ -4,11 +4,165 @@ Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file n
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area. The facets, histogram strip, row table and detail panel are in `design-system.md`, Page panels.
 
+Note: #462 (2026-12-06) rebuilds this page in the SvelteKit UI at parity (PO decision on #462). The section "#462: the Logs page in the SvelteKit UI" is the current spec. It replaces the "Logs view" layouts, the "Result rows" markup, "Expanded details" and the focus order; the filters, checks, URL state, paging, states and error copy still hold. Facet counts (#470) and the histogram (#471) are not part of it.
+
 Design spec for story #7, "Browse and search logs in a web page". It uses the tokens, components and rules in `README.md`.
 
 ## Job
 
 When something in my homelab misbehaves, I want to find the matching logs from my phone or laptop, so I can understand what went wrong without writing API calls by hand.
+
+## #462: the Logs page in the SvelteKit UI
+
+The PO decided on #462: parity now, panels later. This section rebuilds today's behaviour in the look of `design-system.md`, with filters in a left panel, the row table and a detail panel. Facet counts (#470) and the time histogram (#471) are out of scope, as is any behaviour today's page does not have. Everything below "What the API gives us" still holds unless this section changes it.
+
+### What carries over unchanged
+
+Filter controls and their mapping (see "Filters"), attribute line parsing, "Client-side checks", "URL state", "Loading older logs" (cursor paging, 5,000-row cap, end note), the "States" rows for searching, results, empty, partial, exhausted, row cap, session ended, the `503` retry and both error panels, "Error copy", stale-response handling (a replaced request is ignored), the service `<datalist>`, and "after a new search, focus stays where it was".
+
+### Where the controls go
+
+One `<form class="logs" novalidate>` wraps the toolbar and the panels, so Enter in any text field submits it, as today. Control types and semantics do not change; nothing becomes a checkbox.
+
+| Control | Desktop | Phone |
+|---|---|---|
+| Message contains (`type="search"`) | Toolbar, the query field (`flex: 1`, `min-width: 12rem`, `--font-mono` `--text-sm`) | Toolbar, full row |
+| Time range (`<select>`) | Toolbar, after the query field | Toolbar, next row |
+| From, To (`datetime-local`, Custom only) | Toolbar, after Time range; the toolbar wraps to a second row. The time zone hint and each field error take a full toolbar row | Toolbar, one row each |
+| Search (primary) | Toolbar, last | Toolbar, after Time range |
+| Service (text + `<datalist>`), with its hint | Filter panel, first | Filter panel |
+| Min. severity (`<select>`) | Filter panel, second | Filter panel |
+| Attributes (`<textarea rows="3">`), with hint and field error | Filter panel, third, always visible: the "More filters" disclosure is dropped | Filter panel |
+
+- Toolbar fields put the label beside the control (`.field-inline`: `display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1)`, label `--text-sm` `--weight-medium`), so the toolbar keeps its 44 px height. A hint or field error inside it takes `flex-basis: 100%`. The "Message contains" hint stays its accessible description but is `.visually-hidden`: a 44 px toolbar has no room for it.
+- Filter panel fields are `.field` blocks (label above), full panel width.
+- Phone filter panel: `<summary>` "Filters", closed by default. It opens by itself on load when the URL sets service, severity or an attribute, so an active filter is never hidden (today's "More filters" rule, widened to the panel). With active filters the summary reads "Filters (N active)": 1 for service, 1 for severity, 1 per attribute line. A failed check on Attributes opens it before focus moves there.
+- `design-system.md` "Facets": #462 builds the panel (container, width, scroll, phone disclosure) around today's three fields. Checkbox value rows with counts belong to #470, which also decides whether service and severity become multi-select.
+
+### Layout
+
+Desktop, 60rem and up (1280 px, a row open):
+
+```
++---------+--------------------------------------------------------------------+
+|         | Logs  Message contains [order.......] Time range [Last 1 hour v] [Search] |  toolbar 44
+| sidebar +-------------+--------------------------------+---------------------+
+|         | Service     | Showing 100 logs, newest first | 14:03:27.512 ERROR api [Close]
+|         | [api      ] | TIME     LEVEL SERVICE MESSAGE | connection refused… |
+|         | hint        | 2026-... ERROR api     conn... | LOG ATTRIBUTES      |
+|         | Min. sever. | 2026-... WARN  api     retr... | job.id   42         |
+|         | [Any     v] | ...                            | ...                 |
+|         | Attributes  | [Load older logs]              |                     |
+|         | filters 200 | row table, flex 1              | detail 320          |
++---------+-------------+--------------------------------+---------------------+
+```
+
+Below 80rem the detail panel overlays the right edge of the row table instead of taking a column (`design-system.md`, Detail panel).
+
+Phone, below 60rem (320 px):
+
+```
+| top bar, tabs                      |
+| Logs                               |  toolbar
+| Message contains [...............] |
+| Time range [Last 1 hour v] [Search]|
+| > Filters (1 active)               |  filter panel
+| Showing 100 logs, newest first...  |  row table panel
+| 14:03:27.512 ERROR api             |  row, line 1
+| connection refused to db:5432      |  message, up to 3 lines
+| [Load older logs]                  |
+| detail panel, when a row is open   |
+```
+
+### Scroll
+
+| Width | What scrolls | How it gets its height |
+|---|---|---|
+| 60rem and up | `.rows-scroll` (column head, rows, list footer), the filter panel and the detail panel, each on its own. The document does not scroll. | `form.logs` is `height: calc(100dvh - 2 * var(--space-3))` with `min-height: var(--panes-min-h)`. The toolbar is `flex: none`. `.panes` is `flex: 1 1 0; min-height: 0`; its panels stretch to its height and set `min-height: 0`. The status line sits above `.rows-scroll`, outside it. |
+| Below 60rem | The document only. No panel has its own scroll. | Normal flow, no fixed height. |
+| 60rem and up, window shorter than `--panes-min-h` plus 24 px | The document as well as the three panels | `min-height` wins |
+
+- `<main>`, `body` and the shell do not change: `<main>` keeps `min-height: 100dvh` and never gets `overflow` or a fixed height. Only the Logs form gets a height. Navigating away still starts the next page at the top.
+- "Load older logs", the end note and the load-older error panel are the list footer, after the last row: inside `.rows-scroll` on desktop, in the document on phones. The operator reaches them by scrolling to the end of the list, as today. Appending a page keeps the scroll position and focus; it is not infinite scroll.
+- The browser scrolls a focused row into `.rows-scroll`; `scroll-padding-block-start: var(--row-h)` keeps it clear of the sticky head.
+
+### Rows
+
+- Markup, look and columns: `design-system.md`, Row table. Columns Time, Level, Service, Message. Cell content and formats as in "Result rows" (service "(no service)" muted, "(no message)" muted for a `null` body, compact JSON for other bodies, line breaks shown as spaces), without the chevron.
+- The time format follows the layout breakpoint, now 60rem (was 48rem): `YYYY-MM-DD HH:MM:SS.mmm` at 60rem and up; below it `HH:MM:SS.mmm` for today and `MM-DD HH:MM:SS.mmm` otherwise. It updates when the breakpoint is crossed.
+- Below 60rem the row is the narrow row of "Narrow row and large text" (#301, #197), applied to `.log-row`: `display: flex; flex-wrap: wrap; row-gap: var(--space-1); column-gap: var(--space-2)`; time `max-width: 100%`, `white-space: normal`; the severity never wraps; the service shrinks with an ellipsis and drops to its own line when it does not fit; the message is `flex-basis: 100%`, clamped to 3 lines (`line-clamp: 3` and the `-webkit-` form). That section's results at 320 px and 200% text still apply.
+
+### Detail panel
+
+Replaces "Expanded details". Content, in order: heading (full local time, severity, service), Close, the full message, then "Log attributes", "Resource attributes" and "Details" with the pairs, sort order, nanosecond UTC times and omissions of "Expanded details". Integers above 2^53 show exactly, as today. Look and behaviour: `design-system.md`, Detail panel.
+
+Two changes from today follow from the PO's choice of a detail panel: one record is open at a time (today several rows can be open at once), and opening moves focus to the panel heading.
+
+### States
+
+As in "States", placed in the panels:
+
+- Status line: first line of the row table panel, the page's only `role="status"`, with no `tabindex`.
+- Initial load and searching: status "Searching…"; a previous list stays at `--opacity-stale` with `aria-busy="true"` on the `<ol>`. The column head stays.
+- Empty: the `<ol>` and the column head are not rendered; a `.notice` with `<h2>` "No logs found" and the range sentence sits in `.rows-scroll`.
+- Error on a new search: the list is cleared; the `.error-panel` (heading "The search did not work", focused, with "Try again") sits in `.rows-scroll`.
+- Error on Load older: rows stay; the error panel replaces the button in the list footer; focus moves to its "Try again".
+- Exhausted or capped while the button had focus: focus moves to the end note (`tabindex="-1"`), as today.
+- Field errors: `.field-error` under From, To (toolbar) or Attributes (filter panel).
+- Disabled: no control is disabled. A busy button says "Loading…".
+- Session ended: after sign-in the page re-runs a search with the form values the user had when the session ended, not the URL's last Query. An explicit Sign out discards them.
+
+### Keyboard and screen reader
+
+Replaces the focus order of "Keyboard and screen reader": the shell (Skip to content, nav, Sign out), Message contains, Time range, (From, To), Search, (on phones the Filters summary), Service, Min. severity, Attributes, each row, the list footer button, then Close when the detail panel is open.
+
+- The shell's "Skip to content" replaces today's "Skip to results".
+- Rows: Tab and Shift+Tab move between rows; Enter or Space opens or closes the detail panel. No arrow-key bindings (today's page has none).
+- Escape on a row or inside the detail panel closes the panel and focuses its row. Escape in a field keeps its native behaviour.
+- A row's accessible name is its visible text in order; its state is `aria-expanded`.
+- Headings: `<h1>` "Logs" in the toolbar; `<h2>` for "No logs found", the error panel and the detail heading; `<h3>` for the detail groups.
+
+### Copy
+
+As in "Copy", except: "Skip to results" and "More filters" are gone. New: "Filters", "Filters (2 active)", "Close", the column labels "Time", "Level", "Service", "Message", and the row table region name "Results".
+
+### e2e
+
+`e2e/tests/logs.spec.js` from main must pass with selector edits only, then join the `ported` list. The design keeps every name it uses: the list "Logs, newest first" with one `listitem` per log, the `time` elements, the labels "Message contains" and "Attributes" (with its description), the buttons "Search" and "Load older logs", the status texts, the headings "Resource attributes", "The search did not work" and "Sign in". The expected edits all follow from the details moving out of the row:
+
+- "search, expand and page logs": `expect(newest).toContainText("deployment.environment")` reads the detail panel (`#log-detail`).
+- The two "above 2^53" tests: the `getByText` counts span the row and the detail panel, not the list item alone.
+- "readable at 320 px": the two `body` matches are the row and the detail `<pre>`, so `bodies` is read from `main`. `measureRows` in `rows.js` is unchanged: the row button is the nearest element holding time, service and message.
+- Two fixtures target the first Logs request: "a Logs search replaced by a newer one shows no stale error" and "a late Logs result after a newer search is ignored". They change `calls++ === 1` and `calls++ !== 1` to `0`, because the shell never searches before sign-in, so the first post-sign-in search is call 0 where on main it was call 1. No assertion changes.
+
+New tests (ADR 0020) cover the scroll contract and the detail panel; see the criteria below.
+
+### Affected surfaces
+
+Hints for the architect: the Logs route (`src/routes/+page.svelte`, today an `EmptyPage`), new Logs components (form, row list, detail panel), `app.css` for the panel classes and the tokens the page adds (`--color-divider`, the severity colors, `--color-on-danger`, `--text-xs`, `--tracking-label`, `--dot-size`, `--radius-sm`, `--z-sticky`, `--opacity-stale`, `--duration-panel`, `--facets-w`, `--detail-w`, `--rows-columns`, `--panes-min-h`), `e2e/tests/logs.spec.js`, `e2e/tests/rows.js`, `e2e/playwright.config.js`. The Dashboards logs Panel reuses the row in its own story.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
+
+1. Desktop scroll: with 100 rows, `document.documentElement.scrollHeight <= innerHeight`; `.rows-scroll` computes `overflow-y: auto` and has `scrollHeight > clientHeight`; scrolling it to the end shows "Load older logs" while `.page-head` stays at y 12. The filter panel and the open detail panel compute `overflow-y: auto`. `<main>` computes `overflow-y: visible`.
+2. Pressing "Load older logs" at the end of `.rows-scroll` gives 150 rows, does not reset `.rows-scroll.scrollTop` to 0, and leaves focus on the end note.
+3. Phone scroll at 390 x 844 and 320 x 640: no element inside `<main>` has both a non-`visible` overflow and `scrollHeight > clientHeight`; the document scrolls; no horizontal page scroll.
+4. At 1280 x 300 the form is 320 px tall and the document scrolls. The shell test "Navigating from a scrolled page opens the next page at the top" still passes.
+5. Layout: toolbar at x 212, y 12, 44 tall; filter panel 200 wide; with a row open, the detail panel is 320 wide to the right of the row table; gaps 8. At 1100 px wide the open detail panel overlaps the row table's right edge and the row table keeps its width.
+6. Rows at 1280: 24 px tall; time, level, service and message on one line; every message cell starts at the x of the "Message" column label; a FATAL badge fits its column.
+7. Phone rows at 320 px with 100% and 200% text: the #301 criteria (16a in the old list) hold for `.log-row`.
+8. A click, Enter or Space on a row sets `aria-expanded="true"` and the `--color-accent-subtle` background, opens the detail panel and focuses its heading. Close or Escape closes it and focuses the row. Pressing the open row again closes it. A new search closes it.
+9. Detail: a 10 KB single-line body wraps in the `<pre>` with `scrollWidth <= clientWidth`; the three group headings show; an empty group shows "None".
+10. Phone filter panel: closed by default; open on load with `?service=api`, summary "Filters (1 active)"; a bad attribute line opens it and focuses Attributes.
+11. `logs.spec.js` passes with only the selector edits and the two fixture counters listed above, in Chromium and Firefox.
+12. Keyboard only: the focus order above, a visible ring on every stop, and a focused row is never hidden under the sticky head.
+13. Reduced motion: the detail panel appears with no animation.
+14. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+
+### Open questions
+
+None blocking. Two choices follow the parity rule; the PO may revisit them later: rows keep one Tab stop each instead of the roving Up/Down focus that `design-system.md` first described, and the phone filter panel starts closed, where today's phone page shows Service, Min. severity and Message contains open.
 
 ## What the API gives us
 
