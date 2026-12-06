@@ -94,7 +94,7 @@
   onDestroy(() => (controller?.abort(), chartController?.abort()));
 
   // A chart reply writes the URL with a shallow goto, which would cancel a navigation pending here, so abort it first.
-  // A link to the URL already shown changes nothing the effect sees, so it loads here.
+  // A link, Back or Forward to the URL already shown changes nothing the effect sees, so it loads here.
   beforeNavigate(({ to, type }) => {
     if (!to) return;
     if (to.route.id !== page.route.id) {
@@ -103,7 +103,7 @@
       chartController?.abort();
     } else if (type !== "goto") {
       chartController?.abort();
-      if (type === "link" && to.url.search === written) load(written);
+      if (to.url.search === written) load(written);
     }
   });
 
@@ -237,6 +237,7 @@
   }
 
   function edited({ target }) {
+    token = undefined;
     for (const id of target.id === "name" || target.id === "quantile" ? [target.id, "agg"] : [target.id]) {
       delete errors[id];
     }

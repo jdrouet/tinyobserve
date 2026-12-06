@@ -445,27 +445,74 @@ test("a chart submitted while the names load is not queried again", async ({ pag
   expect(sent.map((body) => body.by)).toEqual([["http.route"]]);
 });
 
-for (const wait of [1, 20]) {
-  test(`a chart that lands while a metric link loads does not cancel the link (${wait} ms)`, async ({ page }) => {
-    await parkFirstText(page, "/api/metrics/query");
-    await signIn(page, CHECKOUT);
-    await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
-    await page.getByText(/metrics in this time range/).click();
-    const queue = page.getByRole("link", { name: "queue.depth", exact: true });
-    try {
-      await queue.evaluate(
-        (anchor, wait) => {
-          anchor.click();
-          setTimeout(() => window.release(), wait);
-        },
-        wait,
-      );
-    } finally {
-      await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
-    }
-    await settle(page);
-    await expect.poll(() => new URL(page.url()).searchParams.get("name")).toBe("queue.depth");
-    await expect(field(page, "Metric")).toHaveValue("queue.depth");
-    await expect(heading(page)).toBeFocused();
+test("a metric link aborts the pending chart before it commits", async ({ page }) => {
+  await parkFirstText(page, "/api/metrics/query");
+  await page.addInitScript(() => {
+    const signals = [];
+    const atPush = [];
+    window.atPush = atPush;
+    const send = window.fetch;
+    window.fetch = function (input, init) {
+      if (String(input).endsWith("/api/metrics/query")) signals.push(init.signal);
+      return send.apply(this, arguments);
+    };
+    const push = history.pushState;
+    history.pushState = function () {
+      atPush.push(signals.map((signal) => signal.aborted));
+      return push.apply(this, arguments);
+    };
   });
-}
+  await signIn(page, CHECKOUT);
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await page.getByText(/metrics in this time range/).click();
+  try {
+    await page.getByRole("link", { name: "queue.depth", exact: true }).click();
+    await expect(field(page, "Metric")).toHaveValue("queue.depth");
+  } finally {
+    await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  }
+  await settle(page);
+  expect(await page.evaluate(() => window.atPush)).toEqual([[true]]);
+  await expect.poll(() => new URL(page.url()).searchParams.get("name")).toBe("queue.depth");
+  await expect(heading(page)).toBeFocused();
+});
+
+test("a field edited while the names load cancels the automatic chart", async ({ page }) => {
+  const sent = queries(page);
+  await parkFirstText(page, "/api/metrics/names");
+  await signIn(page, CHECKOUT);
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await field(page, "Metric").fill("queue.depth");
+  await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  await settle(page);
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
+  expect(sent).toHaveLength(0);
+});
+
+test("Back to the URL already shown reloads a chart that was in flight", async ({ page }) => {
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  let calls = 0;
+  await page.route("**/api/metrics/query", async (route) => {
+    if (calls++ !== 2) return route.continue();
+    hit();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  await page.getByText(/metrics in this time range/).click();
+  await page.getByRole("link", { name: "checkout.latency", exact: true }).click();
+  await expect.poll(() => calls).toBe(2);
+  await expect(page).toHaveURL(/agg=avg/);
+  try {
+    await show(page).click();
+    await requested;
+    await page.goBack();
+    await expect(status(page)).toContainText("1 line");
+  } finally {
+    release();
+  }
+});
