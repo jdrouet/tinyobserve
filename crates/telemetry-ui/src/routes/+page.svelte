@@ -1,2 +1,5 @@
-<h1>tinyobserve</h1>
-<p>The web UI is being rebuilt.</p>
+<script>
+  import EmptyPage from "../lib/EmptyPage.svelte";
+</script>
+
+<EmptyPage name="Logs" />
