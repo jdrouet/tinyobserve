@@ -35,11 +35,12 @@ jobs:
             echo "Dockerfile uses Node ${found:-none}, .nvmrc is $want" >&2
             exit 1
           fi
-      - name: A missing UI bundle warns, or fails when required
+      - name: Without a UI bundle cargo warns and tests pass, or fails when required
         shell: bash
         run: |
           env -u TINYOBSERVE_REQUIRE_UI cargo check -p tinyobserve-telemetry-ui --locked 2>&1 | tee ui-check.log
           grep -qF 'UI bundle not built' ui-check.log
+          env -u TINYOBSERVE_REQUIRE_UI cargo test -p tinyobserve-telemetry-ui -p tinyobserve --locked --lib --test search
           if cargo check -p tinyobserve-telemetry-ui --locked 2> ui-req.log; then
             echo "a missing UI bundle did not fail the build" >&2
             exit 1

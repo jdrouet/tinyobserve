@@ -4,7 +4,7 @@ Domain words are defined in CONTEXT.md. Use its capitalised terms in code, docs 
 
 ## Gate
 
-These are the `check` job of .github/workflows/ci.yml, in order (the job also checks that .nvmrc matches the Dockerfile and that a missing UI bundle warns, or fails when required), plus the `shellcheck`, `coverage` and `e2e` jobs. ci.yml is the authority if they drift. Run all of them before handing off.
+These are the `check` job of .github/workflows/ci.yml, in order (the job also checks that .nvmrc matches the Dockerfile and that without a UI bundle cargo warns and the UI tests pass, or fails when required), plus the `shellcheck`, `coverage` and `e2e` jobs. ci.yml is the authority if they drift. Run all of them before handing off.
 
 ```
 scripts/ui-bundle.sh

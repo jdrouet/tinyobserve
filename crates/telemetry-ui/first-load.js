@@ -12,7 +12,7 @@ for (const i of [...page.layouts, ...page.errors, page.leaf]) {
   for (const f of [...node.imports, ...node.stylesheets]) files.add(f);
 }
 const html = readFileSync("build/index.html", "utf8");
-for (const [, p] of html.matchAll(/(?:src|href)="\/([^"]*)"/g)) {
+for (const [, p] of html.matchAll(/(?:src|href)="\/(?!\/)([^"]*)"/g)) {
   if (!p.includes("//") && !/^[a-z][a-z0-9+.-]*:/i.test(p)) files.add(p);
 }
 const list = [...files].map((f) => f.replace(/^\//, "")).sort();
