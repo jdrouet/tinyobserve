@@ -26,7 +26,8 @@ function failed(failure) {
 }
 
 function json(method, body) {
-  return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return { method, headers: { "content-type": "application/json" }, body: text };
 }
 
 export async function check() {
@@ -48,6 +49,16 @@ export async function check() {
   flag(signedIn);
   session.notice = ended ? ENDED : "";
   session.view = signedIn ? "shell" : "signin";
+}
+
+// What a page gives up when its request ends the session, for the same page after sign-in.
+let resume = null;
+
+// Returns the value saved for this exact URL once, and drops it otherwise.
+export function takeResume() {
+  const saved = resume;
+  resume = null;
+  return saved?.href === location.href ? saved.value : null;
 }
 
 // The pending sign-out, so a later sign-in cannot be undone by its late reply.
@@ -82,16 +93,19 @@ export async function signOut() {
   if (session.generation !== started) return true;
   if (!ok) return false;
   flag(false);
+  resume = null;
   show("signin", "You are signed out.");
   return true;
 }
 
 // Resolves to the response, or null when the reply is stale or the session has ended.
-export async function post(path, body) {
+// A string body is sent as is. `expired` runs when this reply ends the session and returns what to resume with.
+export async function post(path, body, signal, expired) {
   const started = session.generation;
-  const response = await fetch(path, json("POST", body));
-  if (session.generation !== started) return null;
+  const response = await fetch(path, { ...json("POST", body), signal });
+  if (session.generation !== started || signal?.aborted) return null;
   if (response.status === 401) {
+    resume = expired ? { href: location.href, value: expired() } : null;
     flag(false);
     show("signin", ENDED);
     return null;

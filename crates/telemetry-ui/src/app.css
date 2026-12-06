@@ -343,7 +343,7 @@ textarea[aria-invalid="true"] {
   font-weight: var(--weight-bold);
 }
 
-.sev-fatal {
+.sev-fatal > span {
   padding-inline: var(--space-1);
   border-radius: var(--radius-sm);
   background: var(--color-danger);
