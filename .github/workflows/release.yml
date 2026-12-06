@@ -123,9 +123,11 @@ jobs:
           test -n "$(sudo find /var/lib/tinyobserve -name '*.sqlite')"
           code="$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/)"
           test "$code" = 200
-          js="$(curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
+          html="$(curl -fsS --max-time 5 http://127.0.0.1:8080/)"
+          js="$(printf '%s' "$html" | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
           test -n "$js"
-          test "$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")" = "200 text/javascript; charset=utf-8"
+          got="$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")"
+          test "$got" = "200 text/javascript; charset=utf-8"
 
           sudo systemctl kill -s KILL tinyobserve
           for _ in $(seq 20); do
@@ -660,9 +662,11 @@ jobs:
           write_config conf
           run_container
           wait_ready
-          js="$(curl -fsS --max-time 5 http://127.0.0.1:8080/ | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
+          html="$(curl -fsS --max-time 5 http://127.0.0.1:8080/)"
+          js="$(printf '%s' "$html" | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
           test -n "$js"
-          test "$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")" = "200 text/javascript; charset=utf-8"
+          got="$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")"
+          test "$got" = "200 text/javascript; charset=utf-8"
           post_record
           test "$(count)" -ge 1
 
