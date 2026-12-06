@@ -16,6 +16,8 @@ Color strategy: restrained. Neutrals are a cool slate ramp, plus one accent and 
 
 ## Color tokens
 
+app.css declares only the tokens the shipped pages use; a page story adds the tokens it needs from these tables.
+
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `--color-bg` | `#ffffff` | `#0f1217` | Page and input background, data surface, sign-in card |

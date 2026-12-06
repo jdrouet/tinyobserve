@@ -18,27 +18,12 @@
   --color-focus: #1f55c6;
   --color-danger: #b3261e;
   --color-danger-subtle: #fcefed;
-  --color-ok: #1b7a3a;
-  --color-sev-low: #58616c;
-  --color-sev-info: #0b6a85;
-  --color-sev-warn: #8a5100;
-  --color-sev-error: #b3261e;
-  --color-on-sev-error: #ffffff;
   --color-chrome: #1a2029;
   --color-chrome-text: #eef1f5;
   --color-chrome-muted: #aeb7c2;
   --color-chrome-hover: #262e39;
   --color-chrome-border: #6f7987;
   --color-chrome-accent: #8fb1ff;
-  --color-series-1: #1f55c6;
-  --color-series-2: #b45309;
-  --color-series-3: #0f766e;
-  --color-series-4: #a21caf;
-  --color-series-5: #6d28d9;
-  --color-series-6: #4d7c0f;
-  --color-series-7: #b91c1c;
-  --color-series-8: #57534e;
-  --color-grid: #dde2e7;
 
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -47,7 +32,6 @@
   --text-md: 0.875rem;
   --text-lg: 1rem;
   --text-xl: 1.125rem;
-  --text-value: 2rem;
   --leading: 1.5;
   --leading-tight: 1.25;
   --weight-regular: 400;
@@ -59,28 +43,18 @@
   --space-3: 0.75rem;
   --space-4: 1rem;
   --space-5: 1.5rem;
-  --space-6: 2rem;
   --space-7: 3rem;
   --control-h: 2rem;
-  --row-h: 1.75rem;
   --header-h: 3rem;
   --content-max: 120rem;
   --measure: 40rem;
   --card-max: 24rem;
-  --radius-sm: 0.125rem;
   --radius: 0.25rem;
   --border-width: 1px;
   --focus-width: 2px;
   --focus-offset: 2px;
   --indicator: 2px;
   --z-header: 10;
-  --opacity-stale: 0.6;
-  --chart-height: 15rem;
-  --chart-line: 2px;
-  --bar-height: 0.5rem;
-  --bar-min: 2px;
-  --indent: 0.75rem;
-  --indent-cap: 4;
 
   --duration-fast: 120ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -102,40 +76,17 @@
     --color-focus: #86a8ff;
     --color-danger: #ff8a7e;
     --color-danger-subtle: #2c1715;
-    --color-ok: #62d48c;
-    --color-sev-low: #9ba5b2;
-    --color-sev-info: #5cc6e2;
-    --color-sev-warn: #f0b44c;
-    --color-sev-error: #ff8a7e;
-    --color-on-sev-error: #0f1217;
     --color-chrome: #0a0d11;
     --color-chrome-muted: #a3adba;
     --color-chrome-hover: #1a2029;
     --color-chrome-border: #5d6774;
     --color-chrome-accent: #86a8ff;
-    --color-series-1: #86a8ff;
-    --color-series-2: #f0b45a;
-    --color-series-3: #2dd4bf;
-    --color-series-4: #f0abfc;
-    --color-series-5: #c4b5fd;
-    --color-series-6: #a3e635;
-    --color-series-7: #ff8a80;
-    --color-series-8: #d6d3d1;
-    --color-grid: #2b323c;
   }
 }
 
 @media (pointer: coarse) {
   :root {
     --control-h: 2.75rem;
-    --row-h: 2.75rem;
-  }
-}
-
-@media (min-width: 48rem) {
-  :root {
-    --chart-height: 20rem;
-    --indent-cap: 16;
   }
 }
 
