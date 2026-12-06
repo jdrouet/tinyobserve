@@ -1,15 +1,17 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
-  import { afterNavigate, beforeNavigate } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { activeCount, check, encode, local, rangeParams, TZ } from "../../lib/logs.js";
+  import { activeCount, between, check, encode, failure, local, NETWORK_ERROR, rangeParams, TZ } from "../../lib/logs.js";
   import {
     AGG,
     STEP_OPTIONS,
     aggregationsFor,
-    alignStart,
     autoStep,
+    buildQuery,
+    fieldError,
     readMetricsUrl,
+    reviveGroups,
     stepLabel,
   } from "../../lib/metrics.js";
   import { nav, request, takeResume } from "../../lib/session.svelte.js";
@@ -17,18 +19,26 @@
   const PICK = "Choose a metric and select Show chart.";
   const NONE = "No metrics were stored in this time range. Check that the collector sends metrics, or pick a wider range.";
   const STEP_HINT = "Use a step at least as long as the collection interval, often 1 minute.";
+  const SENT = ["name", "agg", "quantile", "step", "by", "attributes", "range", "from", "to"];
   const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
 
   let form = $state(readMetricsUrl(""));
   let errors = $state({});
   let names = $state.raw({ metrics: [], truncated: false, failed: false, loading: true, start: "", end: "" });
   let notice = $state("");
+  let empty = $state("");
+  let failed = $state("");
+  let status = $state("");
+  let busy = $state(false);
+  let errorHeading = $state();
   let sort = $state("name");
   let moreOpen = $state(false);
   let formEl;
   let heading;
   let controller;
+  let chartController;
   let written;
+  let leaving = false;
 
   const counts = $derived.by(() => {
     const total = new Map();
@@ -80,13 +90,18 @@
     nav.range = rangeParams(form).toString();
   });
 
-  onDestroy(() => controller?.abort());
+  onDestroy(() => (controller?.abort(), chartController?.abort()));
 
   beforeNavigate(({ to }) => {
-    if (to && to.route.id !== page.route.id) controller?.abort();
+    if (to && to.route.id !== page.route.id) {
+      leaving = true;
+      controller?.abort();
+      chartController?.abort();
+    }
   });
 
   afterNavigate(({ from, to, type }) => {
+    leaving = false;
     const same = from && to && from.route.id === to.route.id && from.url.search !== to.url.search;
     if (same && (type === "link" || type === "popstate")) {
       heading.focus();
@@ -105,8 +120,10 @@
     form = takeResume() ?? readMetricsUrl(search);
     moreOpen = activeCount(form) > 0;
     errors = {};
-    notice = "";
-    loadNames();
+    notice = empty = failed = status = "";
+    busy = false;
+    chartController?.abort();
+    loadNames().then((applied) => applied && form.name.trim() && start());
   }
 
   // Resolves true only when its reply was applied, even as a failure. A stale reply or an invalid range gives false.
@@ -139,34 +156,70 @@
     return true;
   }
 
-  function problems() {
-    const found = check(form, Date.now());
-    const errs = { ...found.errors };
-    if (!form.name.trim()) errs.name = "Error: Enter a metric name.";
-    if (found.window) {
-      const [start, end] = found.window;
-      const step = Number(form.step) || autoStep((end - start) / 1000);
-      if (Math.ceil((end - alignStart(start, end, step * 1000)) / (step * 1000)) > 1000) {
-        errs.step = "Error: This step gives more than 1,000 points for this range. Pick a larger step.";
-      }
-    }
-    const q = Number(form.quantile);
-    if (form.agg === "quantile" && (form.quantile === "" || !(q >= 0 && q <= 1))) {
-      errs.quantile = "Error: Enter a quantile from 0 to 1, for example 0.75.";
-    }
-    return errs;
-  }
+  const mark = () => SENT.map((key) => form[key]).join("\n");
 
-  async function submit(event) {
-    event.preventDefault();
-    const found = problems();
+  async function start() {
+    const query = buildQuery(form, Date.now());
     errors = {};
-    if (!Object.keys(found).length) return;
+    if (!query.errors) return run(query);
     await tick();
-    errors = found;
-    if (found.attributes) moreOpen = true;
+    errors = query.errors;
+    if (errors.attributes) moreOpen = true;
     await tick();
     formEl.querySelector('[aria-invalid="true"]')?.focus();
+  }
+
+  async function run(query) {
+    chartController?.abort();
+    const mine = (chartController = new AbortController());
+    const sent = mark();
+    notice = empty = failed = "";
+    busy = true;
+    status = "Loading chart…";
+    try {
+      const result = await request("/api/metrics/query", encode(query.body), mine.signal, () => $state.snapshot(form));
+      if (!result) return;
+      if (result.error) return fail(result.error, sent);
+      reviveGroups(result.data);
+      if (!leaving) {
+        const params = "?" + query.params;
+        written = new URL(params, location.href).search;
+        goto(params, { shallow: true, replace: true });
+      }
+      show(result.data, query);
+    } catch {
+      if (!mine.signal.aborted) fail({ message: NETWORK_ERROR });
+    } finally {
+      if (chartController === mine) busy = false;
+    }
+  }
+
+  function fail(error, sent) {
+    status = "The chart did not load.";
+    const hit = fieldError(error);
+    if (!hit) {
+      failed = error.status ? failure(error, "query") : error.message;
+      tick().then(() => errorHeading?.focus());
+    } else if (mark() === sent) {
+      errors = { [hit[0]]: hit[1] };
+      tick().then(() => document.getElementById(hit[0])?.focus());
+    }
+  }
+
+  function show({ groups, timestamps_unix_nano: stamps }, query) {
+    if (!groups.length) {
+      const range = between(...query.bounds);
+      empty = `Nothing recorded for ${query.body.name} between ${range}. Try a wider time range or remove a filter.`;
+      status = "No data found.";
+      return;
+    }
+    const lines = groups.length > 8 ? `Showing 8 of ${groups.length} lines` : `${groups.length} ${groups.length === 1 ? "line" : "lines"}`;
+    status = `${lines}, ${stamps.length} ${stamps.length === 1 ? "step" : "steps"} of ${stepLabel(query.step)}. Times are in ${TZ}.`;
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    start();
   }
 
   function edited({ target }) {
@@ -294,7 +347,7 @@
       </div>
       <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
     {/if}
-    <button type="submit" class="button-primary">Show chart</button>
+    <button type="submit" class="button-primary" aria-busy={busy ? "true" : undefined}>Show chart</button>
   </div>
 
   <div class="panel options">
@@ -400,12 +453,25 @@
   </section>
 {/if}
 
-<section class="panel chart-panel" aria-label="Chart">
-  <p class="status" role="status"></p>
+<section class="panel chart-panel" aria-label="Chart" aria-busy={busy ? "true" : undefined}>
+  <p class="status" role="status">{status}</p>
   {#if notice}
     <div class="notice">
       <h2>Pick a metric</h2>
       <p>{notice}</p>
+    </div>
+  {/if}
+  {#if empty}
+    <div class="notice">
+      <h2>No data</h2>
+      <p>{empty}</p>
+    </div>
+  {/if}
+  {#if failed}
+    <div class="error-panel" role="alert">
+      <h2 tabindex="-1" bind:this={errorHeading}>Can't load the chart</h2>
+      <p>{failed}</p>
+      <button type="button" class="button" onclick={start}>Try again</button>
     </div>
   {/if}
 </section>

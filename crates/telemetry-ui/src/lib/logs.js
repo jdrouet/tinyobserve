@@ -153,7 +153,7 @@ function exact(holder, key) {
   }
 }
 
-function exactKeys(...objects) {
+export function exactKeys(...objects) {
   for (const o of objects) for (const k of Object.keys(o ?? {})) exact(o, k);
 }
 

@@ -1,8 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { parkFirstText } from "./park.js";
-import { signIn } from "./sign-in.js";
+import { signIn, submitSignIn } from "./sign-in.js";
 
 const isNames = (request) => new URL(request.url()).pathname === "/api/metrics/names";
+const isQuery = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/metrics/query";
+const queries = (page) => {
+  const posts = [];
+  page.on("request", (request) => isQuery(request) && posts.push(request.postDataJSON()));
+  return posts;
+};
+const status = (page) => page.getByRole("status");
+const show = (page) => page.getByRole("button", { name: "Show chart" });
+const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+const CHECKOUT = "/metrics?range=1h&name=checkout.latency";
 const link = (page, name) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true });
 const field = (page, name) => page.getByLabel(name, { exact: true });
 const heading = (page) => page.getByRole("heading", { level: 1, name: "Metrics", exact: true });
@@ -139,16 +149,19 @@ test("an invalid Custom range settles the names request and drops its reply", as
   await expect(page.getByText(/metrics? in this time range/)).toHaveCount(0);
 });
 
-test("a quantile that is not a plain decimal is rejected, not shown blank", async ({ page }) => {
+test("a quantile in exponent notation is accepted and a hexadecimal one is rejected", async ({ page }) => {
   const error = page.getByText("Error: Enter a quantile from 0 to 1, for example 0.75.");
   await signIn(page, "/metrics?name=e2e.none&agg=quantile&quantile=7.5e-1");
   await expect(field(page, "Quantile")).toHaveValue("7.5e-1");
-  await page.getByRole("button", { name: "Show chart" }).click();
+  await show(page).click();
   await expect(error).toHaveCount(0);
 
-  await page.goto("/metrics?name=e2e.none&agg=quantile&quantile=0x1");
-  await page.getByRole("button", { name: "Show chart" }).click();
-  await expect(error).toBeVisible();
+  for (const bad of ["0x1", "%2B0.75", "1."]) {
+    await page.goto(`/metrics?name=e2e.none&agg=quantile&quantile=${bad}`);
+    await expect(field(page, "Quantile")).toHaveValue("");
+    await show(page).click();
+    await expect(error).toBeVisible();
+  }
 });
 
 test("leaving for another page aborts the names request, so its late 401 cannot sign out", async ({ page }) => {
@@ -185,4 +198,217 @@ test("leaving for another page aborts the names request, so its late 401 cannot 
   await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
   await expect(page).toHaveURL(/\/\?range=1h$/);
   await expect(page.getByLabel("API token")).toHaveCount(0);
+});
+
+test("a replaced chart's late success is ignored", async ({ page }) => {
+  await parkFirstText(page, "/api/metrics/query");
+  await signIn(page, "/metrics");
+  await field(page, "Metric").fill("queue.depth");
+  await show(page).click();
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await field(page, "Group by").fill("queue");
+  await show(page).click();
+  await expect(status(page)).toContainText("Showing 8 of 9 lines");
+  await expect.poll(() => new URL(page.url()).searchParams.get("by")).toBe("queue");
+
+  await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  await settle(page);
+  await expect(status(page)).toContainText("Showing 8 of 9 lines");
+  expect(new URL(page.url()).searchParams.get("by")).toBe("queue");
+});
+
+test("a named URL sends one query", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  await page.waitForLoadState("networkidle");
+  expect(sent).toHaveLength(1);
+});
+
+test("an obsolete names load starts no query", async ({ page }) => {
+  const sent = queries(page);
+  await parkFirstText(page, "/api/metrics/names");
+  await signIn(page, CHECKOUT);
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await page.route("**/api/metrics/names", (route) =>
+    route.fulfill({ json: { metrics: [{ name: "e2e.only", kind: "gauge", unit: "", series: 1 }], truncated: false } }),
+  );
+  await field(page, "Time range").selectOption("6h");
+  await expect(page.getByText("1 metric in this time range")).toBeVisible();
+
+  await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  await settle(page);
+  await page.waitForLoadState("networkidle");
+  expect(sent).toHaveLength(0);
+});
+
+for (const fresh of [false, true]) {
+  test(`a chart that lands while another page loads does not cancel the navigation${fresh ? ", even a new one" : ""}`, async ({ page }) => {
+    let release;
+    const held = new Promise((done) => (release = done));
+    let hit;
+    const requested = new Promise((done) => (hit = done));
+    let reached;
+    const gated = new Promise((done) => (reached = done));
+    let open;
+    const slow = new Promise((done) => (open = done));
+    let calls = 0;
+    let gates = 0;
+    await page.route("**/api/metrics/query", async (route) => {
+      if (calls++ > 0) return route.continue();
+      hit();
+      await held;
+      await route.continue().catch(() => {});
+    });
+    await signIn(page, "/metrics?range=1h&name=queue.depth");
+    await requested;
+    await page.route("**/_app/immutable/nodes/*.js", async (route) => {
+      gates++;
+      reached();
+      await slow;
+      await route.continue().catch(() => {});
+    });
+    const aborted = fresh ? null : page.waitForEvent("requestfailed", { predicate: isQuery, timeout: 5000 });
+    try {
+      await link(page, "Logs").click({ noWaitAfter: true });
+      await gated;
+      expect(gates).toBe(1);
+      if (fresh) {
+        await field(page, "Group by").fill("queue");
+        await show(page).click();
+        await expect(status(page)).toContainText("Showing 8 of 9 lines");
+      }
+      release();
+      if (aborted) await aborted;
+      await settle(page);
+    } finally {
+      open();
+    }
+    await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/\/\?range=1h$/);
+  });
+}
+
+test("a chart that ends the session resumes with the form", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  await page.route("**/api/metrics/query", (route) => route.fulfill({ status: 401 }), { times: 1 });
+  await field(page, "Group by").fill("http.route");
+  await show(page).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("by")).toBeNull();
+
+  const resumed = page.waitForRequest(isQuery);
+  await submitSignIn(page);
+  expect((await resumed).postDataJSON().by).toEqual(["http.route"]);
+  await expect(status(page)).toContainText("2 lines");
+  await expect(field(page, "Group by")).toHaveValue("http.route");
+  expect(sent).toHaveLength(3);
+});
+
+test("a pending chart left by signing out is not replayed", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  await page.route("**/api/metrics/query", async (route) => {
+    hit();
+    await held;
+    await route.fulfill({ status: 401 }).catch(() => {});
+  });
+  await field(page, "Group by").fill("abandoned");
+  await show(page).click();
+  await requested;
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByText("You are signed out.")).toBeVisible();
+  release();
+  await page.unroute("**/api/metrics/query");
+
+  const next = page.waitForRequest(isQuery);
+  await submitSignIn(page);
+  expect((await next).postDataJSON().by).toBeUndefined();
+  await expect(field(page, "Group by")).toHaveValue("");
+  expect(sent.filter((body) => body.by?.[0] === "abandoned")).toHaveLength(1);
+});
+
+test("a chart 401 while Sign out is pending is not replayed", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  let releaseDelete;
+  const heldDelete = new Promise((done) => (releaseDelete = done));
+  await page.route("**/api/session", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    await heldDelete;
+    await route.continue().catch(() => {});
+  });
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  await page.route("**/api/metrics/query", async (route) => {
+    hit();
+    await held;
+    await route.fulfill({ status: 401 }).catch(() => {});
+  });
+  try {
+    await field(page, "Group by").fill("http.route");
+    await show(page).click();
+    await requested;
+    await page.getByRole("button", { name: "Sign out" }).click();
+    release();
+    await expect(page.getByText("Your session has ended. Enter the token again.")).toBeVisible();
+  } finally {
+    const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith("/api/session"), { timeout: 5000 });
+    releaseDelete();
+    await deleted;
+  }
+  await page.unroute("**/api/metrics/query");
+
+  const next = page.waitForRequest(isQuery);
+  await submitSignIn(page);
+  expect((await next).postDataJSON().by).toBeUndefined();
+  expect(sent.filter((body) => body.by?.[0] === "http.route")).toHaveLength(1);
+});
+
+test("the URL follows the last chart without a history entry", async ({ page }) => {
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  const entries = await page.evaluate(() => history.length);
+  await field(page, "Group by").fill("http.route");
+  await show(page).click();
+  await expect(status(page)).toContainText("2 lines");
+  const params = new URL(page.url()).searchParams;
+  expect([params.get("name"), params.get("agg"), params.get("by")]).toEqual(["checkout.latency", "avg", "http.route"]);
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+});
+
+test("Back and Forward restore the chart and focus the heading", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  const documents = [];
+  page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
+
+  await page.getByText(/metrics in this time range/).click();
+  await page.getByRole("link", { name: "queue.depth", exact: true }).click();
+  await expect(field(page, "Metric")).toHaveValue("queue.depth");
+  await expect.poll(() => sent.at(-1).name).toBe("queue.depth");
+
+  await page.goBack();
+  await expect(field(page, "Metric")).toHaveValue("checkout.latency");
+  await expect.poll(() => sent.at(-1).name).toBe("checkout.latency");
+  await expect(status(page)).toContainText("1 line");
+  await expect(heading(page)).toBeFocused();
+
+  await page.goForward();
+  await expect(field(page, "Metric")).toHaveValue("queue.depth");
+  await expect.poll(() => sent.at(-1).name).toBe("queue.depth");
+  await expect(status(page)).toContainText("1 line");
+  await expect(heading(page)).toBeFocused();
+  expect(documents).toEqual([]);
 });
