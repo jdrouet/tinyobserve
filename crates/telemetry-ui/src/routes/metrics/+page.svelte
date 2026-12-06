@@ -39,6 +39,7 @@
   let chartController;
   let written;
   let leaving = false;
+  let token;
 
   const counts = $derived.by(() => {
     const total = new Map();
@@ -92,11 +93,17 @@
 
   onDestroy(() => (controller?.abort(), chartController?.abort()));
 
-  beforeNavigate(({ to }) => {
-    if (to && to.route.id !== page.route.id) {
+  // A chart reply writes the URL with a shallow goto, which would cancel a navigation pending here, so abort it first.
+  // A link to the URL already shown changes nothing the effect sees, so it loads here.
+  beforeNavigate(({ to, type }) => {
+    if (!to) return;
+    if (to.route.id !== page.route.id) {
       leaving = true;
       controller?.abort();
       chartController?.abort();
+    } else if (type !== "goto") {
+      chartController?.abort();
+      if (type === "link" && to.url.search === written) load(written);
     }
   });
 
@@ -123,7 +130,9 @@
     notice = empty = failed = status = "";
     busy = false;
     chartController?.abort();
-    loadNames().then((applied) => applied && form.name.trim() && start());
+    const mine = (token = {});
+    const named = form.name.trim() !== "";
+    loadNames().then((applied) => applied && named && token === mine && start());
   }
 
   // Resolves true only when its reply was applied, even as a failure. A stale reply or an invalid range gives false.
@@ -217,9 +226,14 @@
     status = `${lines}, ${stamps.length} ${stamps.length === 1 ? "step" : "steps"} of ${stepLabel(query.step)}. Times are in ${TZ}.`;
   }
 
+  function ask() {
+    token = undefined;
+    start();
+  }
+
   function submit(event) {
     event.preventDefault();
-    start();
+    ask();
   }
 
   function edited({ target }) {
@@ -453,7 +467,7 @@
   </section>
 {/if}
 
-<section class="panel chart-panel" aria-label="Chart" aria-busy={busy ? "true" : undefined}>
+<section class="panel chart-panel" aria-label="Chart">
   <p class="status" role="status">{status}</p>
   {#if notice}
     <div class="notice">
@@ -471,9 +485,10 @@
     <div class="error-panel" role="alert">
       <h2 tabindex="-1" bind:this={errorHeading}>Can't load the chart</h2>
       <p>{failed}</p>
-      <button type="button" class="button" onclick={start}>Try again</button>
+      <button type="button" class="button" onclick={ask}>Try again</button>
     </div>
   {/if}
+  <div class="chart-region" aria-busy={busy ? "true" : undefined}></div>
 </section>
 
 <style>

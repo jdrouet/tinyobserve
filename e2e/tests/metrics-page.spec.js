@@ -221,7 +221,7 @@ test("a named URL sends one query", async ({ page }) => {
   const sent = queries(page);
   await signIn(page, CHECKOUT);
   await expect(status(page)).toContainText("1 line");
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
   expect(sent).toHaveLength(1);
 });
 
@@ -238,7 +238,7 @@ test("an obsolete names load starts no query", async ({ page }) => {
 
   await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
   await settle(page);
-  await page.waitForLoadState("networkidle");
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
   expect(sent).toHaveLength(0);
 });
 
@@ -278,10 +278,11 @@ for (const fresh of [false, true]) {
         await show(page).click();
         await expect(status(page)).toContainText("Showing 8 of 9 lines");
       }
-      release();
       if (aborted) await aborted;
+      release();
       await settle(page);
     } finally {
+      release();
       open();
     }
     await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
@@ -299,7 +300,7 @@ test("a chart that ends the session resumes with the form", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("by")).toBeNull();
 
-  const resumed = page.waitForRequest(isQuery);
+  const resumed = page.waitForRequest(isQuery, { timeout: 5000 });
   await submitSignIn(page);
   expect((await resumed).postDataJSON().by).toEqual(["http.route"]);
   await expect(status(page)).toContainText("2 lines");
@@ -320,15 +321,18 @@ test("a pending chart left by signing out is not replayed", async ({ page }) => 
     await held;
     await route.fulfill({ status: 401 }).catch(() => {});
   });
-  await field(page, "Group by").fill("abandoned");
-  await show(page).click();
-  await requested;
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByText("You are signed out.")).toBeVisible();
-  release();
+  try {
+    await field(page, "Group by").fill("abandoned");
+    await show(page).click();
+    await requested;
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByText("You are signed out.")).toBeVisible();
+  } finally {
+    release();
+  }
   await page.unroute("**/api/metrics/query");
 
-  const next = page.waitForRequest(isQuery);
+  const next = page.waitForRequest(isQuery, { timeout: 5000 });
   await submitSignIn(page);
   expect((await next).postDataJSON().by).toBeUndefined();
   await expect(field(page, "Group by")).toHaveValue("");
@@ -363,13 +367,14 @@ test("a chart 401 while Sign out is pending is not replayed", async ({ page }) =
     release();
     await expect(page.getByText("Your session has ended. Enter the token again.")).toBeVisible();
   } finally {
+    release();
     const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().endsWith("/api/session"), { timeout: 5000 });
     releaseDelete();
     await deleted;
   }
   await page.unroute("**/api/metrics/query");
 
-  const next = page.waitForRequest(isQuery);
+  const next = page.waitForRequest(isQuery, { timeout: 5000 });
   await submitSignIn(page);
   expect((await next).postDataJSON().by).toBeUndefined();
   expect(sent.filter((body) => body.by?.[0] === "http.route")).toHaveLength(1);
@@ -412,3 +417,55 @@ test("Back and Forward restore the chart and focus the heading", async ({ page }
   await expect(heading(page)).toBeFocused();
   expect(documents).toEqual([]);
 });
+
+test("a name typed while the names load starts no query", async ({ page }) => {
+  const sent = queries(page);
+  await parkFirstText(page, "/api/metrics/names");
+  await signIn(page, "/metrics?range=1h");
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await field(page, "Metric").fill("queue.depth");
+  await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  await settle(page);
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
+  expect(sent).toHaveLength(0);
+  expect(new URL(page.url()).searchParams.get("name")).toBeNull();
+});
+
+test("a chart submitted while the names load is not queried again", async ({ page }) => {
+  const sent = queries(page);
+  await parkFirstText(page, "/api/metrics/names");
+  await signIn(page, CHECKOUT);
+  await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  await field(page, "Group by").fill("http.route");
+  await show(page).click();
+  await expect(status(page)).toContainText("2 lines");
+  await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+  await settle(page);
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
+  expect(sent.map((body) => body.by)).toEqual([["http.route"]]);
+});
+
+for (const wait of [1, 20]) {
+  test(`a chart that lands while a metric link loads does not cancel the link (${wait} ms)`, async ({ page }) => {
+    await parkFirstText(page, "/api/metrics/query");
+    await signIn(page, CHECKOUT);
+    await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+    await page.getByText(/metrics in this time range/).click();
+    const queue = page.getByRole("link", { name: "queue.depth", exact: true });
+    try {
+      await queue.evaluate(
+        (anchor, wait) => {
+          anchor.click();
+          setTimeout(() => window.release(), wait);
+        },
+        wait,
+      );
+    } finally {
+      await page.evaluate(() => (window.release(), Promise.allSettled(window.parked)));
+    }
+    await settle(page);
+    await expect.poll(() => new URL(page.url()).searchParams.get("name")).toBe("queue.depth");
+    await expect(field(page, "Metric")).toHaveValue("queue.depth");
+    await expect(heading(page)).toBeFocused();
+  });
+}
