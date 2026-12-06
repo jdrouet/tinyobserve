@@ -278,9 +278,9 @@ test("The dark theme paints the dark tokens", async ({ page }) => {
   const button = page.getByRole("button", { name: "Sign in" });
   await expect(button).toBeVisible();
   expect(await paint(page)).toEqual({
-    body: "rgb(18, 20, 24)",
-    header: "rgb(23, 25, 29)",
-    button: "rgb(126, 166, 255)",
+    body: "rgb(20, 21, 26)",
+    header: "rgb(30, 31, 38)",
+    button: "rgb(79, 95, 232)",
   });
   near((await button.boundingBox()).height, 28);
 });
@@ -290,36 +290,36 @@ test("The light theme paints the light tokens", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
   expect(await paint(page)).toEqual({
-    body: "rgb(255, 255, 255)",
-    header: "rgb(23, 25, 29)",
-    button: "rgb(47, 111, 222)",
+    body: "rgb(247, 248, 250)",
+    header: "rgb(30, 31, 38)",
+    button: "rgb(79, 95, 232)",
   });
 });
 
-test("The wide sign-in panel is 320 px, 64 px down, centered right of an empty rail", async ({ page }) => {
+test("The wide sign-in panel is 360 px, centred in the work area beside an empty sidebar", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   const button = page.getByRole("button", { name: "Sign in" });
   await expect(button).toBeVisible();
   const card = await page.locator(".signin-card").boundingBox();
-  near(card.width, 320);
-  near(card.y, 64);
-  near(card.x + card.width / 2, (176 + 1280) / 2);
+  near(card.width, 360);
+  near(card.x + card.width / 2, (200 + 1280) / 2);
+  near(card.y + card.height / 2, 400);
   near((await page.getByLabel("API token").boundingBox()).height, 28);
   near((await button.boundingBox()).height, 28);
   await expect(page.locator("header").getByRole("link")).toHaveCount(0);
   await expect(page.locator("header").getByRole("button")).toHaveCount(0);
 });
 
-test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion under reduced motion", async ({
+test("The wide shell is a 200 px sidebar beside a 44 px toolbar panel, with no motion under reduced motion", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signedIn(page);
   const header = await page.locator("header").boundingBox();
-  expect(header).toMatchObject({ x: 0, width: 176, height: 800 });
-  near((await page.locator("main#content").boundingBox()).x, 176);
+  expect(header).toMatchObject({ x: 0, width: 200, height: 800 });
+  near((await page.locator("main#content").boundingBox()).x, 200);
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
   const boxes = [];
   for (const link of await links.all()) boxes.push(await link.boundingBox());
@@ -329,19 +329,14 @@ test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion und
   for (const box of boxes) near(box.height, 28);
   const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
   near(signOut.height, 28);
-  expect(800 - (signOut.y + signOut.height)).toBeLessThanOrEqual(16);
+  near(800 - (signOut.y + signOut.height), 12);
   const current = links.first();
   expect(await current.evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
-  expect(await current.evaluate((el) => getComputedStyle(el).borderLeftColor)).toBe("rgb(126, 166, 255)");
+  expect(await current.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(79, 95, 232)");
   expect(await links.nth(1).evaluate((el) => getComputedStyle(el).transitionDuration)).toBe("0s");
 
   const toolbar = page.locator(".page-head");
-  near((await toolbar.boundingBox()).height, 36);
-  expect(await toolbar.evaluate((el) => getComputedStyle(el).position)).toBe("sticky");
-  await page.locator("main#content").evaluate((el) => (el.style.minHeight = "3000px"));
-  await page.evaluate(() => window.scrollTo(0, 400));
-  await expect.poll(() => page.evaluate(() => window.scrollY), { timeout: 5000 }).toBe(400);
-  expect((await toolbar.boundingBox()).y).toBe(0);
+  expect(await toolbar.boundingBox()).toMatchObject({ x: 212, y: 12, height: 44 });
   const sizes = await page.evaluate(() => ({
     body: getComputedStyle(document.body).fontSize,
     h1: getComputedStyle(document.querySelector(".page-head h1")).fontSize,
@@ -350,12 +345,30 @@ test("The wide shell is a 176 px rail beside a 36 px toolbar, with no motion und
   expect(sizes).toEqual({ body: "13px", h1: "15px", weight: "600" });
 });
 
-test("A short wide screen keeps 28 px rail targets and scrolls the rail", async ({ page }) => {
+test("A short wide screen keeps 28 px sidebar targets and scrolls the sidebar", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 150 });
   await signedIn(page);
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
   for (const link of await links.all()) near((await link.boundingBox()).height, 28);
   near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 28);
+});
+
+test("Focus rings are the indigo focus color in the sign-in panel and the sidebar", async ({ page }) => {
+  const ring = (locator) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [style.outlineColor, style.outlineWidth];
+    });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await expect(page.getByLabel("API token")).toBeFocused();
+  expect(await ring(page.getByLabel("API token"))).toEqual(["rgb(91, 108, 240)", "2px"]);
+  await submitSignIn(page);
+  await expect(logs(page)).toBeVisible();
+  await page.keyboard.press("Tab");
+  const link = page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" });
+  await link.focus();
+  expect(await ring(link)).toEqual(["rgb(91, 108, 240)", "2px"]);
 });
 
 test.describe("coarse pointer", () => {
