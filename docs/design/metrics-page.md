@@ -191,13 +191,9 @@ Option values are the API names (`avg`, `min`, `max`, `last`, `sum`, `rate`, `p5
 
 ### Library: uPlot 1.6.32, MIT
 
-- Package `uplot` 1.6.32 (latest release), MIT licence, copyright Leon Sorokin. Vendor `dist/uPlot.iife.min.js` as `crates/telemetry-ui/assets/uplot.js`, served at `/uplot.js`, injected by `metrics.js` (which `app.js` loads on `/metrics` only), after the first successful query that returns data. There is no script tag in `index.html`.
-- Size measured from the npm tarball: 51,081 bytes minified, 22,021 bytes gzip. Its CSS file (1,857 bytes) is not shipped: about 10 of its rules are needed (positioning of `.u-wrap`, `.u-over`, `.u-under`, `.u-axis`, canvas, cursor lines, `.u-off`), and they go into `app.css` with tokens instead of raw colours.
-- Why uPlot: it draws time series on canvas, keeps `null` as a gap by default, has a cursor with per-series values, handles thousands of points, has no dependencies, and is the smallest maintained library that does this. The bundle uses no HTML parsing sink (`innerHTML`, `eval` and the rest of the `script_uses_no_html_parsing_sink` list are absent) and only sets styles through the CSSOM, which the asset CSP allows.
-- Two existing tests must be adapted:
-  - `assets_reference_no_external_host`: the file's first line is the banner `/*! https://github.com/leeoniya/uPlot (v1.6.32) */`, the only `https:` in the bundle. Replace that line with a comment holding "uPlot 1.6.32" and the MIT copyright and permission notice (the licence requires it in copies). Keep the rest byte for byte.
-  - `assets_stay_within_budget` (60 KiB for the always-loaded files): keep it for the project's own files, raised to fit this story, and add a separate size check on `uplot.js` (under 56 KB) so an accidental swap is caught.
-- A Metrics page with a chart loads the always-loaded files, `metrics.js`, `charts.js` and `uplot.js`; `assets_stay_within_budget` gives their caps and current sizes. Assets are served uncompressed with `Cache-Control: no-cache`. That is acceptable over loopback, an SSH tunnel or a LAN.
+- uPlot comes from npm at 1.6.32 (MIT, copyright Leon Sorokin), wrapped in a Svelte component (#87 decision 6). `bundle_stays_within_budget` checks the bundle: 300 KiB for all JS and CSS, 150 KiB for the first load. Its stylesheet is a file in the bundle, never injected.
+- History, from the npm tarball: 51,081 bytes minified, 22,021 bytes gzip, and a 1,857-byte CSS file.
+- Why uPlot: it draws time series on canvas, keeps `null` as a gap by default, has a cursor with per-series values, handles thousands of points, has no dependencies, and is the smallest maintained library that does this. It uses no HTML parsing sink and only sets styles through the CSSOM, which the asset CSP allows.
 - Alternative considered: a hand-written SVG chart in `app.js`, about 6 to 10 KB. It would need its own time ticks, number ticks, cursor, resize and gap handling, which is the code uPlot already tests. Rejected for this story; reconsider only if the budget becomes a hard limit. See open decision 2.
 
 ### Configuration
@@ -406,7 +402,7 @@ Layout and accessibility:
 
 - Existing: README tokens and components, the logs page form helpers, the session cookie (ADR 0004), `POST /api/metrics/query`.
 - Must land first or with this story: the `/names` kind and unit extension, the `/metrics` and `/uplot.js` asset routes, the new tokens in `README.md`.
-- New third-party file: uPlot 1.6.32 (MIT), vendored, no build step.
+- New dependency: uPlot 1.6.32 (MIT) from npm.
 
 ## Open decisions
 

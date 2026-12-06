@@ -170,7 +170,7 @@ The CSP is `default-src 'self'` with only the hashed bootstrap script (ADR 0033)
 - No `<style>` in `<svelte:head>` and no compiler option that injects CSS at runtime (`css: "injected"`). Component `<style>` blocks are fine: the build extracts them to files.
 - No `{@html}`, no images or fonts by `data:` URL (`assetsInlineLimit: 0` already), no request to another host.
 - `[hidden] { display: none !important; }` is global.
-- SvelteKit's `#svelte-announcer` gets the `.visually-hidden` declarations in the global stylesheet, so it stays available to screen readers while its blocked inline style does nothing.
+- SvelteKit's `#svelte-announcer` gets the `.visually-hidden` declarations in the global stylesheet, so it stays available to screen readers, and the build removes its inline style (ADR 0035).
 - The global stylesheet (tokens, base, components below) is one file imported by the root layout. It is part of the first load, so keep it small (a few KiB); the budget is 150 KiB for the first load and 300 KiB for all JS and CSS (#87 decision 4).
 
 ## Components
