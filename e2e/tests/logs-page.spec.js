@@ -368,6 +368,18 @@ test("the custom range fields share the toolbar row with Time range, and the err
   for (const y of ys) near(y, ys[0], 1);
   const row = await search(page).boundingBox();
   expect(await top(error)).toBeGreaterThanOrEqual(row.y + row.height);
+
+  const content = await page.locator(".page-head").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  });
+  const controls = await Promise.all([field(page, "Time range"), field(page, "From"), field(page, "To")].map((c) => c.boundingBox()));
+  const bottom = Math.max(...controls.map((box) => box.y + box.height));
+  for (const note of [page.getByText("In your local time zone,"), error]) {
+    const box = await note.boundingBox();
+    near(box.width, content, 1);
+    expect(box.y).toBeGreaterThanOrEqual(bottom);
+  }
 });
 
 test("a bad field sends nothing, names the first bad field and keeps the form", async ({ page }) => {
@@ -422,7 +434,7 @@ test("a bad field sends nothing, names the first bad field and keeps the form", 
   await page.goto("/?range=custom&from=2026-02-30T00:00&to=2026-03-05T00:00");
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
-  await page.goto("/?range=custom&from=0000-01-01T00:00&to=2026-03-05T00:00");
+  await page.goto("/?range=custom&from=0000-01-01T00:00&to=0000-01-02T00:00");
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
 });
