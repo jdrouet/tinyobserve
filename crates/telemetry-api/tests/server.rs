@@ -474,7 +474,10 @@ fn serves_an_asset_without_auth() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     let response = exchange(addr, "GET", "/", &[], b"");
@@ -486,11 +489,11 @@ fn serves_an_asset_without_auth() {
     );
     assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(response.header("cache-control"), Some("no-cache"));
-    assert!(
-        response
-            .header("content-security-policy")
-            .unwrap()
-            .contains("default-src 'self'")
+    assert_eq!(
+        response.header("content-security-policy"),
+        Some(
+            "default-src 'self'; script-src 'self' 'sha256-abc='; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
     );
 }
 
@@ -499,7 +502,10 @@ fn unknown_asset_path_is_404() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     let response = exchange(addr, "GET", "/missing", &[], b"");
@@ -520,7 +526,10 @@ fn only_get_serves_assets() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     for method in ["POST", "HEAD", "DELETE"] {

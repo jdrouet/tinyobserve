@@ -4,9 +4,10 @@ Domain words are defined in CONTEXT.md. Use its capitalised terms in code, docs 
 
 ## Gate
 
-These are the `check` job of .github/workflows/ci.yml, in order, plus the `shellcheck`, `coverage` and `e2e` jobs. ci.yml is the authority if they drift. Run all of them before handing off.
+These are the `check` job of .github/workflows/ci.yml, in order (the job also checks that .nvmrc matches the Dockerfile and that without a UI bundle cargo warns and the UI tests pass, or fails when required), plus the `shellcheck`, `coverage` and `e2e` jobs. ci.yml is the authority if they drift. Run all of them before handing off.
 
 ```
+scripts/ui-bundle.sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
@@ -22,6 +23,8 @@ docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 scripts/coverage.sh
 scripts/e2e.sh up --build --exit-code-from playwright
 ```
+
+`scripts/ui-bundle.sh` builds crates/telemetry-ui/build in the Node image pinned in the Dockerfile and needs only Docker. The `check` and `coverage` jobs run it first with `TINYOBSERVE_REQUIRE_UI=1`, so a missing bundle fails them (ADR 0033).
 
 The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing.
 
@@ -65,10 +68,12 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 
 ## Web UI
 
-- crates/telemetry-ui holds static HTML, CSS and JS: no build step, no third-party host.
-- `assets_stay_within_budget` enforces size caps and `assets_use_no_inline_style` forbids `style=`. Run them with `cargo test -p tinyobserve-telemetry-ui`.
-- uplot.js is vendored with hashes in crates/telemetry-ui/VENDORED.md. Leave it unedited.
-- A change to the assets adds or updates an e2e test that fails without it (ADR 0020), and the PR's Validation names that test.
+- crates/telemetry-ui is a SvelteKit app compiled to build/ and embedded by build.rs. The bundle is not committed (ADR 0033).
+- Build it with `npm ci && npm run build` in crates/telemetry-ui (Node version in .nvmrc) or with `scripts/ui-bundle.sh`. Without it cargo embeds a placeholder page and warns. `TINYOBSERVE_REQUIRE_UI=1` makes that an error, and release builds set it.
+- `cargo test -p tinyobserve-telemetry-ui` enforces the budget (all JS and CSS at most 300 KiB, first page load at most 150 KiB, from build/first-load.txt) and the source rules in src/: no `{@html}`, no HTML sinks, no `style=` attribute, no other host. Run it after building the bundle.
+- The CSP allows the single inline bootstrap script by hash, computed at startup. Never add `'unsafe-inline'`.
+- On ui/svelte, the browser e2e projects run only the specs in `ported` in e2e/playwright.config.js. A page story adds its spec.
+- A change to the app sources adds or updates an e2e test that fails without it (ADR 0020), and the PR's Validation names that test.
 - A design review drives the running app through the Playwright browser tools, which run in a container with host networking, so the app must be reachable on localhost. `scripts/localhost.sh` starts a seeded one and prints its URL and token; `scripts/localhost.sh down` removes it (e2e/README.md).
 
 ## Commits

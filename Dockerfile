@@ -1,9 +1,22 @@
 ARG BINARY=builder
 
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS ui
+WORKDIR /ui
+COPY crates/telemetry-ui/package.json crates/telemetry-ui/package-lock.json ./
+RUN npm ci
+COPY crates/telemetry-ui/ ./
+RUN npm run build
+
+# Exported on its own, so jobs that run cargo outside Docker can embed the bundle.
+FROM scratch AS ui-bundle
+COPY --from=ui /ui/build/ /
+
 FROM rust:1.95.0-alpine@sha256:606fd313a0f49743ee2a7bd49a0914bab7deedb12791f3a846a34a4711db7ed2 AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY . .
+COPY --from=ui /ui/build crates/telemetry-ui/build
+ENV TINYOBSERVE_REQUIRE_UI=1
 # target/ is a cache mount, so it is not in the layer: the binary is copied out in this RUN.
 # Touching the workspace sources makes their crates rebuild; dependencies stay cached.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

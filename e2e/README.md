@@ -6,8 +6,9 @@ From the repository root, with only Docker installed:
 
 The script runs `docker compose -f e2e/compose.yaml` with the arguments given. This builds tinyobserve from the release Dockerfile, starts it, and runs the suite in the official Playwright image. The exit code is the suite's. Every browser test runs in Chromium and Firefox. The `collector` and `mcp` projects use no browser and run once (ADR 0028).
 
+- While the UI moves to Svelte (#87), the browser projects run only the specs in the `ported` list in playwright.config.js. A page story adds its spec to the list, and the switch to main removes the list.
 - The script runs `playwright` as your user, so node_modules and test-results stay yours.
-- `--build` rebuilds the image, so an edit to the source or to crates/telemetry-ui/assets is picked up.
+- `--build` rebuilds the image, so an edit to the source or to crates/telemetry-ui is picked up.
 - The Playwright image tag in compose.yaml must match `@playwright/test` in package.json. CI checks it. Bump both together. Both images are pinned by digest: a bump takes the new index digest from `docker buildx imagetools inspect <image>:<tag>`.
 
 Clean up with:
