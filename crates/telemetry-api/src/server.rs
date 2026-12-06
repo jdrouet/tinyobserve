@@ -203,9 +203,17 @@ async fn session<S>(state: &State<S>, request: Request<Incoming>) -> Reply {
         .get("x-forwarded-proto")
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"https"));
     match *request.method() {
+        Method::GET => {
+            let body: &[u8] = if authorized(state, &request) {
+                br#"{"signed_in":true}"#
+            } else {
+                br#"{"signed_in":false}"#
+            };
+            json(StatusCode::OK, body.to_vec())
+        }
         Method::DELETE => no_content(&session::clear_cookie(secure)),
         Method::POST => login(state, request, secure).await,
-        _ => method_not_allowed("POST, DELETE", "use POST or DELETE"),
+        _ => method_not_allowed("GET, POST, DELETE", "use GET, POST or DELETE"),
     }
 }
 
