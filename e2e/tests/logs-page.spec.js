@@ -62,6 +62,22 @@ test("desktop: only the rows, the filters and the detail scroll, and appending k
   expect(await node.evaluate((el) => el === document.querySelector(".rows-scroll"))).toBe(true);
   expect(await first.evaluate((el) => el.isConnected && el.textContent.includes("order 150 placed"))).toBe(true);
   await expect(page.getByText("No older logs in this range.")).toBeFocused();
+
+  await page.unroute("**/api/logs/search");
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+  await search(page).click();
+  await expect(failed(page)).toBeVisible();
+  await expect(page.getByText("No older logs in this range.")).toHaveCount(0);
+});
+
+test.describe("in a zone with a DST gap", () => {
+  test.use({ timezoneId: "Europe/Paris" });
+
+  test("a custom range that starts inside the gap is kept", async ({ page }) => {
+    await signIn(page, "/?range=custom&from=2026-03-29T02:30&to=2026-03-30T00:00");
+    await expect(field(page, "Time range")).toHaveValue("custom");
+    await expect(field(page, "From")).toHaveValue("2026-03-29T02:30");
+  });
 });
 
 test("a window shorter than the panes minimum scrolls the document as well as the rows", async ({ page }) => {
@@ -447,39 +463,56 @@ test("a stretch that ends the logs shows the end note and keeps the focus", asyn
   await expect(page.getByText("No older logs in this range.")).toBeFocused();
 });
 
-test("a reply that lands while another page loads does not cancel the navigation", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await signIn(page, "/?text=order");
-  await expect(status(page)).toContainText("Showing 100 logs");
-  let release;
-  const held = new Promise((done) => (release = done));
-  let hit;
-  const requested = new Promise((done) => (hit = done));
-  let open;
-  const slow = new Promise((done) => (open = done));
-  await page.route("**/api/logs/search", async (route) => {
-    hit();
-    await held;
-    await route.continue().catch(() => {});
+for (const again of [false, true]) {
+  test(`a search that lands while another page loads does not cancel the navigation${again ? ", even a new one" : ""}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await signIn(page, "/?text=order");
+    await expect(status(page)).toContainText("Showing 100 logs");
+    const posts = searches(page);
+    let release;
+    const held = new Promise((done) => (release = done));
+    let hit;
+    const requested = new Promise((done) => (hit = done));
+    let reached;
+    const gated = new Promise((done) => (reached = done));
+    let open;
+    const slow = new Promise((done) => (open = done));
+    let calls = 0;
+    await page.route("**/api/logs/search", async (route) => {
+      if (calls++ > 0) return route.continue();
+      hit();
+      await held;
+      await route.continue().catch(() => {});
+    });
+    // The Metrics code stays unloaded until the searches have settled.
+    await page.route("**/_app/immutable/nodes/*.js", async (route) => {
+      reached();
+      await slow;
+      await route.continue().catch(() => {});
+    });
+    await field(page, "Message contains").fill("card expired");
+    await search(page).click();
+    await requested;
+    try {
+      await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics", exact: true }).click({ noWaitAfter: true });
+      await gated;
+      if (again) {
+        await search(page).click();
+        await expect.poll(() => posts.length).toBe(2);
+        await expect(status(page)).toContainText("Showing");
+      }
+      release();
+      const first = posts[0].request;
+      await Promise.race([first.response(), new Promise((done) => setTimeout(done, 5000))]);
+      expect(first.failure() !== null || (await first.response()) !== null).toBe(true);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    } finally {
+      open();
+    }
+    await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/\/metrics$/);
   });
-  // The Metrics code stays unloaded until the search reply has been handled.
-  await page.route("**/_app/immutable/nodes/*.js", async (route) => {
-    await slow;
-    await route.continue().catch(() => {});
-  });
-  await field(page, "Message contains").fill("card expired");
-  await search(page).click();
-  await requested;
-  try {
-    await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics", exact: true }).click({ noWaitAfter: true });
-    release();
-    await page.waitForTimeout(500);
-  } finally {
-    open();
-  }
-  await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
-  await expect(page).toHaveURL(/\/metrics$/);
-});
+}
 
 test("5,000 rows stop the paging with a note", async ({ page }) => {
   await page.route("**/api/logs/search", async (route) => {

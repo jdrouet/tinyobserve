@@ -1,7 +1,7 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { beforeNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import { post, takeResume } from "../lib/session.svelte.js";
   import {
@@ -57,16 +57,21 @@
   let controller;
   let accepted = null;
   let written;
+  let leaving = false;
 
   onDestroy(() => controller?.abort());
 
-  // A reply must not call goto once the user is leaving for another page.
+  // A search must not call goto while the user is leaving for another page.
   // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
   beforeNavigate(({ to, type }) => {
     if (!to) return;
-    if (to.route.id !== page.route.id) controller?.abort();
-    else if (type === "link" && to.url.search === written) load(written);
+    if (to.route.id !== page.route.id) {
+      leaving = true;
+      controller?.abort();
+    } else if (type === "link" && to.url.search === written) load(written);
   });
+
+  afterNavigate(() => (leaving = false));
 
   // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
   $effect(() => {
@@ -177,8 +182,10 @@
       if (!more) {
         accepted = { body, window };
         const params = "?" + snapshot(sent);
-        written = new URL(params, location.href).search;
-        goto(params, { shallow: true, replace: true });
+        if (!leaving) {
+          written = new URL(params, location.href).search;
+          goto(params, { shallow: true, replace: true });
+        }
       }
       render(result.data, body, more);
     } catch {
@@ -196,6 +203,7 @@
     }
     rows = [];
     cursor = null;
+    paged = false;
     moreError = "";
     error = sentence;
     status = "The search did not work.";
