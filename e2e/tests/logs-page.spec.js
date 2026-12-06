@@ -212,6 +212,43 @@ test("a row opens its detail: focus, headings, size, and the ways to close it", 
   await expect(detail(page)).toHaveCount(0);
 });
 
+test("a reply that replaces the rows closes the detail of a log that is gone", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  await page.route("**/api/logs/search", async (route) => {
+    hit();
+    await held;
+    await route.continue().catch(() => {});
+  });
+  await search(page).click();
+  await requested;
+  await row(page).click();
+  await expect(detail(page)).toBeVisible();
+  release();
+  await expect(detail(page)).toHaveCount(0);
+  await expect(page.locator(".log-row:focus")).toHaveCount(0);
+});
+
+test("only the built-in Trace ID gets an Open trace link", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/api/logs/search", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.logs[0].trace_id = "0123456789abcdef0123456789abcdef";
+    json.logs[0].attributes["Trace ID"] = "not-a-trace";
+    await route.fulfill({ response, json });
+  });
+  await signIn(page, "/?text=order");
+  await row(page).click();
+  await expect(detail(page).getByText("not-a-trace")).toBeVisible();
+  await expect(detail(page).getByRole("link", { name: "Open trace" })).toHaveCount(1);
+});
+
 test("between 60 and 80 rem the detail overlays the rows and scrolls on its own", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
   await longBody(page);
@@ -366,6 +403,9 @@ test("a bad field sends nothing, names the first bad field and keeps the form", 
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
   await page.goto("/?range=custom&from=2026-02-30T00:00&to=2026-03-05T00:00");
+  await expect(field(page, "Time range")).toHaveValue("1h");
+  await expect(field(page, "From")).toHaveCount(0);
+  await page.goto("/?range=custom&from=0000-01-01T00:00&to=2026-03-05T00:00");
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
 });
@@ -617,6 +657,9 @@ for (const again of [false, true]) {
       await slow;
       await route.continue().catch(() => {});
     });
+    const aborted = again
+      ? null
+      : page.waitForEvent("requestfailed", { predicate: isSearch, timeout: 5000 });
     await field(page, "Message contains").fill("card expired");
     await search(page).click();
     await requested;
@@ -629,9 +672,7 @@ for (const again of [false, true]) {
         await expect(status(page)).toContainText("Showing");
       }
       release();
-      const first = posts[0].request;
-      await Promise.race([first.response(), new Promise((done) => setTimeout(done, 5000))]);
-      expect(first.failure() !== null || (await first.response()) !== null).toBe(true);
+      if (aborted) await aborted;
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     } finally {
       open();

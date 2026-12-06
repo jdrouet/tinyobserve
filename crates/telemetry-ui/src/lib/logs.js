@@ -213,7 +213,7 @@ export function snapshot(filters) {
 function calendarOk(value) {
   const [year, month, dayOfMonth, hour, minute, second = 0] = value.match(/\d+/g).map(Number);
   const length = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return month >= 1 && month <= 12 && dayOfMonth >= 1 && dayOfMonth <= length && hour < 24 && minute < 60 && second < 60;
+  return year >= 1 && month >= 1 && month <= 12 && dayOfMonth >= 1 && dayOfMonth <= length && hour < 24 && minute < 60 && second < 60;
 }
 
 export function readUrl(search) {

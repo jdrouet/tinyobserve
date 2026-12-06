@@ -15,7 +15,7 @@
     if (log.observed_time_unix_nano !== "0") pairs.push(["Observed time", stamp(log.observed_time_unix_nano)]);
     pairs.push(["Severity", `${log.severity_text} (${log.severity_number})`]);
     if (log.scope_name || log.scope_version) pairs.push(["Scope", `${log.scope_name} ${log.scope_version}`.trim()]);
-    if (log.trace_id) pairs.push(["Trace ID", log.trace_id]);
+    if (log.trace_id) pairs.push(["Trace ID", log.trace_id, true]);
     if (log.span_id) pairs.push(["Span ID", log.span_id]);
     if (log.flags) pairs.push(["Flags", log.flags]);
     return pairs;
@@ -46,14 +46,14 @@
     <h3>{title}</h3>
     {#if pairs.length}
       <dl>
-        {#each pairs as [key, value]}
+        {#each pairs as [key, value, builtIn]}
           <dt>{key}</dt>
           <dd>
             {#if value !== null && typeof value === "object"}
               <pre>{pretty(value)}</pre>
             {:else}
               {String(value)}
-              {#if key === "Trace ID" && traceHref}
+              {#if builtIn && traceHref}
                 <a href={traceHref}>Open trace</a>
               {/if}
             {/if}

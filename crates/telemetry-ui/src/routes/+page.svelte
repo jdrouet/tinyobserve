@@ -222,6 +222,7 @@
       tick().then(() => moreRetry?.focus());
       return;
     }
+    open = null;
     rows = [];
     cursor = null;
     paged = false;
@@ -234,6 +235,7 @@
   function render(data, body, more) {
     const added = data.logs.map(toRow);
     const hadFocus = document.activeElement === loadButton;
+    if (!more) open = null;
     rows = more ? [...rows, ...added] : added;
     paged = more;
     cursor = data.next_cursor;
