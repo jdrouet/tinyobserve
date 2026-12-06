@@ -1,5 +1,7 @@
 # tinyobserve design system
 
+Note: ADR 0033 replaced the hand-written assets with a compiled SvelteKit app, so "no framework, no build step" below no longer holds.
+
 The web UI is static HTML, CSS and plain JavaScript embedded in the binary. There is no framework, no build step and no request to any other host. This file is the whole design system: every screen uses these tokens, components and rules. Feature specs live next to it: `logs-page.md`, `metrics-page.md`, `traces-page.md` and `dashboards-page.md`.
 
 ## Constraints

@@ -1,5 +1,7 @@
 # Browser tests run Playwright from an e2e directory
 
+Amended by ADR 0033: the shipped UI has a build step, a compiled SvelteKit app.
+
 Amended by ADR 0026: the suite runs in a compose stack against the release image, and seeds over OTLP from the suite.
 
 Amended by ADR 0028: Firefox is installed too, and every browser test runs in Chromium and Firefox.
