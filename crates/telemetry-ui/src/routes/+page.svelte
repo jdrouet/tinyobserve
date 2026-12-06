@@ -4,7 +4,7 @@
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import LogDetail from "../lib/LogDetail.svelte";
-  import { post, takeResume } from "../lib/session.svelte.js";
+  import { request, takeResume } from "../lib/session.svelte.js";
   import {
     DEFAULTS,
     NETWORK_ERROR,
@@ -18,7 +18,6 @@
     jsonText,
     local,
     millis,
-    parseExact,
     rangeParams,
     readUrl,
     reviveLogs,
@@ -105,33 +104,6 @@
     };
   }
 
-  function pause(ms, signal) {
-    return new Promise((done) => {
-      const timer = setTimeout(done, ms);
-      signal.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
-    });
-  }
-
-  const errorMessage = (response) => response.json().then((body) => body.error || "", () => "");
-
-  // Resolves to null when the request was replaced or ended the session: the caller ignores it.
-  async function request(body, signal) {
-    const text = encode(body);
-    const send = () => post("/api/logs/search", text, signal, () => $state.snapshot(form));
-    let response = await send();
-    if (response?.status === 503) {
-      await pause(Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000, signal);
-      response = await send();
-    }
-    if (!response || signal.aborted) return null;
-    const result = response.ok
-      ? { data: parseExact(await response.text()) }
-      : { error: { status: response.status, message: await errorMessage(response) } };
-    if (signal.aborted) return null;
-    if (result.data) reviveLogs(result.data);
-    return result;
-  }
-
   async function reject(found) {
     errors = {};
     await tick();
@@ -183,8 +155,11 @@
       status = "Searching…";
     }
     try {
-      const result = await request(body, mine.signal);
+      const result = await request("/api/logs/search", encode(body), mine.signal, () =>
+        $state.snapshot(form),
+      );
       if (!result) return;
+      if (result.data) reviveLogs(result.data);
       if (result.error) return showError(failure(result.error), more);
       if (!more) {
         accepted = { body, window };
