@@ -3,4 +3,7 @@
 !Cargo.lock
 !rust-toolchain.toml
 !crates
+crates/telemetry-ui/node_modules
+crates/telemetry-ui/build
+crates/telemetry-ui/.svelte-kit
 !prebuilt

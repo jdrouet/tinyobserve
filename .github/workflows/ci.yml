@@ -20,11 +20,32 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      TINYOBSERVE_REQUIRE_UI: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Node version in .nvmrc matches the Dockerfile
+        run: |
+          want="$(cat crates/telemetry-ui/.nvmrc)"
+          found="$({ grep -oE '^FROM .*node:[0-9.]+-alpine' Dockerfile || true; } | sed -E 's/.*node:([0-9.]+)-alpine/\1/' | sort -u)"
+          if [ "$found" != "$want" ]; then
+            echo "Dockerfile uses Node ${found:-none}, .nvmrc is $want" >&2
+            exit 1
+          fi
+      - name: A missing UI bundle warns, or fails when required
+        run: |
+          env -u TINYOBSERVE_REQUIRE_UI cargo check -p tinyobserve-telemetry-ui --locked 2>&1 | tee ui-check.log
+          grep -qF 'UI bundle not built' ui-check.log
+          if cargo check -p tinyobserve-telemetry-ui --locked 2> ui-req.log; then
+            echo "a missing UI bundle did not fail the build" >&2
+            exit 1
+          fi
+          grep -qF TINYOBSERVE_REQUIRE_UI ui-req.log
+      - name: Build the UI bundle
+        run: scripts/ui-bundle.sh
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -93,6 +114,8 @@ jobs:
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
+    env:
+      TINYOBSERVE_REQUIRE_UI: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,5 +126,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.0
           fallback: none
+      - name: Build the UI bundle
+        run: scripts/ui-bundle.sh
       - name: Coverage
         run: scripts/coverage.sh

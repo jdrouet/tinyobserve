@@ -15,6 +15,7 @@ on:
       - '**/Cargo.toml'
       - 'rust-toolchain.toml'
       - 'scripts/release-prepare.sh'
+      - 'scripts/ui-bundle.sh'
       - 'cliff.toml'
 
 concurrency:
@@ -48,10 +49,13 @@ jobs:
           rustup target add "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
+      - name: Build the UI bundle
+        run: scripts/ui-bundle.sh
       - name: Build
         run: cargo build -p tinyobserve --release --locked --target "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
+          TINYOBSERVE_REQUIRE_UI: "1"
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
       - name: Check the binary is static
@@ -119,6 +123,9 @@ jobs:
           test -n "$(sudo find /var/lib/tinyobserve -name '*.sqlite')"
           code="$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/)"
           test "$code" = 200
+          js="$(curl -fsS http://127.0.0.1:8080/ | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
+          test -n "$js"
+          test "$(curl -fsS -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")" = "200 text/javascript; charset=utf-8"
 
           sudo systemctl kill -s KILL tinyobserve
           for _ in $(seq 20); do
@@ -653,6 +660,9 @@ jobs:
           write_config conf
           run_container
           wait_ready
+          js="$(curl -fsS http://127.0.0.1:8080/ | grep -oE '/_app/immutable/entry/start\.[A-Za-z0-9_-]+\.js' | sed -n 1p)"
+          test -n "$js"
+          test "$(curl -fsS -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:8080$js")" = "200 text/javascript; charset=utf-8"
           post_record
           test "$(count)" -ge 1
 
