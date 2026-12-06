@@ -22,7 +22,7 @@ fn main() {
         println!(
             "cargo::warning=UI bundle not built: serving a placeholder page. Run npm ci && npm run build in crates/telemetry-ui, or scripts/ui-bundle.sh."
         );
-        "pub(crate) static FILES: &[(&str, &[u8], &str)] = &[];\n#[allow(dead_code)]\npub(crate) static FIRST_LOAD: &str = \"\";\n".to_string()
+        "pub(crate) static FILES: &[(&str, &[u8], &str)] = &[];\n#[cfg(test)]\npub(crate) static FIRST_LOAD: &str = \"\";\n".to_string()
     };
     fs::write(out, code).unwrap();
 }
@@ -52,21 +52,26 @@ fn bundle(root: &Path) -> String {
     }
     writeln!(
         code,
-        "];\n#[allow(dead_code)]\npub(crate) static FIRST_LOAD: &str = include_str!({:?});",
+        "];\n#[cfg(test)]\npub(crate) static FIRST_LOAD: &str = include_str!({:?});",
         first_load.to_str().unwrap()
     )
     .unwrap();
     code
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            walk(&path, out);
-        } else {
-            out.push(path);
+fn walk(path: &Path, out: &mut Vec<PathBuf>) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    assert!(
+        !meta.file_type().is_symlink(),
+        "UI bundle must not hold symlinks: {}",
+        path.display()
+    );
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            walk(&entry.unwrap().path(), out);
         }
+    } else {
+        out.push(path.to_path_buf());
     }
 }
 

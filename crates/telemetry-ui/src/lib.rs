@@ -1,6 +1,6 @@
 //! The compiled web UI, looked up by exact request path.
 //!
-//! `build.rs` embeds the `SvelteKit` bundle. Without one, the UI is a placeholder page.
+//! The build embeds the `SvelteKit` bundle. Without one, the UI is a placeholder page.
 
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
@@ -119,6 +119,9 @@ mod tests {
         if paths.is_empty() {
             return Err("the first-load list is empty".to_string());
         }
+        if !paths.contains("index.html") {
+            return Err("the first-load list lacks index.html".to_string());
+        }
         let mut total = 0;
         for path in paths {
             let (_, body, _) = files
@@ -151,8 +154,7 @@ mod tests {
             "document.write",
             "eval(",
             "new Function",
-            " style=\"",
-            " style='",
+            "style=",
             "http://",
             "https://",
             "\u{2014}",
@@ -223,6 +225,37 @@ mod tests {
             );
         }
         assert_eq!(bootstrap_hash(b"<p>x</p>").unwrap(), None);
+    }
+
+    #[test]
+    fn the_scan_reads_tags_like_a_browser() {
+        let hash = |html: &str| bootstrap_hash(html.as_bytes()).unwrap();
+        let a = hash("<script>a</script>");
+        assert_eq!(
+            a.as_deref(),
+            Some("'sha256-ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs='")
+        );
+        assert_eq!(hash("<SCRIPT>a</SCRIPT>"), a);
+        assert_eq!(hash("<scripts>x</scripts><script>a</script>"), a);
+        assert_eq!(hash("<script data-src=\"x\">a</script>"), a);
+        assert_eq!(hash("<script data-x=\"a>b\">a</script>"), a);
+        assert_eq!(hash("<script src = \"x\"></script>"), None);
+        assert_eq!(
+            hash("<script>x=\"&amp;\"</script>").as_deref(),
+            Some("'sha256-maFYJK3hfUKnYBRkHE8wCW2ihYFR328hl8z7+fK/kJE='")
+        );
+        assert!(matches!(
+            bootstrap_hash(b"<script>a</script ><script>b</script>"),
+            Err(BootstrapError::Several)
+        ));
+    }
+
+    #[test]
+    fn a_required_bundle_is_embedded() {
+        if option_env!("TINYOBSERVE_REQUIRE_UI").is_some_and(|v| !v.is_empty()) {
+            assert!(!FILES.is_empty());
+            assert!(!FIRST_LOAD.is_empty());
+        }
     }
 
     #[test]
@@ -358,14 +391,19 @@ mod tests {
         );
         assert!(first_load_bytes(&files, "index.html\ngone.js\n").is_err());
         assert!(first_load_bytes(&files, "").is_err());
+        assert!(first_load_bytes(&files, "start.js\n").is_err());
     }
 
     #[test]
     fn budget_over_first_load_with_total_under() {
         let shell = vec![0u8; 10 * KIB];
         let dep = vec![0u8; 141 * KIB];
-        let files: [(&str, &[u8], &str); 2] = [("/start.js", &shell, JS), ("/dep.js", &dep, JS)];
-        let first = first_load_bytes(&files, "start.js\ndep.js\n").unwrap();
+        let files: [(&str, &[u8], &str); 3] = [
+            ("/index.html", &[], HTML),
+            ("/start.js", &shell, JS),
+            ("/dep.js", &dep, JS),
+        ];
+        let first = first_load_bytes(&files, "index.html\nstart.js\ndep.js\n").unwrap();
         assert_eq!(first, 151 * KIB);
         let over = over_budget(js_css_bytes(&files), first).unwrap();
         assert!(over.contains("first page load"), "{over}");
@@ -375,8 +413,12 @@ mod tests {
     fn budget_over_total_with_first_load_under() {
         let listed = vec![0u8; 50 * KIB];
         let lazy = vec![0u8; 251 * KIB];
-        let files: [(&str, &[u8], &str); 2] = [("/start.js", &listed, JS), ("/lazy.js", &lazy, JS)];
-        let first = first_load_bytes(&files, "start.js\n").unwrap();
+        let files: [(&str, &[u8], &str); 3] = [
+            ("/index.html", &[], HTML),
+            ("/start.js", &listed, JS),
+            ("/lazy.js", &lazy, JS),
+        ];
+        let first = first_load_bytes(&files, "index.html\nstart.js\n").unwrap();
         let over = over_budget(js_css_bytes(&files), first).unwrap();
         assert!(over.contains("all JS and CSS"), "{over}");
     }
@@ -385,11 +427,12 @@ mod tests {
     fn first_load_counts_a_listed_svg() {
         let start = vec![0u8; 10 * KIB];
         let icon = vec![0u8; 145 * KIB];
-        let files: [(&str, &[u8], &str); 2] = [
+        let files: [(&str, &[u8], &str); 3] = [
+            ("/index.html", &[], HTML),
             ("/start.js", &start, JS),
             ("/big.svg", &icon, "image/svg+xml"),
         ];
-        let first = first_load_bytes(&files, "start.js\nbig.svg\n").unwrap();
+        let first = first_load_bytes(&files, "index.html\nstart.js\nbig.svg\n").unwrap();
         assert_eq!(first, 155 * KIB);
         let over = over_budget(js_css_bytes(&files), first).unwrap();
         assert!(over.contains("first page load"), "{over}");
@@ -424,8 +467,10 @@ mod tests {
             ("document.write(1)", "document.write"),
             ("eval(x)", "eval("),
             ("new Function(x)", "new Function"),
-            ("<p style=\"a\">", " style=\""),
-            ("<p style='a'>", " style='"),
+            ("<p style=\"a\">", "style="),
+            ("<p style='a'>", "style="),
+            ("<p style={s}>", "style="),
+            ("<p\n  style=\"a\">", "style="),
             ("fetch('http://x')", "http://"),
             ("fetch('https://x')", "https://"),
             ("a \u{2014} b", "\u{2014}"),
