@@ -1,5 +1,582 @@
 <script>
-  import EmptyPage from "../../lib/EmptyPage.svelte";
+  import { onDestroy, tick, untrack } from "svelte";
+  import { afterNavigate, beforeNavigate } from "$app/navigation";
+  import { page } from "$app/state";
+  import { activeCount, check, encode, local, rangeParams, TZ } from "../../lib/logs.js";
+  import {
+    AGG,
+    STEP_OPTIONS,
+    aggregationsFor,
+    alignStart,
+    autoStep,
+    readMetricsUrl,
+    stepLabel,
+  } from "../../lib/metrics.js";
+  import { nav, request, takeResume } from "../../lib/session.svelte.js";
+
+  const PICK = "Choose a metric and select Show chart.";
+  const NONE = "No metrics were stored in this time range. Check that the collector sends metrics, or pick a wider range.";
+  const STEP_HINT = "Use a step at least as long as the collection interval, often 1 minute.";
+  const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
+
+  let form = $state(readMetricsUrl(""));
+  let errors = $state({});
+  let names = $state.raw({ metrics: [], truncated: false, failed: false, loading: true, start: "", end: "" });
+  let notice = $state("");
+  let sort = $state("name");
+  let moreOpen = $state(false);
+  let formEl;
+  let heading;
+  let controller;
+  let written;
+  let leaving = false;
+
+  const counts = $derived.by(() => {
+    const total = new Map();
+    for (const { name, series } of names.metrics) total.set(name, (total.get(name) ?? 0) + series);
+    return total;
+  });
+  const listed = $derived.by(() => {
+    const params = rangeParams(form);
+    const rows = [...counts].map(([name, count]) => {
+      params.set("name", name);
+      return { name, count, href: `/metrics?${params}` };
+    });
+    const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    return rows.sort((a, b) => (sort === "series" && b.count - a.count) || byName(a, b));
+  });
+  const summary = $derived(
+    names.loading
+      ? "Loading metrics…"
+      : names.truncated
+        ? "First 1,000 metrics in this time range"
+        : `${counts.size.toLocaleString("en-US")} ${counts.size === 1 ? "metric" : "metrics"} in this time range`,
+  );
+  const nameHint = $derived(
+    names.failed
+      ? "Suggestions are not available right now. You can still type a metric name."
+      : names.truncated
+        ? "Showing the first 1,000 names. Type the full name if yours is missing."
+        : "",
+  );
+  // The cap cuts in name order, so only the last listed name can be partial.
+  const kind = $derived.by(() => {
+    const hits = names.metrics.filter((metric) => metric.name === form.name.trim());
+    return hits.length !== 1 || (names.truncated && names.metrics.at(-1).name === hits[0].name) ? undefined : hits[0].kind;
+  });
+  const aggregations = $derived(aggregationsFor(kind));
+  const auto = $derived.by(() => {
+    const { window } = check({ ...form, attributes: "" }, Date.now());
+    return window ? `Auto (${stepLabel(autoStep((window[1] - window[0]) / 1000))})` : "Auto";
+  });
+  const active = $derived(activeCount(form));
+
+  $effect(() => {
+    if (!aggregations.includes(form.agg)) form.agg = aggregations[0];
+  });
+
+  $effect(() => {
+    nav.range = rangeParams(form).toString();
+  });
+
+  onDestroy(() => controller?.abort());
+
+  beforeNavigate(({ to }) => {
+    if (to && to.route.id !== page.route.id) {
+      leaving = true;
+      controller?.abort();
+    }
+  });
+
+  afterNavigate(({ from, to, type }) => {
+    leaving = false;
+    const same = from && to && from.route.id === to.route.id && from.url.search !== to.url.search;
+    if (same && (type === "link" || type === "popstate")) {
+      heading.focus();
+      scrollTo(0, 0);
+    }
+  });
+
+  $effect(() => {
+    const search = (page.shallow?.url ?? page.url).search;
+    if (search === written) return;
+    untrack(() => load(search));
+  });
+
+  function load(search) {
+    written = search;
+    form = takeResume() ?? readMetricsUrl(search);
+    moreOpen = activeCount(form) > 0;
+    errors = {};
+    notice = "";
+    loadNames();
+  }
+
+  // Resolves true when its reply was applied, even as a failure, and false when the reply was stale.
+  async function loadNames() {
+    const found = check({ ...form, attributes: "" }, Date.now());
+    if (found.errors) return true;
+    controller?.abort();
+    const mine = (controller = new AbortController());
+    names = { ...names, loading: true };
+    let reply;
+    try {
+      const result = await request("/api/metrics/names", encode(found.body), mine.signal, () => $state.snapshot(form));
+      if (!result) return false;
+      reply = result.error ? undefined : result.data;
+    } catch {
+      reply = undefined;
+    }
+    names = {
+      metrics: reply?.metrics ?? [],
+      truncated: reply?.truncated ?? false,
+      failed: !reply,
+      loading: false,
+      start: found.body.start_unix_nano,
+      end: found.body.end_unix_nano,
+    };
+    if (!form.name.trim()) notice = !reply || names.metrics.length ? PICK : NONE;
+    return true;
+  }
+
+  function changeRange(value) {
+    if (value !== "custom" || form.from) return;
+    form.from = local(Date.now() - 3600 * 1000);
+    form.to = local(Date.now());
+  }
+
+  async function rangeChanged(value) {
+    changeRange(value);
+    await tick();
+    loadNames();
+  }
+
+  function problems() {
+    const found = check(form, Date.now());
+    const errs = { ...found.errors };
+    if (!form.name.trim()) errs.name = "Error: Enter a metric name.";
+    if (found.window) {
+      const [start, end] = found.window;
+      const step = Number(form.step) || autoStep((end - start) / 1000);
+      if (Math.ceil((end - alignStart(start, end, step * 1000)) / (step * 1000)) > 1000) {
+        errs.step = "Error: This step gives more than 1,000 points for this range. Pick a larger step.";
+      }
+    }
+    const q = Number(form.quantile);
+    if (form.agg === "quantile" && (form.quantile === "" || !(q >= 0 && q <= 1))) {
+      errs.quantile = "Error: Enter a quantile from 0 to 1, for example 0.75.";
+    }
+    return errs;
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    const found = problems();
+    errors = {};
+    if (!Object.keys(found).length) return;
+    await tick();
+    errors = found;
+    if (found.attributes) moreOpen = true;
+    await tick();
+    formEl.querySelector('[aria-invalid="true"]')?.focus();
+  }
+
+  function edited({ target }) {
+    for (const id of target.id === "name" || target.id === "quantile" ? [target.id, "agg"] : [target.id]) {
+      delete errors[id];
+    }
+  }
 </script>
 
-<EmptyPage name="Metrics" />
+<svelte:head><title>Metrics · tinyobserve</title></svelte:head>
+
+<form class="metrics" novalidate bind:this={formEl} onsubmit={submit} oninput={edited}>
+  <div class="page-head">
+    <h1 tabindex="-1" bind:this={heading}>Metrics</h1>
+    <div class="field-inline field-name">
+      <label for="name">Metric</label>
+      <input
+        type="text"
+        id="name"
+        name="name"
+        list="metric-names"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-invalid={errors.name ? "true" : undefined}
+        aria-describedby={ids(nameHint && "name-hint", errors.name && "name-error")}
+        bind:value={form.name}
+      />
+      <datalist id="metric-names">
+        {#each listed as { name }}
+          <option value={name}></option>
+        {/each}
+      </datalist>
+    </div>
+    {#if nameHint}
+      <p class="hint" id="name-hint">{nameHint}</p>
+    {/if}
+    <p class="field-error" id="name-error" role="alert">{errors.name ?? ""}</p>
+    <div class="field-inline">
+      <label for="agg">Aggregation</label>
+      <select
+        id="agg"
+        name="agg"
+        aria-invalid={errors.agg ? "true" : undefined}
+        aria-describedby={errors.agg ? "agg-error" : undefined}
+        bind:value={form.agg}
+      >
+        {#each aggregations as value}
+          <option {value}>{AGG[value]}</option>
+        {/each}
+      </select>
+    </div>
+    <p class="field-error" id="agg-error" role="alert">{errors.agg ?? ""}</p>
+    {#if form.agg === "quantile"}
+      <div class="field-inline field-quantile">
+        <label for="quantile">Quantile</label>
+        <input
+          type="number"
+          id="quantile"
+          name="quantile"
+          min="0"
+          max="1"
+          step="any"
+          inputmode="decimal"
+          aria-invalid={errors.quantile ? "true" : undefined}
+          aria-describedby={errors.quantile ? "quantile-error" : undefined}
+          value={form.quantile}
+          oninput={(event) => (form.quantile = event.currentTarget.value)}
+        />
+      </div>
+      <p class="field-error" id="quantile-error" role="alert">{errors.quantile ?? ""}</p>
+    {/if}
+    <div class="field-inline">
+      <label for="range">Time range</label>
+      <select
+        id="range"
+        name="range"
+        aria-describedby={form.range === "custom" ? "range-hint" : undefined}
+        bind:value={form.range}
+        onchange={(event) => rangeChanged(event.currentTarget.value)}
+      >
+        <option value="15m">Last 15 minutes</option>
+        <option value="1h">Last 1 hour</option>
+        <option value="6h">Last 6 hours</option>
+        <option value="24h">Last 24 hours</option>
+        <option value="7d">Last 7 days</option>
+        <option value="31d">Last 31 days</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+    {#if form.range === "custom"}
+      <p class="hint" id="range-hint">In your local time zone, {TZ}.</p>
+      <div class="field-inline">
+        <label for="from">From</label>
+        <input
+          type="datetime-local"
+          id="from"
+          name="from"
+          step="1"
+          aria-invalid={errors.from ? "true" : undefined}
+          aria-describedby={errors.from ? "from-error" : undefined}
+          bind:value={form.from}
+          onchange={loadNames}
+        />
+      </div>
+      <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
+      <div class="field-inline">
+        <label for="to">To</label>
+        <input
+          type="datetime-local"
+          id="to"
+          name="to"
+          step="1"
+          aria-invalid={errors.to ? "true" : undefined}
+          aria-describedby={errors.to ? "to-error" : undefined}
+          bind:value={form.to}
+          onchange={loadNames}
+        />
+      </div>
+      <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
+    {/if}
+    <button type="submit" class="button-primary">Show chart</button>
+  </div>
+
+  <div class="panel options">
+    <div class="field field-step">
+      <label for="step">Step</label>
+      <select
+        id="step"
+        name="step"
+        aria-invalid={errors.step ? "true" : undefined}
+        aria-describedby={ids(form.agg === "rate" && "step-hint", errors.step && "step-error")}
+        bind:value={form.step}
+      >
+        <option value="0">{auto}</option>
+        {#each STEP_OPTIONS as [seconds, label]}
+          <option value={String(seconds)}>{label}</option>
+        {/each}
+      </select>
+      {#if form.agg === "rate"}
+        <p class="hint" id="step-hint">{STEP_HINT}</p>
+      {/if}
+      <p class="field-error" id="step-error" role="alert">{errors.step ?? ""}</p>
+    </div>
+    <div class="field field-by">
+      <label for="by">Group by</label>
+      <input
+        type="text"
+        id="by"
+        name="by"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-invalid={errors.by ? "true" : undefined}
+        aria-describedby={ids("by-hint", errors.by && "by-error")}
+        bind:value={form.by}
+      />
+      <p class="hint" id="by-hint">
+        Attribute keys separated by commas, for example http.route, service.name. The chart draws one line per
+        combination of values.
+      </p>
+      <p class="field-error" id="by-error" role="alert">{errors.by ?? ""}</p>
+    </div>
+    <details class="more" bind:open={moreOpen}>
+      <summary>{active ? `More filters (${active} active)` : "More filters"}</summary>
+      <div class="field">
+        <label for="attributes">Attributes</label>
+        <textarea
+          id="attributes"
+          name="attributes"
+          rows="3"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-invalid={errors.attributes ? "true" : undefined}
+          aria-describedby={ids("attributes-hint", errors.attributes && "attributes-error")}
+          bind:value={form.attributes}
+        ></textarea>
+        <p class="hint" id="attributes-hint">
+          One key=value per line, for example service.name=api. Put a value in quotes to match it as text. Quote a key
+          that contains =, for example "flag=checkout.v2"=on.
+        </p>
+        <p class="field-error" id="attributes-error" role="alert">{errors.attributes ?? ""}</p>
+      </div>
+    </details>
+  </div>
+</form>
+
+{#if names.loading || counts.size}
+  <section class="panel">
+    <details id="metric-list">
+      <summary>{summary}</summary>
+      {#if !names.loading}
+        <div class="field field-sort">
+          <label for="metric-sort">Sort by</label>
+          <select id="metric-sort" bind:value={sort}>
+            <option value="name">Name</option>
+            <option value="series">Series, most first</option>
+          </select>
+        </div>
+        {#if names.truncated}
+          <p class="hint">
+            Only the first 1,000 names in name order are listed, so the biggest metric may be missing. Pick a shorter
+            time range to see them all.
+          </p>
+        {/if}
+        <table class="counts">
+          <caption class="visually-hidden">Metrics in this time range and their Series</caption>
+          <thead>
+            <tr>
+              <th scope="col" aria-sort={sort === "name" ? "ascending" : undefined}>Metric</th>
+              <th scope="col" aria-sort={sort === "series" ? "descending" : undefined}>Series</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each listed as { name, count, href }}
+              <tr>
+                <td><a {href}>{name}</a></td>
+                <td>{count.toLocaleString("en-US")}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </details>
+  </section>
+{/if}
+
+<section class="panel chart-panel" aria-label="Chart">
+  <p class="status" role="status"></p>
+  {#if notice}
+    <div class="notice">
+      <h2>Pick a metric</h2>
+      <p>{notice}</p>
+    </div>
+  {/if}
+</section>
+
+<style>
+  form.metrics {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .page-head h1 {
+    margin-inline-end: var(--space-2);
+  }
+
+  .field-inline {
+    min-width: 0;
+    max-width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .field-inline label {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+  }
+
+  .field-inline input,
+  .field-inline select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .field-quantile input {
+    width: 7rem;
+  }
+
+  .page-head > .hint,
+  .page-head > .field-error {
+    flex-basis: 100%;
+  }
+
+  .page-head > .field-error:empty {
+    position: absolute;
+  }
+
+  .field-name {
+    flex: 1 1 100%;
+  }
+
+  .field-name input {
+    flex: 1 1 100%;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .field-step select {
+    width: auto;
+    max-width: 100%;
+  }
+
+  .field-by input {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--control-h);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+  }
+
+  .more .field {
+    padding-block-start: var(--space-3);
+  }
+
+  textarea {
+    max-width: var(--measure);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    resize: vertical;
+  }
+
+  .field-sort {
+    align-items: flex-start;
+    padding-block: var(--space-2);
+  }
+
+  .field-sort select {
+    width: auto;
+  }
+
+  .counts {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .counts th {
+    padding: 0 var(--space-2);
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    text-align: left;
+  }
+
+  .counts td {
+    padding: 0;
+    border-top: var(--border-width) solid var(--color-divider);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .counts th:last-child,
+  .counts td:last-child {
+    padding-inline: var(--space-2);
+    text-align: right;
+  }
+
+  .counts a {
+    display: flex;
+    align-items: center;
+    min-height: var(--row-h);
+    padding-inline: var(--space-2);
+    overflow-wrap: anywhere;
+  }
+
+  @media (min-width: 60rem) {
+    .page-head > .hint,
+    .page-head > .field-error {
+      order: 1;
+    }
+
+    .field-name {
+      flex: 1;
+      flex-wrap: nowrap;
+      min-width: 12rem;
+    }
+
+    .field-name input {
+      flex: 1 1 0;
+      min-width: 4rem;
+    }
+
+    .options {
+      flex-flow: row wrap;
+      align-items: flex-start;
+    }
+
+    .field-by {
+      flex: 1 1 16rem;
+    }
+
+    .more {
+      flex-basis: 100%;
+    }
+  }
+</style>
