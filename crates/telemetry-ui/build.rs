@@ -33,9 +33,9 @@ fn bundle(root: &Path) -> String {
         first_load.exists(),
         "UI bundle incomplete: rerun npm run build in crates/telemetry-ui"
     );
-    check_one_inline_script(&fs::read(root.join("index.html")).unwrap());
     let mut files = Vec::new();
     walk(root, &mut files);
+    check_one_inline_script(&fs::read(root.join("index.html")).unwrap());
     files.retain(|p| p != &first_load);
     files.sort();
     let mut code = String::from("pub(crate) static FILES: &[(&str, &[u8], &str)] = &[\n");
@@ -71,6 +71,11 @@ fn walk(path: &Path, out: &mut Vec<PathBuf>) {
             walk(&entry.unwrap().path(), out);
         }
     } else {
+        assert!(
+            meta.is_file(),
+            "UI bundle entry is not a regular file: {}",
+            path.display()
+        );
         out.push(path.to_path_buf());
     }
 }

@@ -240,6 +240,15 @@ mod tests {
         assert_eq!(hash("<script data-src=\"x\">a</script>"), a);
         assert_eq!(hash("<script data-x=\"a>b\">a</script>"), a);
         assert_eq!(hash("<script src = \"x\"></script>"), None);
+        assert_eq!(hash("<script src>x</script>"), None);
+        assert_eq!(
+            hash("<script data-note=\"example src = value\">a</script>"),
+            a
+        );
+        assert_eq!(
+            hash("<script>a=\"</scripture>\"</script>").as_deref(),
+            Some("'sha256-XOVW7QwQ+BerTWR0RiZCqxK6Y3V+mrIyF79Y9o6GGfI='")
+        );
         assert_eq!(
             hash("<script>x=\"&amp;\"</script>").as_deref(),
             Some("'sha256-maFYJK3hfUKnYBRkHE8wCW2ihYFR328hl8z7+fK/kJE='")
