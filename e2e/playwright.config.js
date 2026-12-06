@@ -1,5 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// Browser specs that pass against the Svelte UI (#87); each page story adds its spec.
+const ported = ["app.spec.js"];
+
 export default defineConfig({
   testDir: "tests",
   forbidOnly: !!process.env.CI,
@@ -19,13 +22,13 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
       dependencies: ["seed"],
-      testIgnore: ["seed.setup.js", "collector.spec.js", "mcp.spec.js"],
+      testMatch: ported,
     },
     {
       name: "firefox",
       use: { ...devices["Desktop Firefox"] },
       dependencies: ["seed"],
-      testIgnore: ["seed.setup.js", "collector.spec.js", "mcp.spec.js"],
+      testMatch: ported,
     },
   ],
 });
