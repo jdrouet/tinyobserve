@@ -516,3 +516,29 @@ test("Back to the URL already shown reloads a chart that was in flight", async (
     release();
   }
 });
+
+test("a Metrics chunk that fails to load shows the error page in the shell", async ({ page }) => {
+  const documents = [];
+  const blocked = [];
+  page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
+  await signIn(page, "/");
+  await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
+  await page.route("**/_app/immutable/**/*.js", async (route) => {
+    const response = await route.fetch();
+    if ((await response.text()).includes("Show chart")) {
+      blocked.push(route.request().url());
+      return route.abort();
+    }
+    return route.fulfill({ response });
+  });
+  const before = documents.length;
+
+  await page.goto("/metrics");
+  const message = page.getByRole("status").filter({ hasText: "The Metrics page did not load. Reload the page, then try again." });
+  await expect(message).toBeVisible({ timeout: 5000 });
+  await expect(message).toBeFocused({ timeout: 5000 });
+  await expect(page.locator("main#content").getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible({ timeout: 5000 });
+  expect(documents.length - before).toBe(1);
+  expect(blocked).toHaveLength(1);
+});
