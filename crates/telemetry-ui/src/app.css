@@ -487,3 +487,22 @@ input[aria-invalid="true"] {
     margin-top: var(--space-7);
   }
 }
+
+.signin-card:has(> .error-panel) {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  .shell-header {
+    border-block-end: var(--border-width) solid var(--color-divider);
+  }
+}
+
+@media (prefers-color-scheme: dark) and (min-width: 60rem) {
+  .shell-header {
+    border-block-end: 0;
+    border-inline-end-color: var(--color-divider);
+  }
+}

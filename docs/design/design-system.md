@@ -107,7 +107,7 @@ Every pair passes in both themes. Re-measure if a value changes. Rules that foll
 
 - The light accent is 4.33:1 on `--color-surface`, so it is never text. It is a fill (primary button) or a ring (focus, 3:1). This is why links use `--color-text`.
 - Do not put text in a series color on `--color-surface-strong` in light (series 2 and 6 drop to 4.2).
-- In dark, the rail and the data surface differ by only 1.05:1. The rail's 1 px `--color-chrome-hover` edge separates them (decorative).
+- In dark, the rail and the data surface differ by only 1.05:1. The rail's 1 px edge separates them (decorative): `--color-divider` in dark (block-end border in narrow, inline-end border in wide), `--color-chrome-hover` in light.
 
 ## Typography
 
