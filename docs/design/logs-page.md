@@ -1,5 +1,9 @@
 # Logs page
 
+Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 300 KiB for all JS and CSS and 150 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system"). The "Sign-in" section and the search-first start in "Flow" are replaced by `sign-in-and-shell.md`: the app checks `GET /api/session` before it requests any data.
+
+Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area. The facets, histogram strip, row table and detail panel are in `design-system.md`, Page panels.
+
 Design spec for story #7, "Browse and search logs in a web page". It uses the tokens, components and rules in `README.md`.
 
 ## Job
