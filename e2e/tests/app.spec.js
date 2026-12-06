@@ -194,3 +194,32 @@ test("A page reply that arrives after sign out is ignored", async ({ page }) => 
   await expect(page.getByText("You are signed out.")).toBeVisible();
   await expect(page.getByText(ENDED)).toHaveCount(0);
 });
+
+test("The shell fits a 320 px screen with 32 px controls", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await signedIn(page);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+  await expect(links).toHaveCount(4);
+  const boxes = [];
+  for (const link of await links.all()) {
+    await expect(link).toBeVisible();
+    boxes.push(await link.boundingBox());
+  }
+  expect(new Set(boxes.map((box) => box.y)).size).toBe(1);
+  for (const box of boxes) expect(Math.abs(box.height - 32)).toBeLessThanOrEqual(0.5);
+  const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
+  expect(Math.abs(signOut.height - 32)).toBeLessThanOrEqual(0.5);
+});
+
+test("The dark theme paints the dark tokens", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  const button = page.getByRole("button", { name: "Sign in" });
+  await expect(button).toBeVisible();
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(15, 18, 23)");
+  expect(Math.abs((await button.boundingBox()).height - 32)).toBeLessThanOrEqual(0.5);
+});

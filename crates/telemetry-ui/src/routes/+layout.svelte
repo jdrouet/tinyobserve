@@ -69,7 +69,12 @@
     const outcome = await signIn(token);
     signingIn = false;
     if (outcome === null) token = "";
-    else await fail(outcome === "rejected" ? "Error: That token was not accepted. Check it against api.tokens in the tinyobserve config." : UNREACHABLE);
+    else
+      await fail(
+        outcome === "rejected"
+          ? "Error: That token was not accepted. Check it against api.tokens in the tinyobserve config."
+          : UNREACHABLE,
+      );
   }
 
   async function retry() {
@@ -119,7 +124,7 @@
 </header>
 {#if session.view === "shell"}
   <div class="shell-alert" role="alert" hidden={!alert}>{alert}</div>
-  <main id="content" tabindex="-1" bind:this={content}>
+  <main id="content" class="page" tabindex="-1" bind:this={content}>
     {@render children()}
   </main>
 {:else if session.view === "checking"}
