@@ -64,7 +64,7 @@ export function between(startNano, endNano) {
     : `${day(start)} ${hm(start)} and ${day(end)} ${hm(end)}`;
 }
 
-function typed(text) {
+export function typed(text) {
   if (text === "true" || text === "false") return text === "true";
   if (/^-?\d+$/.test(text)) {
     const int = BigInt(text);

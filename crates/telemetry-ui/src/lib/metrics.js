@@ -166,3 +166,11 @@ export function describeUnits(names, name, [start, end]) {
       : "";
   return { unit: hits[0].unit, kind: kinds.includes("summary") ? "summary" : kinds[0], note };
 }
+
+export function fmt(value, suffix) {
+  if (value === null || value === undefined) return "no value";
+  const r = Number(value.toPrecision(3));
+  const a = Math.abs(r);
+  const [div, prefix] = a >= 1e9 ? [1e9, "G"] : a >= 1e6 ? [1e6, "M"] : a >= 1e4 ? [1e3, "k"] : [1, ""];
+  return [Number((r / div).toPrecision(3)), prefix, suffix].filter((part) => part !== "").join(" ");
+}

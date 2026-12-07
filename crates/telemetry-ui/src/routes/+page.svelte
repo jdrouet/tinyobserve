@@ -450,28 +450,9 @@
     opacity: var(--opacity-stale);
   }
 
-  .rows-head,
-  .log-row {
+  .rows-head {
     column-gap: var(--space-2);
     font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
-  }
-
-  .log-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: flex-start;
-    row-gap: var(--space-1);
-    width: 100%;
-    height: auto;
-    min-height: var(--row-h);
-    padding: var(--space-1) var(--space-2);
-    border: 0;
-    border-bottom: var(--border-width) solid var(--color-divider);
-    border-radius: 0;
-    background: transparent;
-    color: var(--color-text);
-    text-align: left;
   }
 
   .log-row:hover {
@@ -484,44 +465,6 @@
 
   .log-row:focus-visible {
     outline-offset: calc(-1 * var(--focus-width));
-  }
-
-  .log-row time {
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
-  .log-row .sev {
-    flex: none;
-    font-family: var(--font-sans);
-  }
-
-  .svc,
-  .msg {
-    min-width: 0;
-    font-family: var(--font-sans);
-    font-size: var(--text-md);
-  }
-
-  .svc {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .msg {
-    display: -webkit-box;
-    flex: 1 1 100%;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-  }
-
-  .muted {
-    color: var(--color-text-muted);
   }
 
   .rows-scroll > .notice,
@@ -597,8 +540,7 @@
       scroll-padding-block-start: var(--row-h);
     }
 
-    .rows-head,
-    .log-row {
+    .rows-head {
       display: grid;
       grid-template-columns: var(--rows-columns);
       align-items: center;
@@ -616,17 +558,6 @@
       height: var(--row-h);
       border-bottom: var(--border-width) solid var(--color-divider);
       background: var(--color-panel);
-    }
-
-    .log-row time,
-    .svc,
-    .msg {
-      display: block;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      -webkit-line-clamp: none;
-      line-clamp: none;
     }
   }
 </style>

@@ -25,6 +25,7 @@
   --color-sev-warn: #b87100;
   --color-sev-info: #5b6cf0;
   --color-sev-debug: #767c89;
+  --color-ok: #1a7f45;
   --shadow-panel: 0 1px 2px rgb(16 18 27 / 0.06);
   --shadow-overlay: 0 4px 16px rgb(16 18 27 / 0.12);
 
@@ -40,6 +41,7 @@
   --text-md: 0.8125rem;
   --text-lg: 0.875rem;
   --text-xl: 0.9375rem;
+  --text-value: 2rem;
   --tracking-label: 0.04em;
   --leading: 1.5;
   --leading-tight: 1.25;
@@ -113,6 +115,7 @@
     --color-danger-subtle: #2a1a1d;
     --color-sev-warn: #f5a524;
     --color-sev-debug: #9ca3af;
+    --color-ok: #3fb06a;
     --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.5);
     --shadow-overlay: 0 4px 16px rgb(0 0 0 / 0.6);
     --color-grid: #2a2c35;
@@ -361,6 +364,10 @@ textarea[aria-invalid="true"] {
 
 .sev-info::before {
   background: var(--color-sev-info);
+}
+
+.sev-ok::before {
+  background: var(--color-ok);
 }
 
 .sev-warn::before {
@@ -697,5 +704,83 @@ main:not(.page) {
     min-height: 100dvh;
     align-content: safe center;
     padding: var(--space-3);
+  }
+}
+
+.log-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-start;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+  width: 100%;
+  height: auto;
+  min-height: var(--row-h);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
+  text-align: left;
+}
+
+.log-row time {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.log-row .sev {
+  flex: none;
+  font-family: var(--font-sans);
+}
+
+.log-row .svc,
+.log-row .msg {
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+}
+
+.log-row .svc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-row .msg {
+  display: -webkit-box;
+  flex: 1 1 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.muted {
+  color: var(--color-text-muted);
+}
+
+@media (min-width: 60rem) {
+  .log-row {
+    display: grid;
+    grid-template-columns: var(--rows-columns);
+    align-items: center;
+    padding: 0 var(--space-2);
+  }
+
+  .log-row time,
+  .log-row .svc,
+  .log-row .msg {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -webkit-line-clamp: none;
+    line-clamp: none;
   }
 }
