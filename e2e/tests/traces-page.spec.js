@@ -1047,3 +1047,217 @@ test("an empty #trace= on the results shows the results", async ({ page }) => {
   expect(posts).toHaveLength(1);
   expect(await page.evaluate(() => history.length === window.start)).toBe(true);
 });
+
+// The trace view layout. Results layout is covered by the two "results at" tests above.
+const LONG = "n".repeat(200);
+const WIDE_ID = "0123456789abcdef".repeat(2);
+const chain = (id, levels, each = () => ({})) =>
+  Array.from({ length: levels }, (_, k) => span(id, sid(k + 1), k ? sid(k) : NONE, `LEVEL ${k + 1}`, k, levels - k, each(k)));
+
+async function openTrace(page, id, spans, size = { width: 1280, height: 800 }) {
+  await page.setViewportSize(size);
+  await page.route("**/api/traces/get", (route) => route.fulfill({ json: body(id, spans) }));
+  await signIn(page, `/traces/${id}`);
+  await expect(page.getByRole("treeitem").first()).toBeVisible();
+}
+
+const rect = (locator) => locator.evaluate((el) => el.getBoundingClientRect().toJSON());
+const tokenColor = (page, name) =>
+  page.evaluate((name) => {
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = `var(${name})`;
+    document.body.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  }, name);
+
+const deepSpans = chain(WIDE_ID, 30, (k) => ({
+  attributes: { "long.attribute": "v".repeat(200) },
+  ...(k === 0 || k === 29 ? { name: LONG } : {}),
+}));
+
+for (const [label, size] of [
+  ["320 px", { width: 320, height: 640 }],
+  ["390 px", { width: 390, height: 844 }],
+  ["200% zoom on 1280, a 640 px wide viewport", { width: 640, height: 400 }],
+]) {
+  test(`the trace view at ${label}: nothing scrolls sideways or inside, and the document scrolls`, async ({ page }) => {
+    await openTrace(page, WIDE_ID, deepSpans, size);
+    for (const level of [1, 30]) {
+      await page.locator(`[role=treeitem][aria-level="${level}"]`).click();
+      await expect(page.locator("#span-title")).toHaveText(level === 1 || level === 30 ? LONG : `LEVEL ${level}`);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true);
+      const inner = await page.evaluate(() =>
+        [...document.querySelectorAll("main *")]
+          .filter((el) => !el.matches(".span-detail") && getComputedStyle(el).overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2)
+          .map((el) => `${el.tagName}.${el.getAttribute("class")}`),
+      );
+      expect(inner).toEqual([]);
+    }
+  });
+}
+
+test("the sticky span details stay in view while a 200-span waterfall scrolls, and follow it below 60rem", async ({ page }) => {
+  const kids = Array.from({ length: 199 }, (_, i) => span(D, sid(i + 1), sid(0), `CHILD ${i + 1}`, i + 1, 1));
+  const spans = [span(D, sid(0), NONE, "ROOT D", 0, 300, { attributes: { a: "b" } }), ...kids];
+  await openTrace(page, D, spans);
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await frames(page);
+  const panel = page.locator(".span-detail");
+  const box = await rect(panel);
+  near(box.top, 12);
+  expect(box.bottom).toBeLessThanOrEqual(800 - 12 + 0.5);
+  expect(await panel.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await panel.evaluate((el) => getComputedStyle(el).position)).toBe("static");
+});
+
+test("the trace body at 1280: a 728 px waterfall beside a 320 px details panel", async ({ page }) => {
+  await openTrace(page, A, TRACES[A].spans);
+  const [water, detail] = [await rect(page.locator(".waterfall")), await rect(page.locator(".span-detail"))];
+  near(water.width, 728);
+  near(detail.width, 320);
+  near(detail.left - water.right, 8);
+  near(detail.top, water.top);
+});
+
+test("bars start at the same fraction of their track at every depth, and a 0 ns span still shows", async ({ page }) => {
+  const spans = [
+    ...chain(A, 20, (k) => (k < 4 ? {} : { name: k === 4 ? "HALF 4" : k === 16 ? "HALF 16" : `LEVEL ${k + 1}`, start_time_unix_nano: ns(50), end_time_unix_nano: ns(100) })),
+    span(A, sid(99), NONE, "HALF 0", 50, 10),
+    span(A, sid(98), sid(1), "ZERO", 20, 0),
+  ];
+  spans[0].end_time_unix_nano = ns(100);
+  await openTrace(page, A, spans);
+  for (const name of ["HALF 0", "HALF 4", "HALF 16"]) {
+    const row = treeRow(page, name);
+    const [track, bar] = [await rect(row.locator(".track")), await rect(row.locator(".bar"))];
+    near(bar.left - track.left, track.width / 2, 1);
+  }
+  const zero = await rect(treeRow(page, "ZERO").locator(".bar"));
+  expect(zero.width).toBeGreaterThanOrEqual(2);
+});
+
+test("a trace renders with no CSP violation", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.violations = [];
+    document.addEventListener("securitypolicyviolation", (event) => window.violations.push(event.violatedDirective));
+  });
+  await openTrace(page, WIDE_ID, deepSpans);
+  await page.locator('[role=treeitem][aria-level="3"]').click();
+  await expect(page.locator(".bar").first()).toBeVisible();
+  await frames(page);
+  expect(await page.evaluate(() => window.violations)).toEqual([]);
+});
+
+for (const scheme of ["light", "dark"]) {
+  test(`${scheme}: bars, errors and the selected row use their tokens, and none relies on colour alone`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    const spans = [span(A, ROOT_A, NONE, "ROOT A", 0, 4), span(A, KID_A, ROOT_A, "FAILED A", 1, 2, { status_code: 2 })];
+    await openTrace(page, A, spans);
+    expect(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(scheme === "dark");
+    const bg = (locator) => locator.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(await bg(treeRow(page, "ROOT A").locator(".bar"))).toBe(await tokenColor(page, "--color-series-1"));
+    const failed = page.getByRole("treeitem", { name: /^ERROR FAILED A\b/ });
+    expect(await bg(failed.locator(".bar"))).toBe(await tokenColor(page, "--color-sev-error"));
+    expect(await bg(treeRow(page, "ROOT A"))).toBe(await tokenColor(page, "--color-accent-subtle"));
+    await expect(treeRow(page, "ROOT A")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("region", { name: "ROOT A" })).toBeVisible();
+    await expect(failed.locator(".sev")).toHaveText("ERROR");
+    await expect(treeRow(page, "ROOT A").locator(".sev")).toHaveCount(0);
+  });
+}
+
+test("the indent stops at level 4 on a narrow screen and level 16 on a wide one, with L<level> past it", async ({ page }) => {
+  const indent = async (level) => {
+    const row = page.locator(`[role=treeitem][aria-level="${level}"]`);
+    return (await rect(row.locator(".twisty"))).left - (await rect(row)).left;
+  };
+  await openTrace(page, WIDE_ID, deepSpans, { width: 320, height: 640 });
+  const step = (await indent(2)) - (await indent(1));
+  expect(step).toBeGreaterThan(0);
+  near(await indent(5), (await indent(1)) + 4 * step);
+  for (const level of [6, 17, 30]) near(await indent(level), await indent(5));
+  await expect(page.locator('[role=treeitem][aria-level="5"] .lvl')).toHaveCount(0);
+  await expect(page.locator('[role=treeitem][aria-level="6"] .lvl')).toHaveText("L6");
+  await expect(page.locator('[role=treeitem][aria-level="30"] .lvl')).toHaveText("L30");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--indent-cap").trim())).toBe("16");
+  near(await indent(17), (await indent(1)) + 16 * step);
+  for (const level of [18, 30]) near(await indent(level), await indent(17));
+  await expect(page.locator('[role=treeitem][aria-level="10"] .lvl')).toBeHidden();
+  await expect(page.locator('[role=treeitem][aria-level="18"] .lvl')).toHaveText("L18");
+});
+
+test("the axis shows five labels at 1280 and three at 320", async ({ page }) => {
+  await openTrace(page, A, TRACES[A].spans);
+  await expect(page.locator(".axis .tick:visible")).toHaveCount(5);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(page.locator(".axis .tick:visible")).toHaveCount(3);
+});
+
+test("selecting another span scrolls the details back to the top", async ({ page }) => {
+  const many = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`attribute.${i}`, `value ${i}`]));
+  const spans = [span(A, ROOT_A, NONE, "ROOT A", 0, 4, { attributes: many }), span(A, KID_A, ROOT_A, "KID A", 1, 2, { attributes: many })];
+  await openTrace(page, A, spans, { width: 1280, height: 600 });
+  const panel = page.locator(".span-detail");
+  await expect(page.getByRole("region", { name: "ROOT A" })).toBeVisible();
+  await panel.evaluate((el) => (el.scrollTop = 400));
+  expect(await panel.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await treeRow(page, "KID A").click();
+  await expect(page.getByRole("region", { name: "KID A" })).toBeVisible();
+  await expect.poll(() => panel.evaluate((el) => el.scrollTop), { timeout: 5000 }).toBe(0);
+});
+
+
+test("the trace view tab stops come in order, each with a ring, and the tree is one stop", async ({ page }) => {
+  await serve(page);
+  await signIn(page, `/traces/${A}`);
+  const title = page.locator("#trace-title");
+  await expect(title).toBeFocused();
+  await expect(page.locator("[role=tree] [tabindex='0']")).toHaveCount(1);
+  const stops = async (key, count) => {
+    const found = [];
+    for (let i = 0; i < count; i++) {
+      await page.keyboard.press(key);
+      found.push(
+        await page.evaluate(() => {
+          const el = document.activeElement;
+          const style = getComputedStyle(el);
+          return [(el.getAttribute("aria-label") || el.textContent).trim().slice(0, 40), style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0];
+        }),
+      );
+    }
+    return found;
+  };
+  const after = await stops("Tab", 4);
+  expect(after.map(([name]) => name.slice(0, 6))).toEqual(["ROOT A", "Back t", "a".repeat(6), "b".repeat(6)]);
+  await title.focus();
+  const before = await stops("Shift+Tab", 7);
+  expect(before.map(([name]) => name)).toEqual(["Back to results", "Sign out", "Dashboards", "Traces", "Metrics", "Logs", "Skip to content"]);
+  expect([...after, ...before].map(([, ring]) => ring)).toEqual(Array(11).fill(true));
+});
+
+test.describe("coarse pointer", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("tree rows are at least 44 px tall and the chevron slot at least 24 by 24", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Firefox has no isMobile emulation");
+    await openTrace(page, A, TRACES[A].spans, { width: 390, height: 844 });
+    expect((await rect(treeRow(page, "KID A"))).height).toBeGreaterThanOrEqual(44);
+    const slot = await rect(treeRow(page, "ROOT A").locator(".twisty"));
+    expect(slot.width).toBeGreaterThanOrEqual(24);
+    expect(slot.height).toBeGreaterThanOrEqual(24);
+  });
+});
+
+test("tree rows are at least 24 px tall with a fine pointer, and the chevron slot at least 24 by 24", async ({ page }) => {
+  await openTrace(page, A, TRACES[A].spans);
+  const row = await rect(treeRow(page, "KID A"));
+  expect(row.height).toBeGreaterThanOrEqual(24);
+  const slot = await rect(treeRow(page, "ROOT A").locator(".twisty"));
+  expect(slot.width).toBeGreaterThanOrEqual(24);
+  expect(slot.height).toBeGreaterThanOrEqual(24);
+});
