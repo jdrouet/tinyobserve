@@ -2,7 +2,7 @@ import { goto } from "$app/navigation";
 import { navigating, page } from "$app/state";
 
 // A Kit link click whose navigation has not finished: { event, same }.
-// Routes are static, so equal pathnames mean the same route; compare route ids once a route has params.
+// Pathnames stand in for routes: only static-route pages call isObsolete. The trace route owns its request by trace id (#464).
 let pending = null;
 
 addEventListener(
@@ -40,4 +40,26 @@ export function replaceUrl(params, from) {
   if (navigating.to || pending || index() !== from.index) return;
   goto(params, { shallow: true, replace: true });
   return new URL(params, location.href).search;
+}
+
+export const go = (href) => goto(href);
+
+// The URL an old `/traces#trace=<id>[&span=<id>]` link now has (#464), or undefined.
+export function oldLink(url) {
+  const hash = new URLSearchParams(url.hash.slice(1));
+  if (!/^\/traces(\/[^/]+)?$/.test(url.pathname) || !hash.has("trace")) return;
+  const id = hash.get("trace").toLowerCase();
+  if (!id) return url.pathname + url.search;
+  const query = new URLSearchParams(url.search);
+  query.delete("span");
+  if (hash.get("span")) query.set("span", hash.get("span"));
+  return `/traces/${/^[0-9a-f]{32}$/.test(id) ? id : "invalid"}${query.size ? "?" + query : ""}`;
+}
+
+// A live hash edit leaves an entry Kit never stamped, and Kit ignores Back from its replacement, so reload there.
+export function followOldLink() {
+  const to = oldLink(new URL(location.href));
+  if (to === undefined) return;
+  if (history.state?.["sveltekit:metadata"]) goto(to, { replace: true });
+  else location.replace(to);
 }

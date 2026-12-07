@@ -1,6 +1,7 @@
 # The web UI is a SvelteKit app compiled into the binary
 
 Amended by ADR 0035: the build removes the inline style of `#svelte-announcer`, so the CSP blocks nothing; the global stylesheet hides it.
+Amended by ADR 0036: the app is also served at `/traces/<one segment>`.
 
 Issues #460 and #87. The UI was hand-written HTML, CSS and JavaScript with no build step, under a 60 KiB budget for the always-loaded files that is nearly full. Each new page needs its own hand-rolled routing, state and rendering. The UI is rebuilt as a SvelteKit app, one page per story, and the binary still embeds every file and loads nothing from another host.
 

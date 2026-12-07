@@ -26,6 +26,12 @@ fn lookup(files: &'static Files, path: &str) -> Option<(&'static [u8], &'static 
             Some((index(files).unwrap_or(PLACEHOLDER), HTML))
         }
         "/index.html" => None,
+        _ if path
+            .strip_prefix("/traces/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+        {
+            Some((index(files).unwrap_or(PLACEHOLDER), HTML))
+        }
         _ => files
             .iter()
             .find(|(p, _, _)| *p == path)
@@ -316,6 +322,17 @@ mod tests {
                 "{path}"
             );
         }
+        for path in [
+            "/traces/5eed5eed5eed5eed5eed5eed5eed5eed",
+            "/traces/xyz",
+            "/traces/invalid",
+        ] {
+            assert_eq!(
+                lookup(FIXTURE, path),
+                Some((&b"<html>app</html>"[..], HTML)),
+                "{path}"
+            );
+        }
         assert_eq!(
             lookup(FIXTURE, "/_app/immutable/entry/app.A.js"),
             Some((&b"js"[..], JS))
@@ -346,6 +363,7 @@ mod tests {
             "",
             "/metrics/",
             "/traces/",
+            "/traces/a/b",
             "/dashboards/",
             "/_app/",
             "/_app/immutable/",
@@ -541,6 +559,10 @@ mod tests {
         for (page, import) in [
             ("routes/+page.svelte", "from \"../lib/url.js\""),
             ("routes/metrics/+page.svelte", "from \"../../lib/url.js\""),
+            (
+                "routes/traces/[id]/+page.svelte",
+                "from \"../../../lib/url.js\"",
+            ),
         ] {
             let (_, text) = sources.iter().find(|(p, _)| p.ends_with(page)).unwrap();
             assert!(text.contains(import), "{page}");

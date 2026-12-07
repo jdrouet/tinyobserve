@@ -5,7 +5,7 @@
   const NAMES = { "/": "Logs", "/metrics": "Metrics", "/traces": "Traces", "/dashboards": "Dashboards" };
 
   let status;
-  const name = $derived(NAMES[page.url.pathname]);
+  const name = $derived(NAMES[page.url.pathname.replace(/^\/traces\/[^/]+$/, "/traces")]);
 
   onMount(() => status.focus());
 </script>

@@ -51,18 +51,18 @@ Decided by the PO on #464 (decision 2 of the plan): an open trace is its own rou
 | `/traces` | Results | The search filters: `range`, `from`, `to`, `service`, `operation`, `min_ms`, `attr`, `qattr`, `errors` (as "Navigation, URL and the shared time range") |
 | `/traces/<trace id>` | Trace | The same filters, unchanged, plus an optional `span=<16 hex>` |
 
-- Trace ID in the path: 32 hex characters, upper case accepted and shown in lower case; the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel with no request. `/traces/<id>/<more>` is the app's not-found page (`+error.svelte`). The server serves the app for `/traces/<one segment>`; `/traces/` stays rejected.
+- Trace ID in the path: 32 hex characters, upper case accepted and shown in lower case; the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel with no request. `/traces/<id>/<more>` is not served: the server answers 404. The server serves the app for `/traces/<one segment>`; `/traces/` stays rejected.
 - Span carrier: `?span=<16 hex>`, not a hash. The query keeps the URL to one format, the shared URL guard (#474) ignores links that carry a hash, and a hash would collide with the old-link redirect.
 - The filters ride along on the trace route so "Back to results" can rebuild the results URL, and the nav links keep the range, as today. The trace route renders no Range fields and no filters; it only passes the query on.
 - Opening a result: each row is a link to `/traces/<id>?<the results query>`, a push navigation. Middle-click and "open in new tab" work.
 - Selecting a span (click, tap, arrow keys) writes `span=` with a shallow replace through the #474 guard: no navigation, no history entry, no focus or scroll reset. The URL gets `span=` only when the operator selects a span, not for the default selection on load.
 - A link in "Links (N)" goes to `/traces/<linked id>?<filters>&span=<span id>`, a push. For the current trace it only selects the span: no request.
 - Back and Forward between two entries of the same trace (only `span` differs) select that span with no request.
-- The results route and the trace route are two route ids. The #474 guard compares route ids, not pathnames, once `/traces/[id]` exists.
+- The results route and the trace route are two route ids. The #474 guard's request check, which compares pathnames, serves only static-route pages (Logs, Metrics, Traces results). The trace request belongs to its trace id: its reply is dropped once the URL, or a navigation under way, names another trace, so Back and Forward between span entries of the same trace keep it.
 
-Old links. Whenever a Traces URL (results or trace route) holds a hash whose parameters include `trace`, the page replaces the entry (no push, so Back does not land on the redirect) with `/traces/<trace value, lower case>?<current query without span>[&span=<hash span>]`. It is a URL rewrite with no request, so it also runs before sign-in.
+Old links. Whenever a Traces URL (results or trace route) holds a hash whose parameters include `trace`, the page replaces the entry (no push, so Back does not land on the redirect) with `/traces/<trace value, lower case>?<current query without span>[&span=<hash span>]`. It is a URL rewrite with no request, so it also runs before sign-in. A hash added to the URL of an open page reloads the page at the target with `location.replace`: a document load, with the session check of any load.
 
-- `trace=` with a value that is not 32 hex: redirected as is (URL-encoded); the trace route shows the malformed-ID panel.
+- `trace=` with a value that is not 32 hex: redirected to `/traces/invalid`; the trace route shows the malformed-ID panel.
 - `trace=` empty: the hash is dropped with a replace and the results view shows; an empty value names no trace. Today's page showed the malformed panel for it; no link produces one.
 - A hash without `trace` (for example `#span=…`) is ignored.
 
@@ -70,7 +70,7 @@ The results list survives a trip to a trace. Returning to `/traces` by Back, For
 
 "Back to results" (secondary button in the trace toolbar):
 
-- When the history entry before this one is the results view (the trace was opened from a result link, or reached by Forward from the results), it calls `history.back()`. A span replace or an old-link redirect on the trace route keeps that; a push to another trace (a link in "Links") or a reload loses it.
+- When the history entry before this one is the results view (the trace was opened from a result link, or reached by Forward from the results), it calls `history.back()`. A span replace keeps that; a push to another trace (a link in "Links"), a reload, or a hash added to the URL of an open trace (it reloads the page) loses it.
 - Otherwise it navigates (push) to `/traces?<current query without span>` and the search runs.
 
 Focus and scroll after each navigation. SvelteKit resets focus and scroll on every navigation; the page then moves focus as follows. Selecting a span is not a navigation, so nothing is reset.
@@ -281,7 +281,7 @@ New tests (ADR 0020) cover the scroll contract, the sticky details panel, the 32
 
 ### Affected surfaces
 
-Hints for the architect: the Traces routes (`src/routes/traces/+page.svelte`, today an `EmptyPage`, and a new `src/routes/traces/[id]/`); the server's asset paths (`lookup` in `telemetry-ui` `lib.rs` serves the app for `/traces/<one segment>`); the #474 guard in `src/lib/url.js` (compare route ids); the nav's current-page match (`/traces/…` marks Traces); new Traces components (results list, trace panel, waterfall tree, span details) and helpers next to `src/lib/logs.js` (reuse `rowTime`, `millis`, `utc`, `between`, `failure`, `parseAttrs`, `entries`, `realId` and the `request()` helper in `session.svelte.js`); a new shared `RangeFields` component in `src/lib/`, used by the Logs and Metrics routes too, with `.field-inline` and the toolbar hint and error rules moved from both routes into `app.css`; the shell nav range (`nav.range` cleared when a range page goes away); `app.css` for `--traces-columns`, `--bar-height`, `--bar-min`, `--indent` and `--indent-cap`; `e2e/tests/traces.spec.js`; `e2e/playwright.config.js`. The Logs "Open trace" link (`LogDetail.svelte`) moves to the new route form ("From a log to its trace"); the redirect still covers the old form.
+Hints for the architect: the Traces routes (`src/routes/traces/+page.svelte`, today an `EmptyPage`, and a new `src/routes/traces/[id]/`); the server's asset paths (`lookup` in `telemetry-ui` `lib.rs` serves the app for `/traces/<one segment>`); the #474 guard in `src/lib/url.js` (results view only; the trace request belongs to its trace id); the nav's current-page match (`/traces/…` marks Traces); new Traces components (results list, trace panel, waterfall tree, span details) and helpers next to `src/lib/logs.js` (reuse `rowTime`, `millis`, `utc`, `between`, `failure`, `parseAttrs`, `entries`, `realId` and the `request()` helper in `session.svelte.js`); a new shared `RangeFields` component in `src/lib/`, used by the Logs and Metrics routes too, with `.field-inline` and the toolbar hint and error rules moved from both routes into `app.css`; the shell nav range (`nav.range` cleared when a range page goes away); `app.css` for `--traces-columns`, `--bar-height`, `--bar-min`, `--indent` and `--indent-cap`; `e2e/tests/traces.spec.js`; `e2e/playwright.config.js`. The Logs "Open trace" link (`LogDetail.svelte`) moves to the new route form ("From a log to its trace"); the redirect still covers the old form.
 
 ### UI acceptance criteria
 

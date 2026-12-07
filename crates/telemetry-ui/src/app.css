@@ -85,6 +85,10 @@
   --chart-height: 15rem;
   --chart-line: 2px;
   --chart-sample-w: 1.5rem;
+  --bar-height: 0.5rem;
+  --bar-min: 2px;
+  --indent: 0.75rem;
+  --indent-cap: 4;
 
   --duration-fast: 120ms;
   --duration-panel: 160ms;
@@ -125,6 +129,7 @@
 @media (min-width: 60rem) {
   :root {
     --chart-height: 20rem;
+    --indent-cap: 16;
   }
 }
 
