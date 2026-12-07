@@ -935,9 +935,7 @@ test("a search that starts while a Logs link waits to start is dropped", async (
     await search(page).click();
     await waitFor(page, () => window.held.length === 1);
     await page.evaluate(() => window.held.forEach((go) => go()));
-    await page
-      .waitForFunction(() => window.order.some((entry) => entry.startsWith("status:Showing 6 logs")), undefined, { timeout: 1000 })
-      .catch(() => {});
+    await expect(search(page)).not.toHaveAttribute("aria-busy", "true", { timeout: 5000 });
     const order = await traced(page);
     expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
     await page.evaluate(() => (window.hold = false));

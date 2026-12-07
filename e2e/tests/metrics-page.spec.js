@@ -921,6 +921,7 @@ test("a chart reply that lands as Forward starts does not cancel it", async ({ p
 });
 
 test("the metric link to the URL already shown reloads its chart, even when the replies land before the navigation ends", async ({ page }) => {
+  await traceNavigation(page);
   await cannedReplies(page);
   let open;
   const gate = new Promise((go) => (open = go));
@@ -941,7 +942,9 @@ test("the metric link to the URL already shown reloads its chart, even when the 
       window.canned["/api/metrics/names"] = JSON.stringify({ metrics: [], truncated: false });
       window.canned["/api/metrics/query"] = JSON.stringify({ groups: [], timestamps_unix_nano: [] });
     });
+    await page.evaluate(() => (window.order = []));
     await page.getByRole("link", { name: "checkout.latency", exact: true }).click();
+    await page.waitForFunction(() => window.order.some((entry) => entry.startsWith("replace:") && entry.includes("checkout.latency")), undefined, { timeout: 5000 });
     open();
     await expect(status(page)).toContainText("No data found.");
     expect(await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex])).toEqual(before);
