@@ -28,7 +28,7 @@ fn lookup(files: &'static Files, path: &str) -> Option<(&'static [u8], &'static 
         "/index.html" => None,
         _ if path
             .strip_prefix("/traces/")
-            .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+            .is_some_and(|id| !id.is_empty() && !id.contains('/') && decodes_to_utf8(id)) =>
         {
             Some((index(files).unwrap_or(PLACEHOLDER), HTML))
         }
@@ -37,6 +37,30 @@ fn lookup(files: &'static Files, path: &str) -> Option<(&'static [u8], &'static 
             .find(|(p, _, _)| *p == path)
             .map(|(_, body, ct)| (*body, *ct)),
     }
+}
+
+/// Whether the segment percent-decodes to UTF-8, which is what the browser router needs to mount a route.
+fn decodes_to_utf8(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let Some(byte) = segment
+                .get(at + 1..at + 3)
+                .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            else {
+                return false;
+            };
+            decoded.push(byte);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    std::str::from_utf8(&decoded).is_ok()
 }
 
 fn index(files: &Files) -> Option<&'static [u8]> {
@@ -326,6 +350,8 @@ mod tests {
             "/traces/5eed5eed5eed5eed5eed5eed5eed5eed",
             "/traces/xyz",
             "/traces/invalid",
+            "/traces/%35eed5eed5eed5eed5eed5eed5eed5eed",
+            "/traces/%C3%A9",
         ] {
             assert_eq!(
                 lookup(FIXTURE, path),
@@ -364,6 +390,10 @@ mod tests {
             "/metrics/",
             "/traces/",
             "/traces/a/b",
+            "/traces/%FF",
+            "/traces/%",
+            "/traces/%G1",
+            "/traces/%+1",
             "/dashboards/",
             "/_app/",
             "/_app/immutable/",

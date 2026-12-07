@@ -346,14 +346,13 @@ test("Back after an interrupted departure reopens the trace", async ({ page }) =
     const before = gets.length;
     await page.evaluate(() => {
       const mine = window.fetches.filter((f) => f.url.endsWith("/api/traces/get")).at(-1);
-      mine.signal.addEventListener("abort", () => {
-        window.left = true;
-        history.back();
-      });
+      mine.signal.addEventListener("abort", () => history.back());
     });
+    const failed = page.waitForEvent("requestfailed", { predicate: isGet(A), timeout: 5000 });
     await pages(page, "Metrics").click({ noWaitAfter: true });
     await seen;
-    await waitFor(page, () => window.left);
+    await failed;
+    await expect(page).toHaveURL(new RegExp(`/traces/${A}\\?span=${ROOT_A}$`), { timeout: 5000 });
     chunk.open();
     await expect(heading(page, "ROOT A")).toBeVisible();
     await expect(treeRow(page, "ROOT A")).toHaveAttribute("aria-selected", "true");
@@ -413,10 +412,6 @@ test("a trace reply released as Back starts is never drawn", async ({ page }) =>
 test("a late 401 for a trace left for Metrics shows nothing", async ({ page }) => {
   const reply = gate();
   const chunk = gate();
-  const settled = { done: false };
-  const done = (request) => isGet()(request) && (settled.done = true);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
   await page.route("**/api/traces/get", async (route) => {
     await reply.held;
     await route.fulfill({ status: 401 }).catch(() => {});
@@ -425,12 +420,15 @@ test("a late 401 for a trace left for Metrics shows nothing", async ({ page }) =
   try {
     await signIn(page, `/traces/${A}`);
     await expect(heading(page, "Loading trace")).toBeVisible();
+    const settle = (event) => page.waitForEvent(event, { predicate: isGet(), timeout: 5000 }).then(() => event);
+    const settled = Promise.race([settle("requestfinished"), settle("requestfailed")]);
     await pages(page, "Metrics").click({ noWaitAfter: true });
     await seen;
     reply.open();
-    await expect.poll(() => settled.done, { timeout: 5000 }).toBe(true);
+    const how = await settled;
     await frames(page);
     await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
+    expect(how).toBe("requestfailed");
   } finally {
     chunk.open();
     reply.open();
@@ -521,4 +519,36 @@ test("a linked span in a collapsed branch is expanded, focused and in view", asy
   for (const name of ["ROOT D", ...chain.slice(0, 4)]) {
     await expect(treeRow(page, name)).toHaveAttribute("aria-expanded", "true");
   }
+});
+
+test("a stale linked-span warning clears when the span is found, and returns on Back", async ({ page }) => {
+  const gets = getsOf(page);
+  const warning = page.getByText("The linked span is not in this trace.");
+  await serve(page);
+  await signIn(page, `/traces/${A}?span=${"9".repeat(16)}`);
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  await expect(warning).toBeVisible();
+  await page.getByRole("link", { name: A, exact: true }).click();
+  await expect(treeRow(page, "KID A")).toHaveAttribute("aria-selected", "true");
+  await expect(warning).toHaveCount(0);
+  await page.goBack();
+  await expect(treeRow(page, "ROOT A")).toHaveAttribute("aria-selected", "true");
+  await expect(warning).toBeVisible();
+  await page.goForward();
+  await expect(treeRow(page, "KID A")).toHaveAttribute("aria-selected", "true");
+  await expect(warning).toHaveCount(0);
+  expect(gets).toEqual([A]);
+});
+
+test("on a narrow screen a tap on a row brings the span details into view", async ({ page }) => {
+  const kids = Array.from({ length: 80 }, (_, i) => span(D, sid(i + 1), sid(0), `CHILD ${i + 1}`, i + 1, 1));
+  await page.route("**/api/traces/get", (route) => route.fulfill({ json: body(D, [span(D, sid(0), NONE, "ROOT D", 0, 100), ...kids]) }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, `/traces/${D}`);
+  await expect(treeRow(page, "CHILD 3")).toBeVisible();
+  await treeRow(page, "CHILD 3").click();
+  const title = page.locator("#span-title");
+  await expect(title).toBeFocused();
+  await expect(title).toHaveText("CHILD 3");
+  await expect(title).toBeInViewport();
 });

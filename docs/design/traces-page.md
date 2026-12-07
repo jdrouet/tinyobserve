@@ -51,7 +51,7 @@ Decided by the PO on #464 (decision 2 of the plan): an open trace is its own rou
 | `/traces` | Results | The search filters: `range`, `from`, `to`, `service`, `operation`, `min_ms`, `attr`, `qattr`, `errors` (as "Navigation, URL and the shared time range") |
 | `/traces/<trace id>` | Trace | The same filters, unchanged, plus an optional `span=<16 hex>` |
 
-- Trace ID in the path: 32 hex characters, upper case accepted and shown in lower case; the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel with no request. `/traces/<id>/<more>` is not served: the server answers 404. The server serves the app for `/traces/<one segment>`; `/traces/` stays rejected.
+- Trace ID in the path: 32 hex characters, upper case accepted and shown in lower case; the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel with no request. `/traces/<id>/<more>` and a segment that does not percent-decode to UTF-8 are not served: the server answers 404. The server serves the app for `/traces/<one segment>`; `/traces/` stays rejected.
 - Span carrier: `?span=<16 hex>`, not a hash. The query keeps the URL to one format, the shared URL guard (#474) ignores links that carry a hash, and a hash would collide with the old-link redirect.
 - The filters ride along on the trace route so "Back to results" can rebuild the results URL, and the nav links keep the range, as today. The trace route renders no Range fields and no filters; it only passes the query on.
 - Opening a result: each row is a link to `/traces/<id>?<the results query>`, a push navigation. Middle-click and "open in new tab" work.

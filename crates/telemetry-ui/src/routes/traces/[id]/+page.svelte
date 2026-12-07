@@ -183,13 +183,21 @@
   async function focusView() {
     const id = current;
     const at = location.href;
-    const hit = shown.ok && select(spanFrom(url));
+    const want = spanFrom(url);
+    const hit = shown.ok && select(want);
+    if (shown.ok) missing = !!want && !hit;
     await tick();
     if (current !== id || shown?.id !== id || location.href !== at || navigating.to) return;
     const el = !shown.ok ? errorHeading : hit || !fresh ? waterfall?.row(selected) : heading;
     el?.focus({ preventScroll: true });
     el?.scrollIntoView({ block: "nearest" });
     fresh = false;
+  }
+
+  // Scrolls after the row's own deferred scroll, so the details are the last thing moved into view.
+  function showDetails() {
+    document.getElementById("span-title")?.focus();
+    tick().then(() => document.getElementById("span-title")?.scrollIntoView({ block: "nearest" }));
   }
 
   function back() {
@@ -261,7 +269,7 @@
       onselect={(n) => choose(n, true)}
       ontoggle={toggle}
       onexpand={expandAll}
-      ontitle={() => document.getElementById("span-title")?.focus()}
+      ontitle={showDetails}
     />
     <SpanDetail
       node={trace.built.nodes[selected]}
