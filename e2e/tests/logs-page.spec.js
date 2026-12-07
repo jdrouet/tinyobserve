@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { parkNextText, traceNavigation } from "./park.js";
+import { cannedReplies, parkNextText, traceNavigation } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
 const isSearch = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/logs/search";
@@ -890,6 +890,7 @@ test("a chart reply that lands as Back to Logs starts does not overwrite the Log
 
 test("the Logs link to the URL already shown reloads, even when its reply lands before the navigation ends", async ({ page }) => {
   await traceNavigation(page);
+  await cannedReplies(page);
   await parkNextText(page, "/api/logs/search");
   await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
   await signIn(page, "/");
@@ -898,9 +899,9 @@ test("the Logs link to the URL already shown reloads, even when its reply lands 
   try {
     await parkSearch(page, "payment declined");
     await mark(page, "onClick");
-    await page.evaluate(() => (window.slowNav = true));
+    await page.evaluate(() => (window.canned["/api/logs/search"] = JSON.stringify({ logs: [], next_cursor: null })));
     await pages(page, "Logs").click();
-    await expect(status(page)).toContainText("Showing 100 logs");
+    await expect(status(page)).toContainText("No logs found.");
     const order = await traced(page);
     expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
     expect(writes(order, "payment")).toEqual([]);

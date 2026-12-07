@@ -54,8 +54,6 @@ export function traceNavigation(page) {
     for (const m of ["replaceState", "pushState"]) {
       const orig = history[m];
       history[m] = function (s, t, u) {
-        // window.slowNav holds the page here so a reply that is already in flight lands before the navigation ends.
-        for (const start = performance.now(); window.slowNav && performance.now() - start < 100; );
         window.order.push(`${m === "replaceState" ? "replace" : "push"}:${u === undefined ? "" : search(u)}`);
         return orig.apply(this, arguments);
       };
@@ -81,5 +79,17 @@ export function traceNavigation(page) {
       const text = document.querySelector("[role=status]")?.textContent;
       if (text !== undefined && text !== last) window.order.push(`status:${(last = text)}`);
     }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+}
+
+// Answers a request for `path` in microtasks with `body` while window.canned[path] is set, so the reply lands inside the navigation under way.
+export function cannedReplies(page) {
+  return page.addInitScript(() => {
+    const send = window.fetch;
+    window.canned = {};
+    window.fetch = function (input) {
+      const body = window.canned[new URL(String(input), location.href).pathname];
+      return body === undefined ? send.apply(this, arguments) : Promise.resolve({ ok: true, status: 200, headers: new Headers(), text: () => Promise.resolve(body) });
+    };
   });
 }

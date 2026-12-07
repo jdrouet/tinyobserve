@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { parkFirstText, parkNextText, traceNavigation } from "./park.js";
+import { cannedReplies, parkFirstText, parkNextText, traceNavigation } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
 const isNames = (request) => new URL(request.url()).pathname === "/api/metrics/names";
@@ -917,5 +917,35 @@ test("a chart reply that lands as Forward starts does not cancel it", async ({ p
     await expect.poll(() => sent.at(-1)?.name, { timeout: 5000 }).toBe("queue.depth");
   } finally {
     await page.evaluate(() => window.release()).catch(() => {});
+  }
+});
+
+test("the metric link to the URL already shown reloads its chart, even when the replies land before the navigation ends", async ({ page }) => {
+  await cannedReplies(page);
+  let open;
+  const gate = new Promise((go) => (open = go));
+  let first = true;
+  await page.route("**/api/metrics/query", async (route) => {
+    if (first) {
+      first = false;
+      await gate;
+    }
+    await route.continue().catch(() => {});
+  });
+  await signIn(page, CHECKOUT);
+  await expect(page.getByText(/metrics in this time range/)).toBeVisible();
+  const before = await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex]);
+  try {
+    await page.getByText(/metrics in this time range/).click();
+    await page.evaluate(() => {
+      window.canned["/api/metrics/names"] = JSON.stringify({ metrics: [], truncated: false });
+      window.canned["/api/metrics/query"] = JSON.stringify({ groups: [], timestamps_unix_nano: [] });
+    });
+    await page.getByRole("link", { name: "checkout.latency", exact: true }).click();
+    open();
+    await expect(status(page)).toContainText("No data found.");
+    expect(await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex])).toEqual(before);
+  } finally {
+    open();
   }
 });
