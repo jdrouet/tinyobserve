@@ -405,6 +405,7 @@ test("R17: below 60rem the status line reserves two lines", async ({ page }) => 
   await expect(status(page)).toHaveCSS("min-height", "36px");
   await page.setViewportSize({ width: 1280, height: 720 });
   await expect(status(page)).toHaveCSS("min-height", "auto");
+  await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/dashboards");
   await expect(list(page)).toBeVisible();
   await expect(status(page)).toHaveCSS("min-height", "auto");
