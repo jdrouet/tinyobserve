@@ -443,10 +443,6 @@ textarea[aria-invalid="true"] {
   padding: var(--space-3);
 }
 
-.empty {
-  color: var(--color-text-muted);
-}
-
 .notice {
   max-width: var(--measure);
   padding: var(--space-2) var(--space-3);

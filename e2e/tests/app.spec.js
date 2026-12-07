@@ -187,16 +187,21 @@ test("A page reply that arrives after sign out is ignored", async ({ page }) => 
   await page.route("**/api/dashboards", async (route) => {
     hit();
     await held;
-    await route.fulfill({ status: 401 });
+    await route.fulfill({ status: 401 }).catch(() => {});
   });
-  await page.goto("/dashboards?name=checkout");
-  await requested;
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByText("You are signed out.")).toBeVisible();
-
-  const late = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/dashboards");
-  release();
-  await late;
+  try {
+    await page.goto("/dashboards?name=checkout");
+    await requested;
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: (r) => new URL(r.url()).pathname === "/api/dashboards",
+      timeout: 5000,
+    });
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByText("You are signed out.")).toBeVisible();
+    await aborted;
+  } finally {
+    release();
+  }
   await page.waitForLoadState("networkidle");
   await expect(page.getByText("You are signed out.")).toBeVisible();
   await expect(page.getByText(ENDED)).toHaveCount(0);
