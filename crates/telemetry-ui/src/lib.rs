@@ -195,7 +195,8 @@ mod tests {
         }
         let bytes = without_svg_ns.as_bytes();
         let directive = without_svg_ns.match_indices("style:").any(|(at, _)| {
-            at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'-'))
+            at == 0
+                || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'-'))
         });
         if directive {
             found.push("style:");
