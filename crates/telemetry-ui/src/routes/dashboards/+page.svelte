@@ -27,6 +27,7 @@
     heading as titleOf,
     levelOf,
     logRow,
+    logsHref,
     nanos,
     plural,
     readDashboardUrl,
@@ -182,7 +183,11 @@
       target: "?" + dashboardParams(applied, dash.variable),
     });
     status = cards.length ? `Loading ${plural(cards.length, "panel")}…` : "";
-    cards = cards.map((card) => ({ ...card, busy: true }));
+    cards = cards.map((card) => ({
+      ...card,
+      busy: true,
+      href: card.panel.kind === "logs" ? logsHref(applied.form, filtered(card.panel.query, dash.variable, applied.index)) : "",
+    }));
     if (!(await claim(ctx.target, ctx.from, ctx.signal))) return;
     if (!cards.length) return;
     if (cards.some(({ panel }) => panel.kind !== "logs")) ctx.names = units(ctx);

@@ -8,14 +8,20 @@
 
   const wide = new MediaQuery("(min-width: 60rem)");
   const kind = $derived(card.panel.kind);
+  const lines = $derived((card.panel.query.by?.length ? 1 : 0) + (card.panel.thresholds ? 1 : 0));
   const [loading, empty, failed] = $derived(TEXT[kind]);
   const trace = (log, range) =>
     realId(log.trace_id, 32) ? `/traces/${log.trace_id}?${range}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}` : "";
 </script>
 
-<section class="panel panel-{kind}" aria-labelledby="panel-{i}-title" aria-busy={card.busy ? "true" : "false"}>
-  <h2 class="label" id="panel-{i}-title" tabindex="-1">{heading(card.panel)}</h2>
-  <div class="body">
+<section class="panel panel-{kind} lines-{lines}" aria-labelledby="panel-{i}-title" aria-busy={card.busy ? "true" : "false"}>
+  <div class="panel-head">
+    <h2 class="label" id="panel-{i}-title" tabindex="-1">{heading(card.panel)}</h2>
+    {#if card.href}
+      <a href={card.href} aria-describedby="panel-{i}-title">Open in Logs</a>
+    {/if}
+  </div>
+  <div class="body" class:stale={card.busy && card.outcome}>
     {#if !card.outcome}
       <p class="status">{loading}</p>
     {:else if card.outcome === "empty"}
@@ -108,8 +114,30 @@
     min-width: 0;
   }
 
+  .panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .panel-head h2 {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .panel-head a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--control-h);
+    font-size: var(--text-sm);
+  }
+
   .body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    min-height: var(--reserve);
     gap: var(--space-3);
     min-width: 0;
     overflow-wrap: anywhere;
@@ -127,12 +155,30 @@
     font-size: var(--text-md);
   }
 
+  .panel-timeseries {
+    --reserve: calc(2 * var(--text-sm) * var(--leading) + var(--chart-height) + var(--row-h) + 5 * var(--border-width) + var(--control-h) + 4 * var(--space-3));
+  }
+
   .panel-logs {
+    --reserve: var(--chart-height);
     grid-column: 1 / -1;
   }
 
   .panel-value {
+    --reserve: calc(var(--text-value) * var(--leading) + 2 * var(--space-2) + var(--lines, 0) * (var(--text-sm) * var(--leading) + var(--space-1)));
     flex: 1 1 14rem;
+  }
+
+  .lines-1 {
+    --lines: 1;
+  }
+
+  .lines-2 {
+    --lines: 2;
+  }
+
+  .stale {
+    opacity: 0.6;
   }
 
   .tiles,
