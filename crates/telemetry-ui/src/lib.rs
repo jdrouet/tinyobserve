@@ -193,6 +193,13 @@ mod tests {
                 found.push(needle);
             }
         }
+        let bytes = without_svg_ns.as_bytes();
+        let directive = without_svg_ns.match_indices("style:").any(|(at, _)| {
+            at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'-'))
+        });
+        if directive {
+            found.push("style:");
+        }
         found
     }
 
@@ -532,11 +539,13 @@ mod tests {
             ("fetch('http://x')", "http://"),
             ("fetch('https://x')", "https://"),
             ("a \u{2014} b", "\u{2014}"),
+            ("<p style:color={c}>", "style:"),
         ] {
             assert_eq!(source_findings(text), vec![want], "{text}");
         }
         for ok in [
-            "<p style:color={c}>",
+            "list-style: none",
+            "border-top-style: dashed",
             "<svg xmlns=\"http://www.w3.org/2000/svg\">",
             "<h1>tinyobserve</h1>",
         ] {
