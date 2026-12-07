@@ -243,13 +243,16 @@
 
   <div class="panes">
     <aside class="panel filters" aria-label="Filters">
-      <details
-        open={wide.current || phoneOpen}
-        ontoggle={(event) => {
-          if (!wide.current) phoneOpen = event.currentTarget.open;
-        }}
-      >
-        <summary>{active ? `Filters (${active} active)` : "Filters"}</summary>
+      <!-- Only a click is the reader's choice: a toggle event from the wide layout's open can land after the viewport is phone again.
+           The click flips what is shown, which Find in page may have opened. -->
+      <details open={wide.current || phoneOpen}>
+        <summary
+          onclick={(event) => {
+            event.preventDefault();
+            const details = event.currentTarget.parentElement;
+            phoneOpen = details.open = !details.open;
+          }}>{active ? `Filters (${active} active)` : "Filters"}</summary
+        >
         <div class="filter-fields">
           <div class="field">
             <label for="service">Service</label>
