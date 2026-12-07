@@ -824,10 +824,11 @@ test("Back to results after selecting a span uses the browser history", async ({
   await expect(page).toHaveURL(new RegExp(`span=${KID_A}$`));
   const before = await entries(page);
   await back(page).click();
-  await expect(rowLink(page, "ROOT A")).toBeFocused();
+  await expect(rowLink(page, "ROOT A")).toBeVisible();
   expect(pathOf(page)).toBe(results);
   expect(await entries(page)).toEqual([before[0], before[1] - 1]);
   expect(posts).toHaveLength(1);
+  await expect(rowLink(page, "ROOT A")).toBeFocused();
 });
 
 test("Back to results restores the original list after a fallback trip", async ({ page }) => {
@@ -854,11 +855,12 @@ test("Back to results restores the original list after a fallback trip", async (
   const before = await entries(page);
   const sent = posts.length;
   await back(page).click();
-  await expect(rowLink(page, "orig-1")).toBeFocused();
+  await expect(rowLink(page, "orig-1")).toBeVisible();
   expect(await entries(page)).toEqual([before[0], before[1] - 1]);
   expect(posts).toHaveLength(sent);
   await expect(rowLink(page, "older-10")).toBeVisible();
   await expect(rowLink(page, "fallback-1")).toHaveCount(0);
+  await expect(rowLink(page, "orig-1")).toBeFocused();
 });
 
 test("Back after opening a result keeps the paged list", async ({ page }) => {
