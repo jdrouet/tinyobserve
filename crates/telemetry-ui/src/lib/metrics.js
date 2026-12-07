@@ -12,13 +12,9 @@ const BY_KIND = {
 
 const AGG_ERROR = "Error: This metric can't use this aggregation (server said: {}). Pick another one.";
 const FIELD_ERRORS = [
-  ["needs a sum metric", "agg", AGG_ERROR],
-  ["need a histogram metric", "agg", AGG_ERROR],
-  ["support only quantiles", "agg", AGG_ERROR],
-  ["quantile, it has", "agg", AGG_ERROR],
-  ["mixes summaries", "agg", AGG_ERROR],
-  ["too many steps", "step", "Error: Too many points. Pick a larger step."],
-  ["too many groups", "by", "Error: More than 100 groups. Remove a key or add an attribute filter."],
+  [/needs a sum metric|need a histogram metric|support only quantiles|quantile, it has|mixes summaries/, "agg", AGG_ERROR],
+  [/too many steps/, "step", "Error: Too many points. Pick a larger step."],
+  [/too many groups/, "by", "Error: More than 100 groups. Remove a key or add an attribute filter."],
 ];
 
 export const AGG = {
@@ -83,7 +79,7 @@ export function readMetricsUrl(search) {
 
 // The field a 400 reply is about and its message, or undefined for any other failure.
 export function fieldError({ status, message }) {
-  const hit = status === 400 && FIELD_ERRORS.find(([needle]) => message.includes(needle));
+  const hit = status === 400 && FIELD_ERRORS.find(([needle]) => needle.test(message));
   return hit ? [hit[1], hit[2].replace("{}", () => message)] : undefined;
 }
 
