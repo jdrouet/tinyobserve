@@ -62,12 +62,16 @@
     nav.range = rangeParams(form).toString();
   });
 
-  // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
+  // A link, Back or Forward aborts the search in flight. One to the URL already shown changes nothing
+  // the effect sees, so it reloads here.
   beforeNavigate((navigation) => {
     const { to, type } = navigation;
     if (!to) return;
     if (to.route.id !== page.route.id) controller?.abort();
-    else if (type === "link" && to.url.search === written) load(written, navigation);
+    else if (type !== "goto") {
+      controller?.abort();
+      if (to.url.search === written) load(written, navigation);
+    }
   });
 
   // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
@@ -157,7 +161,7 @@
     }
     try {
       const result = await request("/api/logs/search", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
-      if (!result) return;
+      if (!result || mine.signal.aborted) return;
       if (result.data) reviveLogs(result.data);
       if (result.error) return showError(failure(result.error), more);
       if (!more) {

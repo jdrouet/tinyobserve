@@ -961,3 +961,121 @@ test("a fresh search after Back from Traces updates the URL", async ({ page }) =
   await search(page).click();
   await expect.poll(() => new URL(page.url()).searchParams.get("text"), { timeout: 5000 }).toBe("card expired");
 });
+
+test("a Logs link aborts the pending search before it commits", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    const push = history.pushState;
+    let held;
+    window.pushed = [];
+    window.fetch = function (input, init) {
+      if (typeof init?.body === "string" && init.body.includes("payment declined")) held = init.signal;
+      return send.apply(this, arguments);
+    };
+    history.pushState = function (state, title, url) {
+      if (url !== undefined && new URL(String(url), location.href).search === "") window.pushed.push(held.aborted);
+      return push.apply(this, arguments);
+    };
+  });
+  await openE1(page);
+  try {
+    await parkSearch(page, "payment declined");
+    await pages(page, "Logs").click();
+    await waitFor(page, () => window.pushed.length === 1);
+    expect(await page.evaluate(() => window.pushed)).toEqual([true]);
+    await release(page);
+    await expect(status(page)).toContainText("Showing 100 logs");
+  } finally {
+    await release(page);
+  }
+});
+
+test("Back to the URL already shown aborts and reloads a search that was in flight", async ({ page }) => {
+  let open;
+  const gate = new Promise((go) => (open = go));
+  await page.route("**/api/logs/search", async (route) => {
+    if (route.request().postDataJSON().text === "payment declined") await gate;
+    await route.continue().catch(() => {});
+  });
+  const e1 = await openE1(page);
+  try {
+    await pages(page, "Logs").click();
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await field(page, "Message contains").fill("card expired");
+    await search(page).click();
+    await expect(status(page)).toContainText("Showing 2 logs");
+    await page.waitForLoadState("networkidle");
+    expect(page.url()).toBe(e1);
+    await field(page, "Message contains").fill("payment declined");
+    const stale = page.waitForRequest((request) => isSearch(request) && request.postDataJSON().text === "payment declined", { timeout: 5000 });
+    await search(page).click();
+    await stale;
+    const reload = page.waitForRequest((request) => isSearch(request) && request.postDataJSON().text === "card expired", { timeout: 5000 });
+    await mark(page, "onPop");
+    await page.goBack();
+    await reload;
+    await expect(status(page)).toContainText("Showing 2 logs");
+    open();
+    await frames(page);
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    expect(page.url()).toBe(e1);
+  } finally {
+    open();
+  }
+});
+
+test("a search reply read after its request was aborted changes nothing", async ({ page }) => {
+  await page.addInitScript(() => {
+    const controllers = new Map();
+    const Controller = AbortController;
+    window.AbortController = class extends Controller {
+      constructor() {
+        super();
+        controllers.set(this.signal, this);
+      }
+    };
+    const send = window.fetch;
+    const read = Response.prototype.text;
+    let signal;
+    let reply;
+    window.fired = false;
+    window.fetch = function (input, init) {
+      const sent = send.apply(this, arguments);
+      if (!window.armText || typeof init?.body !== "string" || !init.body.includes(window.armText)) return sent;
+      signal = init.signal;
+      return sent.then((response) => (reply = response));
+    };
+    // Aborts two microtasks after the body is read: after request() last checked, before the page resumes.
+    Response.prototype.text = function () {
+      const body = read.call(this);
+      if (this !== reply) return body;
+      return body.then((value) => {
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            window.fired = true;
+            controllers.get(signal).abort();
+          }),
+        );
+        return value;
+      });
+    };
+  });
+  await traceNavigation(page);
+  await signIn(page, E1);
+  await expect(status(page)).toContainText("Showing 2 logs");
+  await page.waitForLoadState("networkidle");
+  const url = page.url();
+  const rows = await page.locator(".log-row").count();
+  const seen = (await traced(page)).length;
+  await page.evaluate(() => (window.armText = "payment declined"));
+  await field(page, "Message contains").fill("payment declined");
+  await search(page).click();
+  await waitFor(page, () => window.fired);
+  await frames(page);
+  const order = (await traced(page)).slice(seen);
+  expect(order.filter((entry) => entry.startsWith("status:")), `order ${JSON.stringify(order)}`).toEqual(["status:Searching…"]);
+  expect(writes(order, "payment")).toEqual([]);
+  expect(await page.locator(".log-row").count()).toBe(rows);
+  expect(page.url()).toBe(url);
+});
