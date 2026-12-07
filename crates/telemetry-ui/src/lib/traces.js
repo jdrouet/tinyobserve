@@ -1,8 +1,54 @@
-import { BUSY_SENTENCES } from "./logs.js";
+import { BUSY_SENTENCES, check, readUrl, snapshot } from "./logs.js";
 
 export const BAD_ID = "This link does not hold a valid trace ID. A trace ID is 32 hexadecimal characters.";
 export const NOT_FOUND = "No spans are stored for this trace ID. It may be older than the retention period, or the ID may be wrong.";
 export const SLOW = "Opening the trace took too long. Try again in a moment.";
+const MIN_MS = "Error: Enter a duration in milliseconds, 0 or more.";
+
+// Results views by Kit historyIndex, and the trace entries whose previous entry is the results view.
+export const trip = { lists: new Map(), eligible: new Set() };
+
+// The duration in ms, 0 when empty, or null when it is not a number of 0 or more.
+function minMs(text) {
+  const trimmed = text.trim();
+  const number = trimmed === "" ? 0 : Number(trimmed);
+  return number >= 0 && Number.isFinite(number) ? number : null;
+}
+
+export function readTracesUrl(search) {
+  const params = new URLSearchParams(search);
+  const min = params.get("min_ms") ?? "";
+  return {
+    ...readUrl(search),
+    text: "",
+    severity: "",
+    operation: params.get("operation")?.trim() ?? "",
+    min_ms: minMs(min) === null ? "" : min,
+    errors: params.get("errors") === "1",
+  };
+}
+
+// Returns the field errors in page order, or the request body with the window it covers in ms.
+export function tracesQuery(filters, now) {
+  const found = check(filters, now);
+  const ms = minMs(filters.min_ms);
+  const all = { ...found.errors, ...(ms === null && { min_ms: MIN_MS }) };
+  const errors = Object.fromEntries(["from", "to", "min_ms", "attributes"].filter((k) => all[k]).map((k) => [k, all[k]]));
+  if (Object.keys(errors).length) return { errors };
+  const body = { ...found.body, limit: 50 };
+  if (filters.operation.trim()) body.operation = filters.operation.trim();
+  if (ms) body.min_duration_nanos = String(Math.round(ms * 1e6));
+  if (filters.errors) body.errors_only = true;
+  return { body, window: found.window };
+}
+
+export function tracesParams(filters) {
+  const params = snapshot(filters);
+  if (filters.operation.trim()) params.set("operation", filters.operation.trim());
+  if (filters.min_ms.trim()) params.set("min_ms", filters.min_ms.trim());
+  if (filters.errors) params.set("errors", "1");
+  return params;
+}
 
 // The trace ID a pathname names, decoded and lower-cased, or undefined.
 export function traceIn(path) {

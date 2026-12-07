@@ -60,6 +60,7 @@
   --facets-w: 12.5rem;
   --detail-w: 20rem;
   --rows-columns: 23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr);
+  --traces-columns: 23ch 5rem minmax(6rem, 12rem) minmax(0, 1fr) 8ch 9ch;
   --panes-min-h: 20rem;
   --card-max: 22.5rem;
   --measure: 40rem;

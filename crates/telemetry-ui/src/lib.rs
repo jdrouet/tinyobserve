@@ -589,6 +589,7 @@ mod tests {
         for (page, import) in [
             ("routes/+page.svelte", "from \"../lib/url.js\""),
             ("routes/metrics/+page.svelte", "from \"../../lib/url.js\""),
+            ("routes/traces/+page.svelte", "from \"../../lib/url.js\""),
             (
                 "routes/traces/[id]/+page.svelte",
                 "from \"../../../lib/url.js\"",

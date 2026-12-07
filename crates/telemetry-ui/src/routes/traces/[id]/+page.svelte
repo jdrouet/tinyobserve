@@ -7,7 +7,7 @@
   import Waterfall from "../../../lib/Waterfall.svelte";
   import { NETWORK_ERROR, TZ, exactKeys, millis, rangeParams, readUrl, rowTime } from "../../../lib/logs.js";
   import { publishRange, request } from "../../../lib/session.svelte.js";
-  import { BAD_ID, NOT_FOUND, buildTree, fmtDuration, traceFailure, traceIn } from "../../../lib/traces.js";
+  import { BAD_ID, NOT_FOUND, buildTree, fmtDuration, traceFailure, traceIn, trip } from "../../../lib/traces.js";
   import { entry, go, oldLink, replaceUrl } from "../../../lib/url.js";
 
   const wide = new MediaQuery("(min-width: 60rem)");
@@ -74,9 +74,13 @@
 
   $effect(() => publishRange(rangeParams(readUrl(url.search)).toString()));
 
-  // Only an own span write (a shallow goto) keeps the focus where it is.
-  afterNavigate(({ type, shallow }) => {
+  // An own span write (a shallow goto) keeps the entry, its eligibility and the focus. The entry
+  // can go back to the results view only when the one before it is that view.
+  afterNavigate(({ from, type, delta, shallow }) => {
     if (type === "goto" && shallow) return;
+    const i = entry().index;
+    if (from?.route.id === "/traces" && (type === "link" || (type === "popstate" && delta === 1))) trip.eligible.add(i);
+    else if (type !== "popstate") trip.eligible.delete(i);
     if (shown?.id === current) focusView();
   });
 
@@ -201,6 +205,7 @@
   }
 
   function back() {
+    if (trip.eligible.has(entry().index)) return history.back();
     go("/traces" + (filters ? "?" + filters : ""));
   }
 </script>
