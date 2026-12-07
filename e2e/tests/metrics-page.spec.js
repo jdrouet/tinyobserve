@@ -758,28 +758,42 @@ test("a tags 401 that wins resumes the form", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Tags" })).toContainText("Series of checkout.latency");
   let release;
   const held = new Promise((done) => (release = done));
-  let hit;
-  const requested = new Promise((done) => (hit = done));
+  let releaseTags;
+  const heldTags = new Promise((done) => (releaseTags = done));
+  let chartSeen = false;
   await page.route("**/api/metrics/query", async (route) => {
-    hit();
+    chartSeen = true;
     await held;
     await route.fulfill({ status: 401 }).catch(() => {});
   });
-  await page.route("**/api/metrics/tags", (route) => route.fulfill({ status: 401 }), { times: 1 });
-  await field(page, "Group by").fill("http.route");
-  await show(page).click();
-  await requested;
-  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-  expect(new URL(page.url()).searchParams.get("by")).toBeNull();
+  await page.route(
+    "**/api/metrics/tags",
+    async (route) => {
+      await heldTags;
+      await route.fulfill({ status: 401 }).catch(() => {});
+    },
+    { times: 1 },
+  );
+  try {
+    await field(page, "Group by").fill("http.route");
+    await show(page).click();
+    await expect.poll(() => chartSeen, { timeout: 5000 }).toBe(true);
+    releaseTags();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 5000 });
+    expect(new URL(page.url()).searchParams.get("by")).toBeNull();
 
-  release();
-  await settle(page);
-  await page.unroute("**/api/metrics/query");
-  const resumed = page.waitForRequest(isQuery, { timeout: 5000 });
-  await submitSignIn(page);
-  expect((await resumed).postDataJSON().by).toEqual(["http.route"]);
-  await expect(status(page)).toContainText("2 lines");
-  expect(sent).toHaveLength(3);
+    release();
+    await settle(page);
+    await page.unroute("**/api/metrics/query");
+    const resumed = page.waitForRequest(isQuery, { timeout: 5000 });
+    await submitSignIn(page);
+    expect((await resumed).postDataJSON().by).toEqual(["http.route"]);
+    await expect(status(page)).toContainText("2 lines");
+    expect(sent).toHaveLength(3);
+  } finally {
+    release();
+    releaseTags();
+  }
 });
 
 test("a tags request is aborted when leaving the page", async ({ page }) => {

@@ -212,7 +212,7 @@
     status = "Loading chart…";
     try {
       const result = await request("/api/metrics/query", encode(query.body), mine.signal, () => $state.snapshot(form));
-      if (!result) return;
+      if (!result || mine.signal.aborted) return;
       if (result.error) return fail(result.error, sent);
       reviveGroups(result.data);
       if (!leaving) {
@@ -237,7 +237,7 @@
     let next;
     try {
       const result = await request("/api/metrics/tags", encode({ name, start_unix_nano: start, end_unix_nano: end }), mine.signal, () => $state.snapshot(form));
-      if (!result) return;
+      if (!result || mine.signal.aborted) return;
       if (result.error) {
         const many = result.error.status === 400 && result.error.message.includes("too many series");
         next = { error: many ? "This metric has too many Series or tag values to list over this range. Pick a shorter range." : failure(result.error, "query") };
