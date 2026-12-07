@@ -695,6 +695,38 @@ test("every disclosure keeps its native marker", async ({ page }) => {
   }
 });
 
+test("the tag summary marker sits on the key's line", async ({ page }) => {
+  await signIn(page, "/metrics?range=1h&name=checkout.latency");
+  const summary = page.getByRole("region", { name: "Tags" }).locator("summary").first();
+  await expect(summary).toBeVisible();
+  const lineHeight = await summary.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  const [box, keyBox] = await Promise.all([summary.boundingBox(), summary.locator(".tag-key").boundingBox()]);
+  expect(keyBox.y - box.y).toBeLessThan(lineHeight);
+});
+
+test("a long group name and tag value wrap at 320 px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  const group = "g".repeat(100);
+  const value = "v".repeat(200);
+  await fakeNames(page, [descriptor("x.wide", "gauge", "s")]);
+  await page.route("**/api/metrics/query", (route) => {
+    const { start_unix_nano: start, step_nanos: step } = route.request().postDataJSON();
+    const stamps = [0n, 1n].map((i) => (BigInt(start) + i * BigInt(step)).toString());
+    return route.fulfill({ json: { timestamps_unix_nano: stamps, groups: [{ labels: { k: group }, values: [1, 2] }] } });
+  });
+  await page.route("**/api/metrics/tags", (route) =>
+    route.fulfill({
+      json: { series: 1, tags: [{ key: "k", kind: "point", value_count: 1, values: [{ value, series: 1 }] }] },
+    }),
+  );
+  await signIn(page, "/metrics?range=1h&name=x.wide&by=k");
+  await expect(legend(page, new RegExp(`^k=${group}`))).toBeVisible();
+  await page.getByText("Show data as a table").click();
+  await page.getByRole("region", { name: "Tags" }).getByText("k", { exact: true }).click();
+  await expect(page.getByRole("button", { name: `Show only k=${value}` })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("a chart panel with nothing in it draws no box after a field error", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await signIn(page, "/metrics?range=31d&agg=sum&step=10&name=queue.depth");
