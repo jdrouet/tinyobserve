@@ -17,6 +17,8 @@ const FIELD_ERRORS = [
   [/too many groups/, "by", "Error: More than 100 groups. Remove a key or add an attribute filter."],
 ];
 
+export const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
+
 export const AGG = {
   avg: "Average",
   min: "Min",

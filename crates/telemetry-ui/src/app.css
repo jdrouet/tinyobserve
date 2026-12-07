@@ -757,6 +757,19 @@ main:not(.page) {
   line-clamp: 3;
 }
 
+.log-row:hover {
+  background: var(--color-surface);
+}
+
+.log-row[aria-expanded="true"],
+details[open] > .log-row {
+  background: var(--color-accent-subtle);
+}
+
+.log-row:focus-visible {
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
 .muted {
   color: var(--color-text-muted);
 }

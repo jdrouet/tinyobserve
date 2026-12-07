@@ -13,20 +13,19 @@
     encode,
     exactKeys,
     failure,
+    logRow,
     millis,
     rangeParams,
     reviveLogs,
   } from "../../lib/logs.js";
-  import { alignStart, autoStep, describeUnits, groupName, reviveGroups, unitLabel } from "../../lib/metrics.js";
+  import { alignStart, autoStep, describeUnits, groupName, ids, reviveGroups, unitLabel } from "../../lib/metrics.js";
   import {
     LAST,
-    UNITS_WAIT_MS,
     aggName,
     dashboardParams,
     filtered,
     heading as titleOf,
     levelOf,
-    logRow,
     logsHref,
     nanos,
     plural,
@@ -38,7 +37,6 @@
 
   const LIMIT = "Up to 8 lines at once. Uncheck one first.";
   const NO_UNITS = { metrics: [], truncated: false, start: "0", end: "0" };
-  const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
 
   let status = $state("");
   let defs = $state.raw();
@@ -214,7 +212,7 @@
     return new Promise((done) => {
       const settle = (value) => (clearTimeout(timer), signal.removeEventListener("abort", stop), done(value));
       const stop = () => settle(NO_UNITS);
-      const timer = setTimeout(stop, UNITS_WAIT_MS);
+      const timer = setTimeout(stop, 1500);
       signal.addEventListener("abort", stop);
       names.then(settle);
     });

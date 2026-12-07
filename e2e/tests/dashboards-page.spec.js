@@ -1,36 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { holdNavigation, parkFirstText, traceNavigation } from "./park.js";
+import { CHECKOUT, ENDED, card, dashboardsLink, environment, fetched, list, order, search, settle, status, tile, holdNavigation, parkFirstText, traceNavigation } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
-const CHECKOUT = "/dashboards?name=checkout";
-const ENDED = "Your session has ended. Enter the token again.";
-const status = (page) => page.getByRole("status");
-const card = (page, name) => page.getByRole("region", { name, exact: true });
 const series = (page) => card(page, "Checkout latency");
-const tile = (page) => card(page, "Checkout latency, whole range").getByRole("listitem");
-const environment = (page) => page.getByLabel("deployment.environment");
-const list = (page) => page.getByRole("link", { name: /Checkout/ });
-const dashboardsLink = (page) => page.getByRole("navigation").getByRole("link", { name: "Dashboards" });
-const order = (page) => page.evaluate(() => window.order);
-const search = (page) => page.evaluate(() => location.search);
-const fetched = (events, path) => events.filter((event) => event.startsWith(`fetch:${path} `));
 const bodyOf = (event) => JSON.parse(event.slice(event.indexOf(" {") + 1));
 const queryOf = (request) => request.postDataJSON();
 const withinSixHours = ({ start_unix_nano: start, end_unix_nano: end }) => BigInt(end) - BigInt(start) > 4n * 3600n * 1000000000n;
-
-async function settle(page) {
-  let timer;
-  const stuck = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("settle took over 3 s")), 3000)));
-  try {
-    const frames = page.evaluate(async () => {
-      await Promise.allSettled(window.parked ?? []);
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    });
-    await Promise.race([frames, stuck]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // Records `fetch:<path> <search at dispatch> <body>` in window.order, and holds one fetch when window.hold is set:
 // {path, status, body, lacks} answers the first match with that status once window.releaseFetch() runs.

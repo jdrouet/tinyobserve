@@ -1,30 +1,11 @@
 <script>
-  import { entries, millis, pretty, realId, rowTime, utc } from "./logs.js";
+  import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
 
   let { row, range, onclose } = $props();
 
   const log = $derived(row.log);
-  const stamp = (nanos) => `${rowTime(new Date(millis(nanos)), true)} (${utc(nanos)})`;
-  const traceHref = $derived(
-    realId(log.trace_id, 32)
-      ? `/traces/${log.trace_id}?${range}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}`
-      : "",
-  );
-  const info = $derived.by(() => {
-    const pairs = [["Time", stamp(log.time_unix_nano)]];
-    if (log.observed_time_unix_nano !== "0") pairs.push(["Observed time", stamp(log.observed_time_unix_nano)]);
-    pairs.push(["Severity", `${log.severity_text} (${log.severity_number})`]);
-    if (log.scope_name || log.scope_version) pairs.push(["Scope", `${log.scope_name} ${log.scope_version}`.trim()]);
-    if (log.trace_id) pairs.push(["Trace ID", log.trace_id, true]);
-    if (log.span_id) pairs.push(["Span ID", log.span_id]);
-    if (log.flags) pairs.push(["Flags", log.flags]);
-    return pairs;
-  });
-  const groups = $derived([
-    ["Log attributes", entries(log.attributes)],
-    ["Resource attributes", entries(log.resource_attributes)],
-    ["Details", info],
-  ]);
+  const groups = $derived(logGroups(log));
+  const href = $derived(traceHref(log, range));
 </script>
 
 <aside
@@ -53,8 +34,8 @@
               <pre>{pretty(value)}</pre>
             {:else}
               {String(value)}
-              {#if builtIn && traceHref}
-                <a href={traceHref}>Open trace</a>
+              {#if builtIn && href}
+                <a href={href}>Open trace</a>
               {/if}
             {/if}
           </dd>

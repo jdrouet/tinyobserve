@@ -1,8 +1,8 @@
 <script>
   import { MediaQuery } from "svelte/reactivity";
   import Chart from "./Chart.svelte";
-  import { LEVELS, TEXT, heading, logGroups } from "./dashboards.js";
-  import { pretty, realId, rowTime } from "./logs.js";
+  import { LEVELS, TEXT, heading } from "./dashboards.js";
+  import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
 
   let { i, card, onretry, onlimit } = $props();
 
@@ -10,8 +10,6 @@
   const kind = $derived(card.panel.kind);
   const lines = $derived((card.panel.query.by?.length ? 1 : 0) + (card.panel.thresholds ? 1 : 0));
   const [loading, empty, failed] = $derived(TEXT[kind]);
-  const trace = (log, range) =>
-    realId(log.trace_id, 32) ? `/traces/${log.trace_id}?${range}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}` : "";
 </script>
 
 <section class="panel panel-{kind} lines-{lines}" aria-labelledby="panel-{i}-title" aria-busy={card.busy ? "true" : "false"}>
@@ -84,8 +82,8 @@
                             <pre>{pretty(value)}</pre>
                           {:else}
                             {String(value)}
-                            {#if builtIn && trace(log, card.view.range)}
-                              <a href={trace(log, card.view.range)}>Open trace</a>
+                            {#if builtIn && traceHref(log, card.view.range)}
+                              <a href={traceHref(log, card.view.range)}>Open trace</a>
                             {/if}
                           {/if}
                         </dd>
@@ -230,18 +228,6 @@
 
   summary.log-row {
     cursor: pointer;
-  }
-
-  summary.log-row:hover {
-    background: var(--color-surface);
-  }
-
-  details[open] > summary.log-row {
-    background: var(--color-accent-subtle);
-  }
-
-  summary.log-row:focus-visible {
-    outline-offset: calc(-1 * var(--focus-width));
   }
 
   .detail {

@@ -17,13 +17,12 @@
     check,
     encode,
     failure,
-    jsonText,
+    logRow,
     millis,
     rangeParams,
     readUrl,
     reviveLogs,
     rowTime,
-    severity,
     snapshot,
   } from "../lib/logs.js";
 
@@ -85,23 +84,9 @@
   }
 
   function toRow(log) {
-    const date = new Date(millis(log.time_unix_nano));
-    const [word, cls] = severity(log);
-    const service = log.resource_attributes?.["service.name"];
-    if (service !== undefined) names.add(String(service));
-    const body = log.body;
-    return {
-      log,
-      date,
-      word,
-      cls,
-      service: service === undefined ? "(no service)" : String(service),
-      noService: service === undefined,
-      msg:
-        body === null
-          ? "(no message)"
-          : (typeof body === "string" ? body : jsonText(body)).replace(/\s*[\r\n]+\s*/g, " "),
-    };
+    const row = logRow(log);
+    if (!row.noService) names.add(row.service);
+    return row;
   }
 
   async function reject(found) {
@@ -453,18 +438,6 @@
   .rows-head {
     column-gap: var(--space-2);
     font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
-  }
-
-  .log-row:hover {
-    background: var(--color-surface);
-  }
-
-  .log-row[aria-expanded="true"] {
-    background: var(--color-accent-subtle);
-  }
-
-  .log-row:focus-visible {
-    outline-offset: calc(-1 * var(--focus-width));
   }
 
   .rows-scroll > .notice,

@@ -1,7 +1,6 @@
-import { DEFAULTS, addAttr, entries, keyText, millis, rangeParams, readUrl, rowTime, scalarText, severity, snapshot, jsonText, typed, utc } from "./logs.js";
+import { DEFAULTS, addAttr, keyText, rangeParams, readUrl, scalarText, snapshot, typed } from "./logs.js";
 import { AGG, fmt } from "./metrics.js";
 
-export const UNITS_WAIT_MS = 1500;
 export const TEXT = {
   timeseries: ["Loading chart…", "No data", "Can't load this chart"],
   value: ["Loading value…", "No data", "Can't load this value"],
@@ -59,32 +58,4 @@ export function levelOf(v, t) {
 export function tileText(v) {
   const n = Math.round(v);
   return Math.abs(v) >= 1e3 && Math.abs(n) < 1e4 ? String(n) : fmt(v, "");
-}
-
-export function logRow(log) {
-  const [word, cls] = severity(log);
-  const service = log.resource_attributes?.["service.name"];
-  const body = log.body;
-  return {
-    log,
-    word,
-    cls,
-    date: new Date(millis(log.time_unix_nano)),
-    service: service === undefined ? "(no service)" : String(service),
-    noService: service === undefined,
-    msg: body === null ? "(no message)" : (typeof body === "string" ? body : jsonText(body)).replace(/\s*[\r\n]+\s*/g, " "),
-  };
-}
-
-const stamp = (n) => `${rowTime(new Date(millis(n)), true)} (${utc(n)})`;
-
-export function logGroups(log) {
-  const info = [["Time", stamp(log.time_unix_nano)]];
-  if (log.observed_time_unix_nano !== "0") info.push(["Observed time", stamp(log.observed_time_unix_nano)]);
-  info.push(["Severity", `${log.severity_text} (${log.severity_number})`]);
-  if (log.scope_name || log.scope_version) info.push(["Scope", `${log.scope_name} ${log.scope_version}`.trim()]);
-  if (log.trace_id) info.push(["Trace ID", log.trace_id, true]);
-  if (log.span_id) info.push(["Span ID", log.span_id]);
-  if (log.flags) info.push(["Flags", log.flags]);
-  return [["Log attributes", entries(log.attributes)], ["Resource attributes", entries(log.resource_attributes)], ["Details", info]];
 }

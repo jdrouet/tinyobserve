@@ -1,37 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { cannedReplies, holdNavigation, parkNextText, traceNavigation } from "./park.js";
+import { CHECKOUT, ENDED, card, dashboardsLink, environment, fetched, list, order, search, settle, status, tile, cannedReplies, holdNavigation, parkNextText, traceNavigation } from "./park.js";
 import { signIn } from "./sign-in.js";
 
 // A page that writes its URL and then sends its queries (#488), driven on the Dashboards page.
-const CHECKOUT = "/dashboards?name=checkout";
-const ENDED = "Your session has ended. Enter the token again.";
-const status = (page) => page.getByRole("status");
-const card = (page, name) => page.getByRole("region", { name, exact: true });
-const tile = (page) => card(page, "Checkout latency, whole range").getByRole("listitem");
-const environment = (page) => page.getByLabel("deployment.environment");
-const list = (page) => page.getByRole("link", { name: /Checkout/ });
-const dashboardsLink = (page) => page.getByRole("navigation").getByRole("link", { name: "Dashboards" });
-const search = (page) => page.evaluate(() => location.search);
-const order = (page) => page.evaluate(() => window.order);
 const entryOf = (page) => page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex]);
-const fetched = (events, path) => events.filter((event) => event.startsWith(`fetch:${path} `));
 const holdsNav = (page) => page.waitForFunction(() => window.navHeld, undefined, { timeout: 5000 });
 const releaseNav = (page) => page.evaluate(() => window.releaseNav?.());
-
-// A bounded wait for the page to paint what it has: two animation frames.
-async function settle(page) {
-  let timer;
-  const stuck = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("settle took over 3 s")), 3000)));
-  try {
-    const frames = page.evaluate(async () => {
-      await Promise.allSettled(window.parked ?? []);
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    });
-    await Promise.race([frames, stuck]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // Records `fetch:<path> <search at dispatch> <body>` in window.order, and every page error.
 async function prepare(page) {

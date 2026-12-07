@@ -129,3 +129,30 @@ export function holdNavigation(page) {
     };
   });
 }
+
+export const CHECKOUT = "/dashboards?name=checkout";
+export const ENDED = "Your session has ended. Enter the token again.";
+export const status = (page) => page.getByRole("status");
+export const card = (page, name) => page.getByRole("region", { name, exact: true });
+export const tile = (page) => card(page, "Checkout latency, whole range").getByRole("listitem");
+export const environment = (page) => page.getByLabel("deployment.environment");
+export const list = (page) => page.getByRole("link", { name: /Checkout/ });
+export const dashboardsLink = (page) => page.getByRole("navigation").getByRole("link", { name: "Dashboards" });
+export const order = (page) => page.evaluate(() => window.order);
+export const search = (page) => page.evaluate(() => location.search);
+export const fetched = (events, path) => events.filter((event) => event.startsWith(`fetch:${path} `));
+
+// A bounded wait for the page to paint what it has: two animation frames.
+export async function settle(page) {
+  let timer;
+  const stuck = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("settle took over 3 s")), 3000)));
+  try {
+    const frames = page.evaluate(async () => {
+      await Promise.allSettled(window.parked ?? []);
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    await Promise.race([frames, stuck]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
