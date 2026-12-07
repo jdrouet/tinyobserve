@@ -73,7 +73,7 @@ app.css declares only the tokens the shipped pages use; a page story adds the to
 | `--color-sev-warn` | `#b87100` | `#f5a524` | WARN dot |
 | `--color-sev-info` | `#5b6cf0` | `#5b6cf0` | INFO dot |
 | `--color-sev-debug` | `#767c89` | `#9ca3af` | TRACE, DEBUG and UNSET dot |
-| `--color-ok` | `#1a7f45` | `#3fb06a` | OK dot (Dashboard thresholds). Not in the contract; see Open questions |
+| `--color-ok` | `#1a7f45` | `#3fb06a` | In the direction contract (OK dot plus the word "OK", Dashboard thresholds) |
 | `--color-bar` | `#7381f1` | `#7381f1` | Histogram bar (all records) |
 | `--color-grid` | `#eceef2` | `#2a2c35` | Chart grid lines (decorative) |
 | `--color-series-1` | `#1f55c6` | `#86a8ff` | Chart line, slot 1 |
@@ -367,7 +367,7 @@ x: 0        200 212                                                      W-12  W
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
 - Nav hrefs (#463): a link to another page carries the current page's time range query (`range`, plus `from` and `to` for Custom); the current page's link and Dashboards stay bare. `aria-current` compares the path only.
-- No stale range (#464): the links carry the range of the page on screen only. Logs, Metrics and Traces publish their range while they are shown and clear it when they go away, so on Dashboards, the error page or any page that sets no range, every nav link is bare. The trace ID and `span` of an open trace (`/traces/<id>`) are never carried.
+- No stale range (#464): the links carry the range of the page on screen only. Logs, Metrics and Traces publish their range while they are shown and clear it when they go away, so on the Dashboards list, the error page or any page that sets no range, every nav link is bare. The trace ID and `span` of an open trace (`/traces/<id>`) are never carried.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
 - Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page that needs panels with their own scroll (Logs, #462) gives its own wrapper a height; see Page panels.
 - At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
@@ -592,4 +592,4 @@ The floor for every screen (WCAG 2.2 AA):
 
 ## Open questions
 
-- `--color-ok` (green) is not in the direction contract, which lists only red, amber, indigo and grey. The Dashboard thresholds need an "ok" level. Non-blocking for #461 (no page renders it); the dashboards story confirms it with the PO or uses a grey dot with the word "OK".
+None.
