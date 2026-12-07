@@ -401,8 +401,9 @@ test("a bad field sends nothing, names the first bad field and keeps the form", 
   await expect(page.getByText("Error: Enter a date and time.")).toBeVisible();
   expect(posts).toHaveLength(0);
 
+  // Whole minutes, as a datetime-local field drops ":00" seconds from its value.
   const [from, to] = await page.evaluate(() => {
-    const text = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    const text = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     const now = new Date();
     return [text(new Date(now - 3600e3)), text(now)];
   });
