@@ -1,8 +1,10 @@
 <script>
   import "../app.css";
   import { onMount, tick } from "svelte";
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { check, nav, session, signIn, signOut } from "../lib/session.svelte.js";
+  import { navigated } from "../lib/url.js";
 
   let { children } = $props();
 
@@ -31,6 +33,8 @@
   let heading = $state();
   let content = $state();
   let previous;
+
+  afterNavigate(navigated);
 
   onMount(() => {
     check();

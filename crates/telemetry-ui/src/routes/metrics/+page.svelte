@@ -1,6 +1,6 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
-  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import Chart from "../../lib/Chart.svelte";
   import MetricTags from "../../lib/MetricTags.svelte";
@@ -20,6 +20,7 @@
     unitLabel,
   } from "../../lib/metrics.js";
   import { nav, request, takeResume } from "../../lib/session.svelte.js";
+  import { entry, isObsolete, replaceUrl } from "../../lib/url.js";
 
   const PICK = "Choose a metric and select Show chart.";
   const NONE = "No metrics were stored in this time range. Check that the collector sends metrics, or pick a wider range.";
@@ -48,7 +49,6 @@
   let tagsController;
   let tagsBody;
   let written;
-  let leaving = false;
   let token;
 
   const counts = $derived.by(() => {
@@ -109,7 +109,6 @@
   beforeNavigate(({ to, type }) => {
     if (!to) return;
     if (to.route.id !== page.route.id) {
-      leaving = true;
       controller?.abort();
       chartController?.abort();
       tagsController?.abort();
@@ -121,7 +120,6 @@
   });
 
   afterNavigate(({ from, to, type }) => {
-    leaving = false;
     const same = from && to && from.route.id === to.route.id && from.url.search !== to.url.search;
     if (same && (type === "link" || type === "popstate")) {
       heading.focus();
@@ -207,19 +205,17 @@
     chartController?.abort();
     const mine = (chartController = new AbortController());
     const sent = mark();
+    const from = entry();
     notice = empty = failed = "";
     busy = true;
     status = "Loading chart…";
     try {
-      const result = await request("/api/metrics/query", encode(query.body), mine.signal, () => $state.snapshot(form));
+      const result = await request("/api/metrics/query", encode(query.body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
       if (!result || mine.signal.aborted) return;
       if (result.error) return fail(result.error, sent);
       reviveGroups(result.data);
-      if (!leaving) {
-        const params = "?" + query.params;
-        written = new URL(params, location.href).search;
-        goto(params, { shallow: true, replace: true });
-      }
+      const s = replaceUrl("?" + query.params, from);
+      if (s !== undefined) written = s;
       show(result.data, query);
     } catch {
       if (!mine.signal.aborted) fail({ message: NETWORK_ERROR });

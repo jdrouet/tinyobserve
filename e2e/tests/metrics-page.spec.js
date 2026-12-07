@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { parkFirstText } from "./park.js";
+import { parkFirstText, parkNextText, traceNavigation } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
 const isNames = (request) => new URL(request.url()).pathname === "/api/metrics/names";
@@ -880,4 +880,42 @@ test("a tags request is aborted when leaving the page", async ({ page }) => {
     release();
   }
   await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
+});
+
+test("a chart reply that lands as Forward starts does not cancel it", async ({ page }) => {
+  await traceNavigation(page);
+  await parkNextText(page, "/api/metrics/query");
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  const wait = (fn) => page.waitForFunction(fn, undefined, { timeout: 5000, polling: 50 });
+  try {
+    await page.getByText(/metrics in this time range/).click();
+    await page.getByRole("link", { name: "queue.depth", exact: true }).click();
+    await expect(field(page, "Metric")).toHaveValue("queue.depth");
+    await expect(status(page)).toContainText("1 line");
+    await page.goBack();
+    await expect(field(page, "Metric")).toHaveValue("checkout.latency");
+    await expect(status(page)).toContainText("1 line");
+    await page.evaluate(() => window.arm());
+    await field(page, "Group by").fill("http.route");
+    await show(page).click();
+    await wait(() => window.parked.length === 1);
+    await page.evaluate(() => {
+      window.order = [];
+      window.onPop = window.release;
+    });
+    await page.goForward();
+    await wait(() => window.order.includes("kit-state"));
+    await page.evaluate(() => Promise.allSettled(window.parked));
+    await settle(page);
+    const order = await page.evaluate(() => window.order);
+    expect(order.filter((entry) => entry.startsWith("replace:") && entry.includes("http.route")), `order ${JSON.stringify(order)}`).toEqual([]);
+    await expect(field(page, "Metric")).toHaveValue("queue.depth");
+    expect(page.url()).toContain("queue.depth");
+    expect(page.url()).not.toContain("http.route");
+    expect(sent.at(-1).name).toBe("queue.depth");
+  } finally {
+    await page.evaluate(() => window.release()).catch(() => {});
+  }
 });

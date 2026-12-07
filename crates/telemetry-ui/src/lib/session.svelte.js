@@ -108,10 +108,10 @@ export async function signOut() {
 
 // Resolves to the response, or null when the reply is stale or the session has ended.
 // A string body is sent as is. `expired` runs when this reply ends the session and returns what to resume with.
-export async function post(path, body, signal, expired) {
+export async function post(path, body, signal, expired, isObsolete = () => false) {
   const started = session.generation;
   const response = await fetch(path, { ...json("POST", body), signal });
-  if (session.generation !== started || signal?.aborted) return null;
+  if (session.generation !== started || signal?.aborted || isObsolete()) return null;
   if (response.status === 401) {
     resume = expired ? { href: location.href, value: expired() } : null;
     flag(false);
@@ -130,10 +130,10 @@ function pause(ms, signal) {
 
 // Resolves to {data}, {error: {status, message}}, or null when aborted or the session changed.
 // One 503 is retried after its Retry-After, capped at 5 s.
-export async function request(path, text, signal, expired) {
+export async function request(path, text, signal, expired, isObsolete = () => false) {
   const started = session.generation;
-  const stale = () => signal.aborted || session.generation !== started;
-  const send = () => post(path, text, signal, expired);
+  const stale = () => signal.aborted || session.generation !== started || isObsolete();
+  const send = () => post(path, text, signal, expired, isObsolete);
   try {
     let response = await send();
     if (stale()) return null;

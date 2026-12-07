@@ -520,6 +520,34 @@ mod tests {
     }
 
     #[test]
+    fn url_writes_go_through_the_guard() {
+        let mut sources = Vec::new();
+        collect_sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+        for (path, text) in sources.iter().filter(|(p, _)| !p.ends_with("lib/url.js")) {
+            for (at, _) in text.match_indices("\"$app/navigation\"") {
+                let start = text[..at].rfind("import").unwrap_or(0);
+                let import = &text[start..at];
+                for name in ["goto", "replaceState", "pushState"] {
+                    assert!(!import.contains(name), "{path} imports {name}");
+                }
+            }
+            for call in ["history.replaceState", "history.pushState"] {
+                assert!(!text.contains(call), "{path} calls {call}");
+            }
+        }
+        for (page, import) in [
+            ("routes/+page.svelte", "from \"../lib/url.js\""),
+            ("routes/metrics/+page.svelte", "from \"../../lib/url.js\""),
+        ] {
+            let (_, text) = sources.iter().find(|(p, _)| p.ends_with(page)).unwrap();
+            assert!(text.contains(import), "{page}");
+        }
+    }
+
+    #[test]
     fn embedded_html_and_css_reference_no_other_host() {
         let mut texts = vec![("placeholder", PLACEHOLDER)];
         if let Some(html) = index(FILES) {
