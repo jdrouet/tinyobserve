@@ -35,11 +35,28 @@ export function isObsolete(from) {
   );
 }
 
+let last;
+
 // Writes the URL without a navigation, unless one is under way or the entry changed. Returns the search written.
 export function replaceUrl(params, from) {
   if (navigating.to || pending || index() !== from.index) return;
-  goto(params, { shallow: true, replace: true });
+  last = goto(params, { shallow: true, replace: true });
   return new URL(params, location.href).search;
+}
+
+// Call right after replaceUrl with its result. Resolves true once that write is in place and nothing took over the entry, false if
+// the signal aborted or a navigation did. An undefined search (write refused) resolves true. Never rejects.
+export function ready(search, from, signal) {
+  if (search === undefined) return Promise.resolve(true);
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((done) => {
+    const finish = () => {
+      signal.removeEventListener("abort", finish);
+      done(!signal.aborted && !navigating.to && index() === from.index && location.search === search);
+    };
+    signal.addEventListener("abort", finish);
+    last.then(finish, finish);
+  });
 }
 
 export const go = (href) => goto(href);
