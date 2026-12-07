@@ -73,6 +73,19 @@
   --z-overlay: 20;
   --opacity-stale: 0.6;
 
+  --color-grid: #eceef2;
+  --color-series-1: #1f55c6;
+  --color-series-2: #b45309;
+  --color-series-3: #0f766e;
+  --color-series-4: #a21caf;
+  --color-series-5: #6d28d9;
+  --color-series-6: #4d7c0f;
+  --color-series-7: #b91c1c;
+  --color-series-8: #57534e;
+  --chart-height: 15rem;
+  --chart-line: 2px;
+  --chart-sample-w: 1.5rem;
+
   --duration-fast: 120ms;
   --duration-panel: 160ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -97,6 +110,21 @@
     --color-sev-debug: #9ca3af;
     --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.5);
     --shadow-overlay: 0 4px 16px rgb(0 0 0 / 0.6);
+    --color-grid: #2a2c35;
+    --color-series-1: #86a8ff;
+    --color-series-2: #f0b45a;
+    --color-series-3: #2dd4bf;
+    --color-series-4: #f0abfc;
+    --color-series-5: #c4b5fd;
+    --color-series-6: #a3e635;
+    --color-series-7: #ff8a80;
+    --color-series-8: #d6d3d1;
+  }
+}
+
+@media (min-width: 60rem) {
+  :root {
+    --chart-height: 20rem;
   }
 }
 

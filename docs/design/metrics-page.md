@@ -4,11 +4,256 @@ Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file n
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.
 
+Note: #463 (2026-12-06) rebuilds this page in the SvelteKit UI at parity, plus #78. The section "#463: the Metrics page in the SvelteKit UI" is the current spec. It replaces the "Layout" sketches, the header and nav, the legend and data table markup, the "Units" rule for a name with several entries and the focus order; fields, checks, URL state, chart behaviour, states, Tags, tag values and the metric list still hold. The nav links carry the time range again (see that section's "Navigation and focus").
+
 Design spec for story #15, "Chart a metric in the web page". It uses the tokens, components and rules in `README.md` and reuses the sign-in, header, filter form, status line, notice and error panel of `logs-page.md`. Anything not said here works as on the logs page.
 
 ## Job
 
 When a service in my homelab looks slow or busy, I want to chart one of its metrics over the same time range I was reading logs for, so I can see when it changed and for which route, host or service.
+
+## #463: the Metrics page in the SvelteKit UI
+
+Parity with today's page (#15, #205, #206, #207, #229) in the look of `design-system.md`, plus #78 (a name stored with several units). No other new behaviour. Everything after this section still holds unless this section changes it.
+
+### What carries over unchanged
+
+Fields and their mapping ("Fields", "Aggregations by kind", "Step"), client checks and mapped `400` errors ("Error copy"), "URL state", the chart configuration (uPlot, gaps, isolated-value dots, Y range from 0, no drag zoom, no tooltip), groups, sorting and the 8-line cap, slot reuse, "Hover and the readout", the data table content, the metric list (#207), the Tags section (#205), tag value buttons (#206, #229), all state copy, stale-response handling (a replaced chart, tags or names request is ignored, and a field error from a query whose fields changed since is not shown), and the order on load: names first, then the chart when the URL has `name`, so a URL chart knows its unit and kind. Session ended: as the Logs page (#462), sign-in re-runs the chart with the form values the user had.
+
+Also kept, because `metrics.spec.js` depends on it: opening or closing "Show data as a table" redraws the chart, which destroys the plot and so releases a pointer press in progress (#264).
+
+### Where the controls go
+
+One `<form class="metrics" novalidate>` wraps the toolbar and the options panel, so Enter in any field submits it.
+
+| Control | Desktop (60rem and up) | Phone |
+|---|---|---|
+| Metric (text + `<datalist id="metric-names">`) | Toolbar, after the `<h1>`, as the Logs query field: `.field-inline`, `flex: 1`, `min-width: 12rem`, `--font-mono` `--text-sm` | Toolbar, full row |
+| Aggregation (`<select>`) | Toolbar, after Metric | Toolbar, next row |
+| Quantile (number, Other quantile only) | Toolbar, after Aggregation, input `7rem` wide | Toolbar, after Aggregation |
+| Time range (`<select>`) | Toolbar, after Aggregation or Quantile | Toolbar, next row |
+| From, To (Custom only), with the time zone hint | Toolbar, after Time range, as on Logs | Toolbar, one row each |
+| Show chart (primary) | Toolbar, last | Toolbar, after Time range |
+| Step (`<select>`), with the rate hint | Options panel, first | Options panel, full width |
+| Group by (text, `--font-mono` `--text-sm`), with its visible hint | Options panel, second, `flex: 1 1 16rem` | Options panel, full width |
+| More filters (`<details>`) holding Attributes (`<textarea rows="3">`, mono), hint and field error | Options panel, its own row; the textarea is at most `--measure` wide | Options panel, closed by default |
+
+- Toolbar fields put the label beside the control (`.field-inline` of #462). A toolbar hint or field error (`name-hint`, `name-error`, `agg-error`, `quantile-error`, `range-hint`, `from-error`, `to-error`) takes `flex-basis: 100%`, and `order: 1` on desktop, as on Logs.
+- Aggregation has no hint, so its `aria-describedby` is `agg-error` only while it shows an error and absent otherwise.
+- Options panel: `<div class="panel options">`. Desktop: a wrapping flex row, `align-items: flex-start`, gap `--space-3`; More filters takes `flex-basis: 100%`. Phone: a column, gap `--space-3`, controls full width. It has no disclosure of its own: Step and Group by stay visible, as on today's phone page.
+- More filters opens by itself on load when the URL has `attr` or `qattr`, and on a tag value click. Its summary reads "More filters" or "More filters (N active)", one per attribute line.
+- The Attributes hint is the Metrics text (example `service.name=api`), not the Logs text.
+
+### Layout
+
+One column, document scroll, no fixed-height panes and no inner scroll except the data table's horizontal scroll. Panels stack with `--space-2` gaps in `<main class="page">`.
+
+Desktop, 1280 px, a chart drawn:
+
+```
++---------+---------------------------------------------------------------------------+
+|         | Metrics  Metric [http.server.request.duration...] Aggregation [p95 v]        |
+| sidebar |          Time range [Last 1 hour v] [Show chart]                  toolbar 44+ |
+|         +---------------------------------------------------------------------------+
+|         | Step           Group by                                                   |
+|         | [Auto (1 min)v] [http.route.........................................]     |  options panel
+|         |                Attribute keys separated by commas, ...                    |
+|         | > More filters                                                            |
+|         +---------------------------------------------------------------------------+
+|         | > 342 metrics in this time range                                          |  metric list panel
+|         +---------------------------------------------------------------------------+
+|         | 4 lines, 60 steps of 1 minute. Times are in Europe/Paris.                 |  status line
+|         | s                                                                         |  unit line or #78 note
+|         | [chart, full panel width, --chart-height]                                 |
+|         | Latest values                                                             |  readout
+|         | [x] ---- http.route=/api/orders                                    1.18 s |  legend rows
+|         | [x] - -  http.route=/api/users                                     0.42 s |
+|         | > 15 more lines                                                           |
+|         | > Show data as a table                                                    |  chart panel
+|         +---------------------------------------------------------------------------+
+|         | Tags                                                                      |
+|         | 1,204 Series of http.server.request.duration in this time range, 4 tags.  |
+|         | > http.route  point attribute, 12 values                                  |  tags panel
++---------+---------------------------------------------------------------------------+
+```
+
+Phone, 320 px: the same panels in the same order. The toolbar wraps (Metric on its own row), the options panel stacks, legend names wrap.
+
+| Panel | Markup | Shown |
+|---|---|---|
+| Toolbar | `.page-head` with `<h1 tabindex="-1">Metrics</h1>` | always |
+| Options | `.panel.options`, inside the form | always |
+| Metric list | `<section class="panel">` holding `<details id="metric-list">` (#207) | while names load or after they return at least one metric; hidden when names fail or are empty |
+| Chart | `<section class="panel chart-panel" aria-label="Chart">` | always: it holds the status line, the notice and the error panel too |
+| Tags | `<section class="panel tags" aria-labelledby="tags-heading">` | from the first Show chart |
+
+The chart panel's `<p class="status" role="status">` is its first child, so it is the first `role="status"` in the DOM. `#tags-summary` is the only other one. The metric list and the shell add none.
+
+### Chart panel
+
+Content, in order: status line, unit line or #78 note, notice ("Pick a metric", "No data") or error panel ("Can't load the chart"), then the chart region: the chart (`role="img"`), readout, legend, "N more lines", "Show data as a table". The chart region carries `aria-busy` and `--opacity-stale` while a new chart loads.
+
+- Chart: full panel width, height `--chart-height`. Background transparent on `--color-panel`. Lines `--color-series-N` at `--chart-line`; grid `--color-grid`; axis and tick lines `--color-border`; axis text `--text-xs` (in px) `--font-sans` `--color-text-muted`. uPlot's cursor line (`.u-cursor-x`) is 1 px `--color-border`. The script reads these tokens with `getComputedStyle` and rebuilds the plot when `prefers-color-scheme` changes, as today. A `ResizeObserver` keeps the plot at the box width.
+- uPlot is imported by the shared chart component in the Metrics route, not at runtime by URL. There is no separate library load, so today's "The chart library did not load" error goes away; a failed route chunk shows the error page below.
+
+### Legend and data table
+
+Both follow the row table of `design-system.md`: rows at least `--row-h`, a 1 px `--color-divider` bottom line, `--font-mono` `--text-sm` data, numbers right aligned, hover `--color-surface`.
+
+Legend:
+
+```html
+<p class="readout">Latest values</p>
+<ul class="legend">
+  <li><label class="legend-row">
+    <input type="checkbox" checked>
+    <span class="sample slot-1" aria-hidden="true"></span>
+    <span class="gname">http.route=/api/orders</span> <span class="gval">1.18 s</span>
+  </label></li>
+</ul>
+<details class="more-lines"><summary>15 more lines</summary><ul class="legend">…</ul></details>
+```
+
+- `.legend-row`: `display: grid; grid-template-columns: auto var(--chart-sample-w) minmax(0, 1fr) auto; column-gap: var(--space-2); align-items: center`, padding `0 var(--space-2)`. The whole row is the label, so the target is the row.
+- The space between `.gname` and `.gval` is a real text node, so the checkbox name reads "http.route=/api/orders 1.18 s".
+- `.gname`: `overflow-wrap: anywhere` (a 100-character name wraps; the value keeps its column). `.gval`: `white-space: nowrap`, right aligned. Same grid at every width.
+- Readout: `.hint` style (`--text-sm` `--color-text-muted`), not a live region.
+
+Series samples use slot classes, never a style: `.sample` is `--chart-sample-w` wide with a `--chart-line` top border, transparent by default. `.slot-1` to `.slot-8` set the border colour to `--color-series-1` to `-8` and the style by slot: 1, 4, 7 solid; 2, 5, 8 dashed; 3, 6 dotted (the canvas uses `[]`, `[8, 4]`, `[2, 4]`). An unchecked group has no slot class. The classes live with the shared chart component, so Dashboards reuse them. No `style=`, no `style:` directive, no `{@html}`.
+
+Data table:
+
+```html
+<details class="data-table"><summary>Show data as a table</summary>
+  <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+    <table><caption class="visually-hidden">{chart name}</caption>
+      <thead><tr><th scope="col">Time</th><th scope="col">http.route=/api/orders</th>…</tr></thead>
+      <tbody><tr><th scope="row">13:42</th><td>1.18 s</td>…</tr></tbody></table>
+  </div>
+</details>
+```
+
+- `.table-scroll`: `overflow-x: auto`, no height limit (the document scrolls the rows).
+- "Time" is a column label (`.label` style). Group-name headers are data: `--font-mono` `--text-sm` `--color-text`, no uppercase, `--weight-bold`. Row headers are mono, left aligned. "no value" cells are `--color-text-muted`.
+
+Disclosures (More filters, metric list, more lines, data table, tag summaries) share one summary rule: `min-height: var(--control-h)`, `display: list-item`, `--weight-medium`, native marker, `cursor: pointer`.
+
+### Metric list and Tags
+
+Content and copy as in #205, #207 and #229, restyled:
+
+- Metric list table and tag value tables are row tables: `<th scope="col">` column labels, rows `--row-h`, `--color-divider` lines, Series right aligned. The caption "Metrics in this time range and their Series" is unchanged (capital M; `metrics.spec.js` matches the summary with a lowercase regex).
+- Metric links: `--color-text`, underlined, `display: flex; align-items: center; min-height: var(--row-h)`.
+- Tag summaries: key in `--font-mono` `--text-sm`, then the `.hint` "point attribute, 12 values"; wraps under the key on phones.
+- Tag value buttons (#206): `--color-text`, underlined, `background: none` in every state (no hover or pressed fill on the button or its row), `border: 0`, cell padding moved onto the button, `width: 100%`, left aligned. Pressed: `--weight-bold`, no underline, `aria-pressed="true"`. This is the `design-system.md` mapping of the old accent link colour. `(empty)` and `(bytes)` stay `.hint`.
+- The tags error panel and "Try again" are as #205; focus does not move to it.
+
+### Units with several descriptors (#78)
+
+The names response can hold several entries for one name. The page reads the entries of the charted name when the chart runs:
+
+| Entries for the name | Unit shown | Aggregations | Note |
+|---|---|---|---|
+| none (typed name not listed, names failed) | none | all ten, default Average (today) | none |
+| list `truncated`, the name is its last name and only one entry of it is listed (the cap cuts in name order, so only that name can be partial; two or more entries already show several units or kinds, so the rows below apply) | none | all ten, default Average | none |
+| one unit, one kind | the unit, as today | by kind | none |
+| several units | none, anywhere: unit line, legend, readout, table, no `/s` suffix for rate | all ten if kinds differ, else by kind | units note |
+| one unit, several kinds | the unit | all ten, default Average | kinds note |
+
+- Units compare in display form: `1` and empty are both "no unit", `{requests}` is `requests`. Listed sorted, "no unit" last, joined with ", ".
+- The note is `<p class="hint" id="unit-note">` in the unit line's place (several units) or right after the unit line (several kinds). Several units wins when both apply: show only the units note.
+- The chart (`role="img"`) has `aria-describedby` pointing at the unit line or the note while either shows, so a screen reader hears it with the chart name.
+- When there is a unit, the unit line holds exactly the unit text ("s", "per second"), as today.
+
+Copy:
+
+- Units: "{name} is stored with several units: By, KiBy. The chart shows no unit and does not convert values."
+- Kinds: "{name} is stored with several kinds: counter, gauge. Every aggregation is offered, and the server refuses one that does not fit every kind."
+
+### Navigation and focus
+
+- The page reads its state from the URL the way Logs does: on mount, and whenever the URL differs from what the page last wrote. After a successful chart it writes the URL with a shallow replace.
+- A metric-list link is a client navigation to the same route. After it, and after Back or Forward that change the URL, focus moves to the toolbar `<h1>` (`tabindex="-1"`, no ring) and the page scrolls to the top. Arriving from another page keeps the shell's default (focus reset, title announced).
+- Leaving the page aborts the names, chart and tags requests.
+- Shared time range (task T2), as main's `updateNav`: the shell's nav links to other pages carry the current page's range query, `range`, plus `from` and `to` for Custom. The link to the current page and the Dashboards link stay bare. `aria-current` still compares the path only. Logs and Metrics publish their range when a range field changes, not only on search, so the links are current before a search runs.
+
+### The page did not load
+
+`src/routes/+error.svelte` (rendered inside the shell when the Metrics route chunk, or any route chunk, fails to load):
+
+```html
+<div class="page-head"><h1>Metrics</h1></div>
+<div class="panel"><p class="status" role="status" tabindex="-1">The Metrics page did not load. Reload the page, then try again.</p></div>
+```
+
+- The `<h1>` and the sentence name the page from the shell's nav list by path ("Metrics", "Logs", "Traces", "Dashboards"). Another path gets the `<h1>` "tinyobserve" and "This page did not load. Reload the page, then try again." Title "{name} · tinyobserve".
+- Focus moves to the status line on mount. It is the page's only `role="status"`.
+
+### States
+
+As in "States", placed in the panels. Changes:
+
+- No metric picked or no metrics stored: the "Pick a metric" notice in the chart panel; the status line is empty.
+- Loading: status "Loading chart…"; the chart region keeps the previous chart at `--opacity-stale` with `aria-busy="true"`; Show chart gets `aria-busy="true"` (label unchanged); nothing is disabled.
+- Error: the `.error-panel` with "Can't load the chart" sits in the chart panel; its heading takes focus.
+- 8-line cap: the status line says "Up to 8 lines at once. Uncheck one first." and the checkbox stays unchecked, never disabled.
+- Focus: the global ring on every control, summary, checkbox row and link; legend rows and table rows draw it inside (`outline-offset: calc(-1 * var(--focus-width))`).
+
+### Keyboard and screen reader
+
+Focus order: shell (Skip to content, nav, Sign out), Metric, Aggregation, (Quantile), Time range, (From, To), Show chart, Step, Group by, More filters, (Attributes), the metric list summary, (Sort by, each metric link), (chart "Try again"), each legend checkbox, the more-lines summary and its checkboxes, "Show data as a table", the Data table region, each tag summary, its value buttons, (tags "Try again").
+
+- The shell's "Skip to content" replaces "Skip to results".
+- Headings: `<h1>` "Metrics" in the toolbar; `<h2>` for the notice, both error panels and "Tags".
+- Contrast pairs used, from `design-system.md`: `--color-text` and `--color-text-muted` on `--color-panel` (15.66 and 5.84 light, 13.45 and 6.96 dark); series lines on the panel (lowest 4.99 light, 7.24 dark); `--color-border` axis and controls (3.36, 3.77); focus ring (4.33, 3.88). Grid and dividers are decorative.
+
+### Responsive
+
+- 60rem and up: sidebar shell; the toolbar is usually one or two rows; the options panel is one row plus More filters. `--chart-height` is `20rem`.
+- Below 60rem (phones, and desktop at 200% zoom): toolbar wraps, options panel stacks, `--chart-height` is `15rem`, legend names wrap, the data table scrolls sideways inside `.table-scroll` only.
+- Coarse pointer: rows and controls are 44 px through `--row-h` and `--control-h`.
+
+### Copy
+
+As in "Copy", "Tags of the picked metric", "Series count in the metric list" and "Tag values of every type", except: "Skip to results" is gone. New: the #78 notes above, "The {Page} page did not load. Reload the page, then try again.", "This page did not load. Reload the page, then try again.", and the chart panel region name "Chart". Removed: "The chart library did not load. Reload the page, then try again."
+
+### e2e
+
+`e2e/tests/metrics.spec.js` from main must pass with selector edits only, then join the `ported` list in `e2e/playwright.config.js`. The design keeps every label, name, text and id the spec uses (Metric, Aggregation, Quantile, Step, Group by, Time range, Attributes, Sort by, "More filters", Show chart, "Show only …", the two error headings, regions "Tags" and "Data table", img "Chart of …", "Show data as a table", "N more line(s)", "Up to 8 lines at once. Uncheck one first.", "At HH:MM", "per second", `agg-error`, `tags-list`, `tags-more`, metric-list rows named "{metric} {count}", the chart status line as the first `role="status"`).
+
+Edits that are not selector edits, to name in the PR:
+
+1. "the Metrics page says so when its script does not load": there is no `metrics.js`. Replace `page.route("**/metrics.js", (route) => route.abort())` with a route on `**/_app/immutable/**/*.js` that fetches each response and aborts the ones whose body contains `Show chart` (only the Metrics route ships that string), fulfilling the rest. Playwright routing bypasses the HTTP cache, so chunks loaded on `/` are fetched again. The expected text can stay: `filter({ hasText })` with a string is a case-insensitive substring match, so it matches "The Metrics page did not load. Reload the page, then try again."; update its capital M for readability.
+2. "the empty Tag value is named as shown and its pressed state meets AA in the dark theme": the expected colours move to the design-system tokens, dark theme: `["rgb(228, 230, 235)", "rgb(161, 167, 180)", "rgb(28, 29, 36)"]` (`--color-text`, `--color-text-muted`, `--color-panel`; 13.45:1 and 6.96:1), replacing the old accent `#8ab4f8`, muted `#a6adb8` and ground `#121418`. This holds only if neither the button nor its row has a hover or pressed fill (see "Metric list and Tags").
+
+New tests (ADR 0020), with `page.route` fakes for `/api/metrics/names` and `/api/metrics/query`, so the seed does not change: the several-units note and no unit anywhere; the several-kinds note with the unit kept; a truncated list whose last name is charted shows neither; Back after a metric-list link restores the previous chart and focuses the `<h1>`; the layout criteria below.
+
+### Affected surfaces
+
+Hints for the architect: `src/routes/+layout.svelte` (nav hrefs from the published range), the Logs route (publish its range on field change), the Metrics route (`src/routes/metrics/+page.svelte`, today an `EmptyPage`), a new `src/routes/+error.svelte`, the shared uPlot chart component in `src/lib/` (#87 decision 6) with the legend, slot classes and data table, Metrics helpers next to `src/lib/logs.js` (range, attribute parsing, `post`, `failure`, `rangeParams` reuse), `app.css` for the chart tokens, `e2e/tests/metrics.spec.js`, `e2e/playwright.config.js`.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
+
+1. Layout: toolbar at x 212, y 12, at least 44 tall, holding the `<h1>`, Metric, Aggregation, Time range and Show chart; the options panel, metric list panel, chart panel and tags panel follow in that order, 8 apart, full work-area width. No element inside `<main>` has both a non-`visible` overflow and `scrollHeight > clientHeight`; the document scrolls.
+2. Chart: 320 tall at 1280, 240 tall at 390 x 844 and 320 x 640; as wide as the chart panel's content box; redrawn at the new width after a resize.
+3. Legend rows at least 24 tall (44 with a coarse pointer); each checkbox's accessible name is "{group} {value}"; each sample carries `slot-N` and has no `style` attribute.
+4. Slot classes: legend sample N computes a top border colour equal to `--color-series-N` and style solid, dashed or dotted per the slot table, in light and dark.
+5. 320 px and 200% zoom on 1280: `document.documentElement.scrollWidth <= innerWidth` with a 100-character group name, a 200-character metric name and a 200-character tag value; the data table scrolls inside `.table-scroll`.
+6. #78: a name with entries in units `By` and `KiBy` shows "{name} is stored with several units: By, KiBy. The chart shows no unit and does not convert values." above the chart; no legend, readout or table value ends in a unit. One unit and two kinds shows the unit line and the kinds note. A truncated list whose last name is charted shows neither unit nor note.
+7. Back after following a metric-list link restores the previous URL's fields and chart, and `document.activeElement` is the `<h1>`.
+8. A failed Metrics route chunk shows the shell, `<h1>` "Metrics" and the focused status "The Metrics page did not load. Reload the page, then try again."
+9. Tag value buttons: no background colour other than transparent in rest, hover and pressed, light and dark; pressed is bold with no underline.
+10. `metrics.spec.js` passes with only the selector edits and the two edits above, in Chromium and Firefox.
+11. Keyboard only: the focus order above, a visible ring on every stop.
+12. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+
+### Open questions
+
+None blocking.
+
+1. The "truncated" rule treats only the last listed name as uncertain. If the PO prefers to drop the unit for every name whenever the list is truncated, change the second row of the #78 table; it costs units on large installs.
 
 ## What the API gives us
 

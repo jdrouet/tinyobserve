@@ -2,7 +2,7 @@
   import "../app.css";
   import { onMount, tick } from "svelte";
   import { page } from "$app/state";
-  import { check, session, signIn, signOut } from "../lib/session.svelte.js";
+  import { check, nav, session, signIn, signOut } from "../lib/session.svelte.js";
 
   let { children } = $props();
 
@@ -114,7 +114,11 @@
   {#if session.view === "shell"}
     <nav class="shell-nav" aria-label="Pages">
       {#each pages as [href, label]}
-        <a {href} aria-current={page.url.pathname === href ? "page" : undefined}>{label}</a>
+        {@const here = page.url.pathname === href}
+        <a
+          href={nav.range && !here && href !== "/dashboards" ? `${href}?${nav.range}` : href}
+          aria-current={here ? "page" : undefined}>{label}</a
+        >
       {/each}
     </nav>
     <button type="button" class="button-chrome" aria-busy={signingOut ? "true" : undefined} onclick={leave}>

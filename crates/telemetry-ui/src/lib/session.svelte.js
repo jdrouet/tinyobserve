@@ -1,7 +1,12 @@
+import { parseExact } from "./logs.js";
+
 const FLAG = "tinyobserve.signedIn";
 const ENDED = "Your session has ended. Enter the token again.";
 
 export const session = $state({ view: "checking", notice: "", failure: "network", generation: 0 });
+
+// The current page's time range as a query string, carried by the links to the other pages.
+export const nav = $state({ range: "" });
 
 // Blocked storage reads as absent.
 function flag(value) {
@@ -114,4 +119,35 @@ export async function post(path, body, signal, expired) {
     return null;
   }
   return response;
+}
+
+function pause(ms, signal) {
+  return new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
+  });
+}
+
+// Resolves to {data}, {error: {status, message}}, or null when aborted or the session changed.
+// One 503 is retried after its Retry-After, capped at 5 s.
+export async function request(path, text, signal, expired) {
+  const started = session.generation;
+  const stale = () => signal.aborted || session.generation !== started;
+  const send = () => post(path, text, signal, expired);
+  try {
+    let response = await send();
+    if (stale()) return null;
+    if (response?.status === 503) {
+      await pause(Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000, signal);
+      response = stale() ? null : await send();
+    }
+    if (!response || stale()) return null;
+    const result = response.ok
+      ? { data: parseExact(await response.text()) }
+      : { error: { status: response.status, message: await response.json().then((b) => b?.error || "", () => "") } };
+    return stale() ? null : result;
+  } catch (e) {
+    if (!stale()) throw e;
+    return null;
+  }
 }

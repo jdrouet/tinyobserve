@@ -568,6 +568,15 @@ test("a server that stays busy gets one retry and then an error with its sentenc
   expect(posts).toHaveLength(2);
 });
 
+test("a 500 whose JSON body is null shows the server-error sentence", async ({ page }) => {
+  await page.route("**/api/logs/search", (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: "null" }),
+  );
+  await signIn(page, "/?text=order");
+  await expect(failed(page)).toBeVisible();
+  await expect(page.getByText("The server could not run the search. Check the tinyobserve logs, then try again.")).toBeVisible();
+});
+
 test("a failed search clears the list, says why and recovers on Try again", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page, "/?text=order");
@@ -698,9 +707,26 @@ for (const again of [false, true]) {
       open();
     }
     await expect(page.getByRole("heading", { name: "Metrics", level: 1 })).toBeVisible();
-    await expect(page).toHaveURL(/\/metrics$/);
+    await expect(page).toHaveURL(/\/metrics\?range=1h$/);
   });
 }
+
+test("the time range carries into the other pages' links", async ({ page }) => {
+  await signIn(page, "/");
+  const link = (name) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true });
+  const hrefs = () => Promise.all(["Logs", "Metrics", "Traces", "Dashboards"].map((name) => link(name).getAttribute("href")));
+
+  await field(page, "Time range").selectOption("6h");
+  await expect(link("Metrics")).toHaveAttribute("href", "/metrics?range=6h");
+  expect(await hrefs()).toEqual(["/", "/metrics?range=6h", "/traces?range=6h", "/dashboards"]);
+
+  await field(page, "Time range").selectOption("custom");
+  await field(page, "From").fill("2026-01-02T10:00:00");
+  await field(page, "To").fill("2026-01-02T11:00:00");
+  const query = "range=custom&from=2026-01-02T10%3A00&to=2026-01-02T11%3A00";
+  await expect(link("Metrics")).toHaveAttribute("href", `/metrics?${query}`);
+  expect(await hrefs()).toEqual(["/", `/metrics?${query}`, `/traces?${query}`, "/dashboards"]);
+});
 
 test("5,000 rows stop the paging with a note", async ({ page }) => {
   await page.route("**/api/logs/search", async (route) => {

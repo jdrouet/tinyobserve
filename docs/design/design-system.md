@@ -2,6 +2,8 @@
 
 Note: round 3 (2026-12-06) replaced the round-2 look with the observability console direction the PO chose on #461. Rounds 1 and 2 are superseded; their tokens are mapped in "Tokens from older specs".
 
+Note: #463 (2026-12-06) re-specifies `--chart-height` at the `60rem` breakpoint and adds `--chart-sample-w` and the legend slot classes; `metrics-page.md` has the page.
+
 Note: #462 (2026-12-06) builds the Logs panels at parity with today's Logs page (PO decision on #462). Facet value rows with counts wait for #470 and the histogram strip for #471. Page panels below says what #462 builds; `logs-page.md` has the page.
 
 The visual system of the SvelteKit web UI (ADR 0033, #87, #461). Every page uses these tokens, components and rules. A raw color, size, spacing or duration value in a rule is a defect: add a token here first.
@@ -204,6 +206,9 @@ The spacing scale is a 4 px grid.
 | `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#471; unused until then) |
 | `--rows-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr)` | Desktop columns of the Logs row table: time, level, service, message. Used on an element whose font is `--font-mono` `--text-sm`, so `23ch` is 23 mono characters (#462) |
 | `--panes-min-h` | `20rem` (320) | Minimum height of the Logs page on desktop, so a short window scrolls the document instead of crushing the panels (#462) |
+| `--chart-height` | `15rem` (240); `20rem` (320) from `60rem` up | Plot height of a chart (#463) |
+| `--chart-line` | `2px` | Chart line width, and the top border of a legend sample (#463) |
+| `--chart-sample-w` | `1.5rem` (24) | Width of a legend line sample (#463) |
 | `--card-max` | `22.5rem` (360) | Sign-in panel width |
 | `--measure` | `40rem` | Maximum width of prose (notices, empty states, intro text) |
 | `--dot-size` | `0.4375rem` (7) | Severity and state dot diameter |
@@ -218,7 +223,7 @@ The spacing scale is a 4 px grid.
 
 Data pages use the full width of the work area: there is no maximum content width. Prose keeps `--measure`.
 
-The page-specific tokens of the old system keep their names and values until each page story re-specifies them: `--chart-height` (`15rem`, `20rem` from `48rem` up), `--chart-line` (`2px`), `--bar-height` (`0.5rem`), `--bar-min` (`2px`), `--indent` (`0.75rem`), `--indent-cap` (`4`, `16` from `48rem` up).
+The page-specific tokens of the old system keep their names and values until each page story re-specifies them: `--bar-height` (`0.5rem`), `--bar-min` (`2px`), `--indent` (`0.75rem`), `--indent-cap` (`4`, `16` from `48rem` up).
 
 No gradients. Depth comes from the ground-to-panel step, the hairline and `--shadow-panel`.
 
@@ -352,6 +357,7 @@ x: 0        200 212                                                      W-12  W
 - Sidebar (`.shell-header`): `position: fixed`, `inset-block: 0`, `inset-inline-start: 0`, width `--sidebar-w`, `--color-chrome`, `display: flex; flex-direction: column`, padding `--space-3` block and `--space-2` inline, `overflow-y: auto`. No border: the slate against the ground is the edge in both themes.
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
+- Nav hrefs (#463): a link to another page carries the current page's time range query (`range`, plus `from` and `to` for Custom); the current page's link and Dashboards stay bare. `aria-current` compares the path only.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
 - Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page that needs panels with their own scroll (Logs, #462) gives its own wrapper a height; see Page panels.
 - At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
@@ -484,7 +490,7 @@ The rows are a list of buttons, not a `<table>`: each row must be one focus stop
 
 Constraints for the page stories, not page designs.
 
-- **Metrics**: toolbar holds the metric field, aggregation, time range and the primary button. The chart is a panel; lines in `--color-series-1` to `-8` at `--chart-line`, grid `--color-grid`, axis text `--text-xs` `--color-text-muted` with tabular figures. uPlot comes from npm inside a Svelte component; its stylesheet is a file, never injected. Legend and value table are row tables.
+- **Metrics**: toolbar holds the metric field, aggregation, time range and the primary button. The chart is a panel; lines in `--color-series-1` to `-8` at `--chart-line`, grid `--color-grid`, axis text `--text-xs` `--color-text-muted` with tabular figures. uPlot comes from npm inside a Svelte component; its stylesheet is a file, never injected. Legend and value table are row tables. A legend sample shows its series through a class, `.slot-1` to `.slot-8`: colour `--color-series-N`, solid, dashed or dotted by slot, never an inline style (#463, `metrics-page.md`).
 - **Traces**: results are a row table. The waterfall is a panel; bars are `--bar-height` tall in `--color-series-1` (not the accent), error spans in `--color-sev-error` and marked with the ERROR severity word. The span detail reuses the detail panel.
 - **Dashboards**: Panels are `.panel` in a grid with `--space-2` gaps, one column on phones. Panel titles are column labels. Value tiles use `--text-value` in `--font-mono` and a state dot with a word.
 
