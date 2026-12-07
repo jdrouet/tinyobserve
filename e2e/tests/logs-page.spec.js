@@ -152,6 +152,24 @@ test("phone filters are a disclosure, closed by default and always open when wid
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("an open the reader did not make is not kept as the phone choice", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  // The wide layout's open can reach its toggle event after the viewport is phone again (#486).
+  await page.locator("aside.filters details").evaluate(
+    (details) =>
+      new Promise((resolve) => {
+        details.addEventListener("toggle", resolve, { once: true });
+        details.open = true;
+      }),
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(field(page, "Service")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(field(page, "Service")).toBeHidden();
+});
+
 test("a URL filter opens the phone panel and counts it, and a bad attribute opens it again", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, "/?service=checkout&severity=error&attr=ratio%3D1");
