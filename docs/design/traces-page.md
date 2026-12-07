@@ -4,7 +4,7 @@ Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file n
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.
 
-Note: #464 (2026-12-07) rebuilds this page in the SvelteKit UI at parity. The section "#464: the Traces page in the SvelteKit UI" is the current spec. It replaces the "Layout" sketches, the header and nav, the results row markup, the trace view layout, the selected-row look, the bar colour, the waterfall tokens and the focus order; the API, flow, URL and hash rules, waterfall rules, span details content, fields, checks, states and copy still hold.
+Note: #464 (2026-12-07) rebuilds this page in the SvelteKit UI at parity. The section "#464: the Traces page in the SvelteKit UI" is the current spec. It replaces the "Layout" sketches, the header and nav, the results row markup, the trace view layout, the selected-row look, the bar colour, the waterfall tokens and the focus order; its "Routes and history" replaces the hash routing of today's page everywhere below; the API, flow, filter URL rules, waterfall rules, span details content, fields, checks, states and copy still hold.
 
 Design spec for story #18, "See a trace as a waterfall in the web page". It uses the tokens, components and rules in `README.md` and reuses the sign-in, header, nav, filter form, status line, notice, error panel, severity badge and detail groups of `logs-page.md` and `metrics-page.md`. Anything not said here works as on the logs page.
 
@@ -18,7 +18,7 @@ Parity with today's page (#18) in the look of `design-system.md`. No new behavio
 
 ### What carries over unchanged
 
-"What the API gives us", "Flow", the URL and hash rules of "Navigation, URL and the shared time range" (query string for filters, `#trace=…&span=…` for the open trace, Back and Forward through the hash, `replaceState` on span selection, "Back to results"), "Waterfall rules" (tree, time axis, durations, 500-span collapse, lazy branch rows, selection), the content of "Span details panel", "Incomplete and truncated traces", "Fields" and "Client-side checks", all state and error copy, "Accessibility" (tree semantics, roving tabindex, keys, accessible names, focus moves), and stale-response handling (a replaced search or trace request is ignored, as `traces.spec.js` checks). Session ended: as Logs (#462), sign-in re-runs what the page was doing with the values the user had: the search, or opening the trace in the hash.
+"What the API gives us", "Flow", the filter rules of "Navigation, URL and the shared time range" (query string for filters, the shared range), "Waterfall rules" (tree, time axis, durations, 500-span collapse, lazy branch rows, selection), the content of "Span details panel", "Incomplete and truncated traces", "Fields" and "Client-side checks", all state and error copy, "Accessibility" (tree semantics, roving tabindex, keys, accessible names, focus moves), and stale-response handling (a replaced search or trace request is ignored, as `traces.spec.js` checks). Session ended: as Logs (#462), sign-in re-runs what the page was doing with the values the user had: the search, or opening the trace of the route.
 
 Changes from the sections below: the shell, toolbar and panels of `design-system.md`; every `48rem` and `56rem` breakpoint becomes `60rem`; the filters move into the toolbar and an options panel; the span details panel is a fixed-width sticky column; selection, bar colour and token names follow `design-system.md` ("Tokens from older specs").
 
@@ -42,16 +42,60 @@ One `<form class="traces" novalidate>` wraps the toolbar and the options panel, 
 - Checkbox field: `<label class="check"><input type="checkbox" name="errors"> Only traces with errors</label>`, `display: flex; align-items: center; gap: var(--space-2)`, `min-height: var(--control-h)`, `--text-md`. The native checkbox takes `accent-color` from `:root`. On desktop the label row is offset by one field-label line (`margin-block-start: calc(var(--text-sm) * var(--leading) + var(--space-1))`), so it lines up with the inputs. On phones there is no offset.
 - More filters opens by itself on load when the URL has `attr` or `qattr`, and when a failed check on Attributes moves focus there. Its summary reads "More filters" or "More filters (N active)", one per attribute line. It uses the shared summary rule of `metrics-page.md` (#463: `min-height: var(--control-h)`, `--weight-medium`, native marker, `cursor: pointer`). This spec sets no `display` value for `summary`.
 
-### Two views, one route
+### Routes and history
 
-The results view and the trace view are both rendered; the one the hash does not name is `hidden`. Hiding instead of removing keeps the result list, its loaded pages and the link that opened a trace, so Back restores the list without a request and focus can return to that link.
+Decided by the PO on #464 (decision 2 of the plan): an open trace is its own route. This replaces the hash routing of today's page everywhere in this spec. Old `#trace=` links keep working through a redirect.
 
-| Region | Results view | Trace view |
+| Route | View | Query string |
 |---|---|---|
-| Toolbar (`.page-head`) | `<h1 tabindex="-1">Traces</h1>`, Range fields, Search | `<h1>` and "Back to results" (secondary button, right after the `<h1>`); Range fields and Search are `hidden` |
-| Options panel | shown | `hidden` |
-| Results panel | shown | `hidden` |
-| Trace panel, waterfall panel, span details panel | `hidden` | shown |
+| `/traces` | Results | The search filters: `range`, `from`, `to`, `service`, `operation`, `min_ms`, `attr`, `qattr`, `errors` (as "Navigation, URL and the shared time range") |
+| `/traces/<trace id>` | Trace | The same filters, unchanged, plus an optional `span=<16 hex>` |
+
+- Trace ID in the path: 32 hex characters, upper case accepted and shown in lower case; the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel with no request. `/traces/<id>/<more>` is the app's not-found page (`+error.svelte`). The server serves the app for `/traces/<one segment>`; `/traces/` stays rejected.
+- Span carrier: `?span=<16 hex>`, not a hash. The query keeps the URL to one format, the shared URL guard (#474) ignores links that carry a hash, and a hash would collide with the old-link redirect.
+- The filters ride along on the trace route so "Back to results" can rebuild the results URL, and the nav links keep the range, as today. The trace route renders no Range fields and no filters; it only passes the query on.
+- Opening a result: each row is a link to `/traces/<id>?<the results query>`, a push navigation. Middle-click and "open in new tab" work.
+- Selecting a span (click, tap, arrow keys) writes `span=` with a shallow replace through the #474 guard: no navigation, no history entry, no focus or scroll reset. The URL gets `span=` only when the operator selects a span, not for the default selection on load.
+- A link in "Links (N)" goes to `/traces/<linked id>?<filters>&span=<span id>`, a push. For the current trace it only selects the span: no request.
+- Back and Forward between two entries of the same trace (only `span` differs) select that span with no request.
+- The results route and the trace route are two route ids. The #474 guard compares route ids, not pathnames, once `/traces/[id]` exists.
+
+Old links. Whenever a Traces URL (results or trace route) holds a hash whose parameters include `trace`, the page replaces the entry (no push, so Back does not land on the redirect) with `/traces/<trace value, lower case>?<current query without span>[&span=<hash span>]`. It is a URL rewrite with no request, so it also runs before sign-in.
+
+- `trace=` with a value that is not 32 hex: redirected as is (URL-encoded); the trace route shows the malformed-ID panel.
+- `trace=` empty: the hash is dropped with a replace and the results view shows; an empty value names no trace. Today's page showed the malformed panel for it; no link produces one.
+- A hash without `trace` (for example `#span=…`) is ignored.
+
+The results list survives a trip to a trace. Returning to `/traces` by Back, Forward or "Back to results" with the query string the list was loaded for shows that list, loaded pages and footer state included, with no request. A reload, a new search, or arriving by a nav link loads afresh.
+
+"Back to results" (secondary button in the trace toolbar):
+
+- When the history entry before this one is the results view (the trace was opened from a result link, or reached by Forward from the results), it calls `history.back()`. A span replace or an old-link redirect on the trace route keeps that; a push to another trace (a link in "Links") or a reload loses it.
+- Otherwise it navigates (push) to `/traces?<current query without span>` and the search runs.
+
+Focus and scroll after each navigation. SvelteKit resets focus and scroll on every navigation; the page then moves focus as follows. Selecting a span is not a navigation, so nothing is reset.
+
+| Navigation | Focus | Document scroll |
+|---|---|---|
+| Results to a trace (result link), a trace to another trace (Links link, Back, Forward), direct load or reload of `/traces/<id>` | While loading: SvelteKit's default. After the reply: the trace `<h2>`, or the selected row when `span=` names a span of the trace; on an error, the error panel heading. After a sign-in, the same once the trace loads | Top; a selected row from `span=` is scrolled into view (`block: nearest`) |
+| Old-link redirect | As a direct load of the target | As a direct load |
+| Trace to results, list kept (Back, or "Back to results" with `history.back()`) | The result link that opened the trace when it is still in the list, otherwise the `<h1>` | SvelteKit restores the entry's position; focusing the link scrolls only if it is out of view |
+| Trace to results, new search ("Back to results" fallback) | The `<h1>` | Top |
+| Results to results, only the query differs (Back, Forward) | The `<h1>` (as Metrics) | SvelteKit restores |
+| Span selected in place (click, tap, arrow keys) | Unchanged: the row, or the details heading on Enter, Space or a tap below 60rem | Unchanged; the selected row is scrolled into view (`block: nearest`); the span details panel's `scrollTop` resets to 0 |
+| Span changed by a push or by Back or Forward within the same trace | The selected row | As SvelteKit leaves it; the selected row is scrolled into view (`block: nearest`); details `scrollTop` 0 |
+
+Scroll owner: the document in both views at every width. The one exception is the span details panel from 60rem up, which scrolls its own content ("Layout and scroll").
+
+Regions per route:
+
+| Region | `/traces` | `/traces/<id>` |
+|---|---|---|
+| Toolbar (`.page-head`) | `<h1 tabindex="-1">Traces</h1>`, Range fields, Search | `<h1 tabindex="-1">Traces</h1>`, then "Back to results" (secondary button) |
+| Options panel, results panel | shown | not rendered |
+| Trace panel, waterfall panel, span details panel | not rendered | shown |
+
+The nav marks "Traces" current (`aria-current="page"`) on both routes. Both routes publish the `range`, `from` and `to` of their query to the nav links; the trace ID and `span` never appear in a nav link.
 
 ### Layout and scroll
 
@@ -65,7 +109,7 @@ The page uses document scroll in both views, as Metrics does. It sets no fixed h
 
 - No element scrolls sideways at any width, at 200% zoom or with 200% text. There is no `.table-scroll` on this page.
 - Selecting another span resets the details panel's `scrollTop` to 0.
-- Opening a trace scrolls the document to the top (the trace heading takes focus). Back to results returns focus to the link that opened the trace, which scrolls it into view.
+- Scroll and focus on each navigation: the table in "Routes and history".
 
 Desktop, 1280 px, results:
 
@@ -128,14 +172,14 @@ The span details panel must stay a `<section>` named by its heading: `traces.spe
 
 ### Results rows
 
-A row table (`design-system.md`), but each row is a link, because opening a result is a hash link (Back and Forward, middle-click and "open in new tab" work).
+A row table (`design-system.md`), but each row is a link, because opening a result is a navigation to `/traces/<id>` (Back and Forward, middle-click and "open in new tab" work).
 
 ```html
 <section class="panel rows-panel" aria-label="Results">
   <p class="status" role="status">Showing 50 traces, newest first. Times are in Europe/Paris.</p>
   <div class="rows-head" aria-hidden="true"><span class="label">Time</span><span class="label">Status</span><span class="label">Service</span><span class="label">Root span</span><span class="label">Duration</span><span class="label">Spans</span></div>
   <ol class="traces" aria-label="Traces, newest first">
-    <li><a class="trace-row" href="#trace=…"><time datetime="…">2026-11-29 14:03:27.512</time><span class="sev sev-error">ERROR</span><span class="svc">timonier</span><span class="tname">GET /cart</span><span class="dur">620 ms</span><span class="spans">12 spans</span></a></li>
+    <li><a class="trace-row" href="/traces/…?range=…"><time datetime="…">2026-11-29 14:03:27.512</time><span class="sev sev-error">ERROR</span><span class="svc">timonier</span><span class="tname">GET /cart</span><span class="dur">620 ms</span><span class="spans">12 spans</span></a></li>
   </ol>
   [list footer: Load older traces / end note / error panel]
 </section>
@@ -163,7 +207,7 @@ Content, in order: the `<h2 id="trace-title" tabindex="-1">`, the meta line, the
 - Trace ID line: "Trace ID" in `--text-sm` `--color-text-muted`, a space, the ID in `--font-mono` `--text-sm` `--color-text`, `overflow-wrap: anywhere`. Selectable text.
 - Notices: `.notice` blocks with an `<h3>` heading (they sit under the trace `<h2>`), truncated first, stacked with gap `--space-2`, at most `--measure` wide.
 - Status line: the trace view's only `role="status"`, `--text-sm` `--color-text-muted`.
-- Error states: the title, meta and ID lines are not rendered; the `.error-panel` with `<h2 tabindex="-1">` "Can't open the trace", its sentence and, where "States" says so, "Try again" sits in the panel, then the status line. "Back to results" stays in the toolbar, so the `404` and malformed-hash panels need no button of their own.
+- Error states: the title, meta and ID lines are not rendered; the `.error-panel` with `<h2 tabindex="-1">` "Can't open the trace", its sentence and, where "States" says so, "Try again" sits in the panel, then the status line. "Back to results" stays in the toolbar, so the `404` and malformed-ID panels need no button of their own.
 - Panel layout: a flex column, gap `--space-2`.
 
 ### Waterfall panel
@@ -210,7 +254,7 @@ Focus order, trace view: the shell, Back to results, (Try again), (Expand all), 
 - The shell's "Skip to content" replaces "Skip to results".
 - Headings: `<h1>` "Traces" in the toolbar (visible; replaces the visually hidden one); `<h2>` for the trace title, the empty notice and both error panels; `<h3>` for the trace notices, the span title and the detail groups; `<h4>` inside events and links.
 - Titles: "Traces · tinyobserve"; with a trace open, "Trace GET /cart · tinyobserve" (or the first 8 hex characters).
-- After Back or Forward changes only the query string (not the hash), focus moves to the `<h1>`, as on Metrics.
+- Focus after each navigation: the table in "Routes and history".
 
 ### Responsive
 
@@ -229,13 +273,15 @@ As in "Copy", except: "Skip to results" is gone. New: the column labels "Time", 
 
 A possible edit that is not a selector edit, to name in the PR if it is needed: "a Traces search replaced by a newer one shows no stale error" fails call 1 (`calls++ === 1`). If today's page sends a search before sign-in, as today's Logs page did, the first search after sign-in is call 0 in the new shell, and the counter moves as in the #462 Logs fixtures. The implementer checks which call the fixture means.
 
+The spec opens traces with old links (`/traces#trace=…&span=…`) and sets `location.hash` on an open trace; both go through the old-link redirect, so those lines need no edit.
+
 `pages.spec.js` ("Traces page opens signed in without a script error") keeps passing: the `<h1>` "Traces" is level 1 and visible.
 
-New tests (ADR 0020) cover the scroll contract, the sticky details panel, the 320 px layout, the bar geometry and the nav range rule; see the criteria below.
+New tests (ADR 0020) cover the scroll contract, the sticky details panel, the 320 px layout, the bar geometry, the nav range rule, the route and redirect, and Back to results; see the criteria below.
 
 ### Affected surfaces
 
-Hints for the architect: the Traces route (`src/routes/traces/+page.svelte`, today an `EmptyPage`); new Traces components (results list, trace panel, waterfall tree, span details) and helpers next to `src/lib/logs.js` (reuse `rowTime`, `millis`, `utc`, `between`, `failure`, `parseAttrs`, `entries`, `realId` and the `request()` helper in `session.svelte.js`); a new shared `RangeFields` component in `src/lib/`, used by the Logs and Metrics routes too, with `.field-inline` and the toolbar hint and error rules moved from both routes into `app.css`; the shell nav range (`nav.range` cleared when a range page goes away); `app.css` for `--traces-columns`, `--bar-height`, `--bar-min`, `--indent` and `--indent-cap`; `e2e/tests/traces.spec.js`; `e2e/playwright.config.js`. The Logs "Open trace" link (`LogDetail.svelte`) already exists and does not change.
+Hints for the architect: the Traces routes (`src/routes/traces/+page.svelte`, today an `EmptyPage`, and a new `src/routes/traces/[id]/`); the server's asset paths (`lookup` in `telemetry-ui` `lib.rs` serves the app for `/traces/<one segment>`); the #474 guard in `src/lib/url.js` (compare route ids); the nav's current-page match (`/traces/…` marks Traces); new Traces components (results list, trace panel, waterfall tree, span details) and helpers next to `src/lib/logs.js` (reuse `rowTime`, `millis`, `utc`, `between`, `failure`, `parseAttrs`, `entries`, `realId` and the `request()` helper in `session.svelte.js`); a new shared `RangeFields` component in `src/lib/`, used by the Logs and Metrics routes too, with `.field-inline` and the toolbar hint and error rules moved from both routes into `app.css`; the shell nav range (`nav.range` cleared when a range page goes away); `app.css` for `--traces-columns`, `--bar-height`, `--bar-min`, `--indent` and `--indent-cap`; `e2e/tests/traces.spec.js`; `e2e/playwright.config.js`. The Logs "Open trace" link (`LogDetail.svelte`) moves to the new route form ("From a log to its trace"); the redirect still covers the old form.
 
 ### UI acceptance criteria
 
@@ -251,13 +297,15 @@ At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
 8. Indent at 320 px: a 30-level trace indents no further than level 4 and rows past it show `L<level>`; at 1280 the cap is 16.
 9. Axis: five tick labels at 1280, three at 320.
 10. Range fields: Logs and Metrics pass their existing layout criteria unchanged; the three pages render the same Time range markup (ids, labels, option text and order); the built CSS has one `.field-inline` rule set.
-11. Nav range: after choosing Last 6 hours on Traces, the Logs and Metrics links carry `range=6h` and the Traces link is bare; after following Dashboards, every nav link is bare; the trace hash never appears in a nav link.
-12. Trace view toolbar: "Back to results" follows the `<h1>`; Time range and Search are not visible; Back returns to the list with no search request and focus on the opening link.
+11. Nav range: after choosing Last 6 hours on Traces, the Logs and Metrics links carry `range=6h` and the Traces link is bare; after following Dashboards, every nav link is bare; on `/traces/<id>?range=6h&span=…` the Logs and Metrics links carry `range=6h` only.
+12. Trace view toolbar: "Back to results" follows the `<h1>`; Time range and Search are not rendered. After opening a result, both browser Back and "Back to results" return to the same list with no search request, focus on the opening link, and one history entry fewer; Forward reopens the trace. On a reloaded `/traces/<id>?range=6h`, "Back to results" goes to `/traces?range=6h` and searches.
 13. Span details: a region named after the selected span; selecting another span resets its scroll to the top.
 14. `traces.spec.js` passes with only selector edits (and the fixture counter, if needed), in Chromium and Firefox.
 15. Keyboard only: the focus orders above, a visible ring on every stop, the tree is one Tab stop.
 16. Targets: result rows and tree rows at least 24 tall (44 with a coarse pointer); the chevron slot at least 24 by 24.
 17. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+18. Routes: a result link's `href` is `/traces/<id>?<results query>`; selecting a span changes `span=` with no new history entry; `/traces#trace=<ID in upper case>&span=<id>` ends at `/traces/<id lower case>?span=<id>` with `history.length` unchanged, and Back leaves the page instead of reaching the hash URL; `/traces/xyz` shows the malformed-ID panel with no request; `#trace=` empty shows the results.
+19. Focus: each row of the focus table in "Routes and history" holds.
 
 ### Open questions
 
@@ -278,30 +326,26 @@ None blocking.
 ## Flow
 
 1. The operator follows "Traces" in the header nav, opens `/traces` directly, or follows "Open trace" from a log (see "From a log to its trace").
-2. Decision: the URL hash holds a trace (`#trace=…`).
+2. Decision: the route is `/traces/<trace id>` (an old `#trace=` link is redirected there first).
    - Yes: the page opens that trace at once (step 5). The search does not run yet.
-   - No: the page reads the filters from the query string and runs the search (step 3).
+   - No (`/traces`): the page reads the filters from the query string and runs the search (step 3).
 3. Results view. The operator changes the time range or filters and selects Search. The list is replaced and the URL query string updated. "Load older traces" fetches the next page.
-4. The operator selects a result. It is a link to `#trace=<id>`, so the browser adds a history entry and the page shows the trace view.
-5. Trace view. The page fetches the trace and draws the header, any notices and the waterfall. The root span (or the span named in the hash) is selected and its details show.
-6. The operator moves through the spans, collapses or expands branches, and selects a span to read its attributes, events and links. The hash records the selected span.
+4. The operator selects a result. It is a link to `/traces/<id>?<filters>`, so the browser adds a history entry and the page shows the trace view.
+5. Trace view. The page fetches the trace and draws the header, any notices and the waterfall. The root span (or the span named by `span=`) is selected and its details show.
+6. The operator moves through the spans, collapses or expands branches, and selects a span to read its attributes, events and links. The query's `span=` records the selected span.
 7. "Back to results" or the browser Back button returns to the results view with the list as it was. When the trace was opened from a link, the search runs then.
 8. Exits:
    - Success: traces listed; a trace drawn whole.
    - Partial: a trace that is `incomplete` or `truncated`, spans whose parent is missing, a page with no traces but a cursor, the 1,000-trace cap.
    - Empty: no trace matches.
-   - Blocked: a field error, an error panel (`404`, `503` after one retry, `500`, network, a malformed trace ID in the hash), or the sign-in view (`401`).
+   - Blocked: a field error, an error panel (`404`, `503` after one retry, `500`, network, a malformed trace ID in the route), or the sign-in view (`401`).
 
 ## Navigation, URL and the shared time range
 
-- The page lives at `/traces`, served with the same `index.html`. The script picks the view from `location.pathname`, as for `/metrics`.
-- The header nav gets a third link: "Logs", "Metrics", "Traces". Each page keeps the other two links' `href` set to `<path>?range=…[&from=…&to=…]`, as `metrics-page.md` describes. Only the time range is shared; the trace hash is never carried to another page.
+- The results live at `/traces` and an open trace at `/traces/<trace id>` ("Routes and history" in the #464 section).
+- The header nav gets a third link: "Logs", "Metrics", "Traces". Each page keeps the other two links' `href` set to `<path>?range=…[&from=…&to=…]`, as `metrics-page.md` describes. Only the time range is shared; the trace ID and `span` are never carried to another page.
 - Search filters live in the query string, written with `history.replaceState` after each successful search: `range`, `from`, `to` (shared), `service`, `operation`, `min_ms`, repeated `attr` (one `key=value` each, or `qattr` when the line starts with a double quote, as on logs), `errors=1`. Unknown or invalid values fall back to the defaults without an error.
-- The open trace lives in the hash: `#trace=<32 hex>` plus an optional `&span=<16 hex>`. Parse it with `URLSearchParams(location.hash.slice(1))`. Upper-case hex is accepted and shown in lower case.
-  - Opening a result is a normal link to the hash, so the browser pushes a history entry. Back and Forward fire `hashchange`; the page shows the view the hash names. No click handler is needed on result rows.
-  - Selecting a span rewrites the hash with `replaceState`, so a copied URL opens the same span without adding history entries.
-  - Why the hash and not the query string: the hash can change without a reload, keeps the result list in memory, gives Back for free, and leaves the query string for the search filters.
-- "Back to results": when the results view was shown earlier in this page load, it calls `history.back()`. Otherwise (the trace was opened from a link) it calls `history.pushState` with the URL minus the hash, shows the results view, and runs the search.
+- The open trace, the selected span (`span=`), the old-link redirect and "Back to results" are in "Routes and history".
 
 ## Layout
 
@@ -336,7 +380,7 @@ Same rules as `metrics-page.md`. The three links fit on the narrow nav row at 32
 ```
 
 - Form: the logs filter row. Widths: Time range `12rem`, Service `12rem`, Operation `flex: 1 1 14rem`, Min. duration `10rem`. The checkbox field sits on the last row next to Search. Custom From and To get their own row, as on logs. The logs "More filters" group (the attributes textarea) sits before Search, with the hint "One key=value per line, matched on one span. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on."
-- The list is an `<ol class="traces" aria-label="Traces, newest first">`. Each `<li>` holds one `<a href="#trace=<id>">`, a CSS grid with columns `[time] 23ch [status] 5ch [service] minmax(6rem, 12rem) [name] 1fr [duration] 8ch [spans] 9ch`, gap `--space-3`, padding `--space-2` `--space-3`, `min-height: var(--target)`, a 1 px `--color-border` line between rows. Service and name are cut with an ellipsis; duration and spans are right-aligned.
+- The list is an `<ol class="traces" aria-label="Traces, newest first">`. Each `<li>` holds one `<a href="/traces/<id>?<filters>">`, a CSS grid with columns `[time] 23ch [status] 5ch [service] minmax(6rem, 12rem) [name] 1fr [duration] 8ch [spans] 9ch`, gap `--space-3`, padding `--space-2` `--space-3`, `min-height: var(--target)`, a 1 px `--color-border` line between rows. Service and name are cut with an ellipsis; duration and spans are right-aligned.
 - Row links use `--color-text`, no underline. Hover: `--color-surface` background, as logs rows.
 
 ### Results view, narrow (below 48rem)
@@ -481,9 +525,9 @@ Format with 3 significant digits and the largest unit that keeps the number at 1
 - Indent cap: `--indent-cap` is 4 in the narrow layout and 16 in the wide layout, with `--indent` at `0.75rem`. At 320 px that leaves about 100 px for the name and service at the cap. Deeper rows keep the capped indent and show the `L<level>` label.
 - Collapse state is not stored. A new trace starts from the defaults above.
 
-### Selection and the hash
+### Selection and the URL
 
-- On load, the selected span is the one named by `span=` in the hash if it is in the trace, otherwise the first true root, otherwise the first row. Its ancestors are expanded and its row is scrolled into view.
+- On load, the selected span is the one named by `span=` in the query if it is in the trace, otherwise the first true root, otherwise the first row. Its ancestors are expanded and its row is scrolled into view.
 - When `span=` names a span that is not in the returned spans, the page selects the default span and the status line adds "The linked span is not in this trace."
 
 ## Span details panel
@@ -495,7 +539,7 @@ A `<section class="detail" aria-labelledby="span-title">` with `--color-surface`
 3. "Span": Service; Status ("Unset", "OK", or "Error", then `status_message` after ": " when present); Kind (0 "Unspecified", 1 "Internal", 2 "Server", 3 "Client", 4 "Producer", 5 "Consumer", other numbers as the number); Start (local full time, then the UTC ISO time with nanoseconds, as logs "Time"); Offset ("120 ms after the trace start"); Duration; Span ID; Parent span ID (the ID, then " (not stored)" for an orphan; "None" for a root); Trace state (omitted when empty); Flags (omitted when 0); Scope (omitted when both parts are empty).
 4. "Span attributes", "Resource attributes".
 5. "Events (N)": an `<ol>` in time order. Each item: a line with the offset from the span start (`+12.3 ms`) and the event name in `--font-mono`, then the event attributes as a `<dl>`. "None" when there are no events.
-6. "Links (N)": an `<ol>`. Each item: "Trace ID" as a link to `#trace=<id>&span=<span id>` (for the current trace too, which then only selects the span), "Span ID", trace state when set, and the attributes. "None" when there are no links.
+6. "Links (N)": an `<ol>`. Each item: "Trace ID" as a link to `/traces/<id>?<filters>&span=<span id>` (for the current trace too, which then only selects the span), "Span ID", trace state when set, and the attributes. "None" when there are no links.
 
 All values are selectable text.
 
@@ -512,7 +556,7 @@ With `root: null`, the trace title is "Trace without a root span" and the meta l
 
 ## From a log to its trace
 
-On the logs page, in an expanded row's "Details" group, the "Trace ID" value is followed by a space and a link "Open trace" to `/traces?range=<logs range params>#trace=<trace_id>&span=<span_id>` (`&span=` only when the log has a span ID). It is a plain link: middle-click and "open in new tab" work. The ID text stays plain so it can still be selected and copied. The link is only added when `trace_id` is 32 hex characters and not all zeros.
+On the logs page, in an expanded row's "Details" group, the "Trace ID" value is followed by a space and a link "Open trace" to `/traces/<trace_id>?<logs range params>&span=<span_id>` (`&span=` only when the log has a span ID). Links in the old form `/traces?…#trace=…` still work through the redirect. It is a plain link: middle-click and "open in new tab" work. The ID text stays plain so it can still be selected and copied. The link is only added when `trace_id` is 32 hex characters and not all zeros.
 
 ## Fields
 
@@ -532,7 +576,7 @@ The search sends `limit: 50`. The page keeps at most 1,000 traces loaded, as log
 |---|---|---|
 | Range checks | From, To | Same messages as logs |
 | Min. duration not a number, or negative | Min. duration (ms) | "Error: Enter a duration in milliseconds, 0 or more." |
-| Hash `trace=` not 32 hex characters | none (error panel) | See "Error copy" |
+| Trace ID in the route not 32 hex characters | none (error panel) | See "Error copy" |
 
 ## States
 
@@ -551,19 +595,19 @@ The search sends `limit: 50`. The page keeps at most 1,000 traces loaded, as log
 | Field error | Field error, `aria-invalid`, no request | unchanged | first invalid field |
 | `503` | Retried once after `Retry-After` (the `post` helper). Then the error panel. | "Searching…" during the retry | panel heading |
 | `400`, `500`, network | Error panel "The search did not work", sentence, "Try again". List cleared (new search) or kept (load older), as logs. | "The search did not work." | panel heading, or the retry button for load older |
-| `401` | Sign-in view, "Your session has ended. Enter the token again." After sign-in, the page reruns what it was doing: the search, or opening the trace in the hash. | | token input |
+| `401` | Sign-in view, "Your session has ended. Enter the token again." After sign-in, the page reruns what it was doing: the search, or opening the trace of the route. | | token input |
 
 ### Trace view
 
 | State | What the operator sees | Status line | Focus |
 |---|---|---|---|
-| Loading | "Back to results" and the title "Loading trace" (the previous trace's header and waterfall are removed) | "Loading trace…" | unchanged |
-| Loaded | Header, notices, axis, waterfall, details of the selected span | "12 spans. Times are in Europe/Paris." | the trace `<h2>`, or the selected row when the hash named a span |
+| Loading | "Back to results" and the title "Loading trace" (the previous trace's header and waterfall are removed) | "Loading trace…" | SvelteKit's default after the navigation; unchanged when only Try again reloads |
+| Loaded | Header, notices, axis, waterfall, details of the selected span | "12 spans. Times are in Europe/Paris." | the trace `<h2>`, or the selected row when `span=` named a span |
 | Loaded, more than 500 spans | As loaded, deeper levels collapsed, "Expand all" shown | "2,400 spans. Levels 3 and deeper are collapsed. Times are in Europe/Paris." | as loaded |
 | Partial: incomplete, truncated, orphans | Notices, "(parent missing)" rows | as loaded; when truncated: "Showing 10,000 of 12,345 spans. …" | as loaded |
 | Linked span missing | Default span selected | adds "The linked span is not in this trace." | as loaded |
 | `404` | Error panel "Can't open the trace" / not-found sentence, and "Back to results" (no Try again) | "The trace did not load." | panel heading |
-| Malformed `trace=` in the hash | Same panel with the invalid-link sentence; no request | "The trace did not load." | panel heading |
+| Malformed trace ID in the route | Same panel with the invalid-link sentence; no request | "The trace did not load." | panel heading |
 | `503` | Retried once, then the panel with the busy sentence and "Try again" | "Loading trace…" during the retry | panel heading |
 | `400`, `500`, network | Panel with the sentence and "Try again" | "The trace did not load." | panel heading |
 | `401` | Sign-in view, then the trace reopens | | token input |
@@ -577,7 +621,7 @@ Panel heading: "The search did not work" (results), "Can't open the trace" (trac
 | Cause | Sentence |
 |---|---|
 | `404` | "No spans are stored for this trace ID. It may be older than the retention period, or the ID may be wrong." |
-| Malformed hash | "This link does not hold a valid trace ID. A trace ID is 32 hexadecimal characters." |
+| Malformed trace ID | "This link does not hold a valid trace ID. A trace ID is 32 hexadecimal characters." |
 | `503` `search timed out` | Logs sentence: "The search took too long. Try a shorter time range or add a filter." |
 | `503` `query timed out`, `storage read timed out` (trace view) | "Opening the trace took too long. Try again in a moment." |
 | `503` `storage read timed out` (search) | The logs timeout sentence. |
@@ -607,7 +651,7 @@ A single-select ARIA tree, not a treegrid: each row is one item with no separate
   - Right: on a collapsed row, expand; on an expanded row, move to its first child; on a leaf, nothing.
   - Left: on an expanded row, collapse; otherwise move to the parent row.
   - Home / End: first / last visible row.
-  - Selection follows focus: moving to a row selects it, updates the details panel and the hash. The panel is not a live region, so arrowing does not flood a screen reader.
+  - Selection follows focus: moving to a row selects it, updates the details panel and the `span=` of the URL. The panel is not a live region, so arrowing does not flood a screen reader.
   - Enter or Space: move focus to the details heading (`#span-title`). "Back to the waterfall" returns focus to the selected row.
 - Accessible name of a row: its line 1 text in visual order, plus visually hidden text for the offset. For example: "ERROR SELECT carts postgres 410 ms, starts at 120 ms". An orphan: "(parent missing) render 80 ms, starts at 500 ms". The bar line, the chevron and the depth label are `aria-hidden="true"`.
 - Collapsing a branch that holds the focused row is impossible from the keyboard (Left on an expanded row keeps focus on it). With a pointer, collapsing a branch that holds the selected row selects the collapsed row.
@@ -616,7 +660,7 @@ A single-select ARIA tree, not a treegrid: each row is one item with no separate
 
 - `<h1>` "Traces" (visually hidden). Document title "Traces · tinyobserve"; with a trace open, "Trace GET /cart · tinyobserve" ("Trace 0123abcd · tinyobserve", the first 8 hex characters, when `root` is `null`).
 - Each view has one `role="status"` line. Error panels use `role="alert"`. Notices are not live regions; their text is reached in reading order after the title, before the tree.
-- After a trace loads, focus moves to the trace `<h2>` (or the selected row for a hash with `span=`). After "Back to results", focus returns to the result link that opened the trace when it is still in the list, otherwise to the `<h1>`.
+- After a trace loads, focus moves to the trace `<h2>` (or the selected row when the query has `span=`). After "Back to results", focus returns to the result link that opened the trace when it is still in the list, otherwise to the `<h1>`.
 - Error status uses the text badge "ERROR" (`.sev sev-error`) in rows, the header and the results list. Colour of the bar is a second cue only.
 - Targets: rows at least `--target` high; chevron slot at least 24 by 24 px; buttons and the checkbox label at least `--target` high.
 - At 320 px and at 200% zoom nothing scrolls sideways: names are cut or wrapped, IDs use `overflow-wrap: anywhere`, bars are percentages of the track.
@@ -690,7 +734,7 @@ Hints for the architect to verify:
 - `telemetry-ui` `asset()`: `/traces` serves `INDEX`; update `allowed_paths_return_content` and add `/traces/` to the rejected paths. Budget test per open decision 1.
 - `index.html`: the Traces nav link in all three headers, the traces view section (form, status, notices, panels, list, trace view containers).
 - `app.css`: results rows, trace header, waterfall rows and bars, axis, tree selection, the two-column trace layout, new tokens.
-- `app.js`: `PAGE` and `TITLES` learn `traces`; `showView` a fourth view; `updateNav` must handle three pages (today it assumes the other page is the one that is not current); `BUSY_SENTENCES` gains `storage read timed out` and the neutral storage sentence; the logs `details()` adds the "Open trace" link; new search, hash routing, tree building, keyboard handling and details panel.
+- `app.js`: `PAGE` and `TITLES` learn `traces`; `showView` a fourth view; `updateNav` must handle three pages (today it assumes the other page is the one that is not current); `BUSY_SENTENCES` gains `storage read timed out` and the neutral storage sentence; the logs `details()` adds the "Open trace" link; new search, trace routing, tree building, keyboard handling and details panel.
 - `docs/install.md` only if the page is mentioned there.
 - `README.md` (design): new tokens (done with this spec).
 
@@ -699,10 +743,10 @@ Hints for the architect to verify:
 Navigation and URL:
 
 1. All three pages show Logs, Metrics and Traces in the header, the current one with `aria-current="page"`; the range carries between all three in both directions.
-2. Selecting a result changes the URL to `#trace=<id>` and shows the trace. Browser Back returns to the same results list without a new search request; Forward reopens the trace.
-3. Reloading `/traces?range=6h#trace=<id>&span=<id>` opens that trace with that span selected and in view, and sends no search request until Back to results.
-4. Selecting another span updates `span=` in the hash without adding a history entry.
-5. On the logs page, an expanded log with a trace ID shows "Open trace", which opens `/traces` with the logs range in the query and the log's span selected.
+2. Selecting a result changes the URL to `/traces/<id>?<filters>` and shows the trace. Browser Back returns to the same results list without a new search request; Forward reopens the trace.
+3. Reloading `/traces/<id>?range=6h&span=<id>` opens that trace with that span selected and in view, and sends no search request until Back to results.
+4. Selecting another span updates `span=` in the query without adding a history entry.
+5. On the logs page, an expanded log with a trace ID shows "Open trace", which opens `/traces/<id>` with the logs range in the query and the log's span selected.
 
 Results view:
 
@@ -719,7 +763,7 @@ Trace view:
 13. An incomplete trace and a truncated trace show their notices with real counts; a `root: null` trace has the title "Trace without a root span".
 14. A trace with more than 500 spans opens with levels 3 and deeper collapsed, says so in the status line, and "Expand all" expands every branch.
 15. At 320 px, a 30-level deep trace indents no further than level 4, rows past it show `L<level>`, and no horizontal scrollbar appears. At 768 px and up the cap is 16 and the details panel stays in view while the waterfall scrolls.
-16. `404`, a malformed hash, `503` (after one retry), `500` and network failure each show the trace panel with the copy above; `404` and the malformed hash offer only "Back to results".
+16. `404`, a malformed trace ID, `503` (after one retry), `500` and network failure each show the trace panel with the copy above; `404` and the malformed trace ID offer only "Back to results".
 
 Accessibility:
 
