@@ -156,17 +156,26 @@ test("an open the reader did not make is not kept as the phone choice", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, "/?text=order");
   await expect(status(page)).toContainText("Showing 100 logs");
+  await expect(field(page, "Service")).toBeHidden();
   // The wide layout's open can reach its toggle event after the viewport is phone again (#486).
-  await page.locator("aside.filters details").evaluate(
-    (details) =>
-      new Promise((resolve) => {
-        details.addEventListener("toggle", resolve, { once: true });
-        details.open = true;
-      }),
-  );
+  const browserOpens = () =>
+    page.locator("aside.filters details").evaluate(
+      (details) =>
+        new Promise((resolve) => {
+          details.addEventListener("toggle", resolve, { once: true });
+          details.open = true;
+        }),
+    );
+  await browserOpens();
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(field(page, "Service")).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(field(page, "Service")).toBeHidden();
+
+  // As after Find in page: one press closes what is shown.
+  await browserOpens();
+  await expect(field(page, "Service")).toBeVisible();
+  await page.getByText("Filters", { exact: true }).press("Enter");
   await expect(field(page, "Service")).toBeHidden();
 });
 
