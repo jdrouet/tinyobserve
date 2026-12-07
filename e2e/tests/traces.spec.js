@@ -7,7 +7,7 @@ test("a Traces search replaced by a newer one shows no stale error", async ({ pa
   await parkFirstJson(page, "/api/traces/search");
   let calls = 0;
   await page.route("**/api/traces/search", (route) =>
-    calls++ === 1 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
+    calls++ === 0 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
   );
   await signIn(page, "/traces?service=e2e-no-such-service");
   await page.waitForFunction(() => window.parked.length === 1);
@@ -55,8 +55,7 @@ test("a trace opened then replaced by another shows no stale error", async ({ pa
   let calls = 0;
   await page.route("**/api/traces/get", (route) => {
     const call = calls++;
-    if (call === 0) return route.continue();
-    return call === 1 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fulfill({ json: trace });
+    return call === 0 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fulfill({ json: trace });
   });
   await signIn(page, "/traces#trace=" + "a".repeat(32));
   await page.waitForFunction(() => window.parked.length === 1);

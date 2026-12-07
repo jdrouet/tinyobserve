@@ -569,3 +569,479 @@ test("selecting a stored span in place clears the linked-span warning", async ({
   await expect(page).toHaveURL(new RegExp(`/traces/${A}\\?span=${KID_A}$`));
   await expect(warning).toHaveCount(0);
 });
+
+// The results view.
+const SEARCH = "**/api/traces/search";
+const isSearch = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/traces/search";
+const searchesOf = (page) => {
+  const posts = [];
+  page.on("request", (request) => isSearch(request) && posts.push(request.postDataJSON()));
+  return posts;
+};
+const status = (page) => page.getByRole("status");
+const searchButton = (page) => page.getByRole("button", { name: "Search", exact: true });
+const field = (page, name) => page.getByLabel(name, { exact: true });
+const rowLink = (page, name) => page.locator("a.trace-row", { has: page.locator(".tname").getByText(name, { exact: true }) });
+const back = (page) => page.getByRole("button", { name: "Back to results" });
+const older = (page) => page.getByRole("button", { name: "Load older traces" });
+const tid = (flag, n) => flag + n.toString(16).padStart(31, "0");
+const summary = (id, name, extra = {}) => ({
+  trace_id: id,
+  start_unix_nano: ns(5),
+  duration_nanos: "2000000",
+  span_count: 2,
+  error: false,
+  root: { service: "checkout", name },
+  incomplete: false,
+  ...extra,
+});
+const listOf = (traces, next_cursor = null) => ({ traces, next_cursor });
+const rowsOf = (prefix, flag, n) => Array.from({ length: n }, (_, i) => summary(tid(flag, i + 1), `${prefix}-${i + 1}`));
+// Answers each search with `reply(body)`; undefined lets the request through.
+const answer = (page, reply) =>
+  page.route(SEARCH, (route) => {
+    const json = reply(route.request().postDataJSON());
+    return json === undefined ? route.continue() : route.fulfill({ json });
+  });
+const E1 = "/traces?service=e2e-no-such-service";
+const release = (page) => page.evaluate(() => window.release()).catch(() => {});
+const mark = (page, hook) =>
+  page.evaluate((hook) => {
+    window.order = [];
+    window[hook] = window.release;
+  }, hook);
+const near = (actual, expected, tolerance = 0.5) => expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
+
+test("a query-only Traces link runs the search", async ({ page }) => {
+  const posts = searchesOf(page);
+  await signIn(page, E1);
+  await expect(status(page)).toHaveText("No traces found.");
+  await pages(page, "Traces").click();
+  await expect(status(page)).toContainText("Showing");
+  expect(posts).toHaveLength(2);
+  expect(posts[1].service).toBeUndefined();
+});
+
+test("the Traces link to the URL already shown reloads, even when its reply lands before the navigation ends", async ({ page }) => {
+  await traceNavigation(page);
+  await cannedReplies(page);
+  await parkNextText(page, "/api/traces/search");
+  await page.route(SEARCH, (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await signIn(page, "/traces");
+  await expect(page.getByRole("heading", { name: "The search did not work" })).toBeVisible();
+  const before = await entries(page);
+  try {
+    await page.evaluate(() => window.arm());
+    await field(page, "Service").fill("checkout");
+    await searchButton(page).click();
+    await waitFor(page, () => window.parked.length === 1);
+    await mark(page, "onClick");
+    await page.evaluate(() => (window.canned["/api/traces/search"] = JSON.stringify({ traces: [], next_cursor: null })));
+    await pages(page, "Traces").click();
+    await expect(status(page)).toHaveText("No traces found.");
+    const order = await page.evaluate(() => window.order);
+    expect(order.some((entry) => entry.startsWith("status:Showing")), `order ${JSON.stringify(order)}`).toBe(false);
+    expect(order.filter((entry) => entry.startsWith("replace:") && entry.includes("checkout"))).toEqual([]);
+    expect(await entries(page)).toEqual(before);
+  } finally {
+    await release(page);
+  }
+});
+
+test("a Traces search reply that lands as Back starts does not cancel it or show", async ({ page }) => {
+  let hold = false;
+  let open;
+  const gate = new Promise((go) => (open = go));
+  await page.route(SEARCH, async (route) => {
+    if (hold && route.request().postDataJSON().service === "e2e-no-such-service") await gate;
+    await route.continue().catch(() => {});
+  });
+  await traceNavigation(page);
+  await parkNextText(page, "/api/traces/search");
+  await signIn(page, E1);
+  await expect(status(page)).toHaveText("No traces found.");
+  await page.waitForLoadState("networkidle");
+  const e1 = page.url();
+  try {
+    await pages(page, "Traces").click();
+    await expect(status(page)).toContainText("Showing");
+    await page.evaluate(() => window.arm());
+    await field(page, "Service").fill("checkout");
+    await searchButton(page).click();
+    await waitFor(page, () => window.parked.length === 1);
+    hold = true;
+    await mark(page, "onPop");
+    await page.goBack();
+    await waitFor(page, () => window.order.includes("kit-state"));
+    await page.evaluate(() => Promise.allSettled(window.parked));
+    await frames(page);
+    const order = await page.evaluate(() => window.order);
+    expect(order.filter((entry) => entry.startsWith("replace:") && entry.includes("checkout")), `order ${JSON.stringify(order)}`).toEqual([]);
+    expect(order.some((entry) => entry.startsWith("status:Showing"))).toBe(false);
+    expect(order).toContain("kit-state");
+    open();
+    await expect(status(page)).toHaveText("No traces found.");
+    expect(page.url()).toBe(e1);
+  } finally {
+    open();
+    await release(page);
+  }
+});
+
+test("a Traces search that ends the session resumes with the typed filters", async ({ page }) => {
+  const posts = searchesOf(page);
+  await signIn(page, "/traces?service=checkout");
+  await expect(status(page)).toContainText("Showing");
+  await page.route(SEARCH, (route) => route.fulfill({ status: 401 }), { times: 1 });
+  await field(page, "Operation").fill("seeded span");
+  await field(page, "Service").fill("typed");
+  await searchButton(page).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("service")).toBe("checkout");
+  const resumed = page.waitForRequest(isSearch);
+  await submitSignIn(page);
+  const sent = (await resumed).postDataJSON();
+  expect([sent.service, sent.operation]).toEqual(["typed", "seeded span"]);
+  await expect(field(page, "Service")).toHaveValue("typed");
+  await expect(field(page, "Operation")).toHaveValue("seeded span");
+  expect(posts).toHaveLength(3);
+});
+
+test("the Traces URL round trip", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => isSearch(request) && requests.push(request));
+  await answer(page, () => listOf([]));
+  const input = [
+    ["range", "15m"],
+    ["service", "checkout"],
+    ["operation", "seeded span"],
+    ["min_ms", "0.5"],
+    ["errors", "1"],
+    ["attr", "order.id=9007199254740993"],
+  ];
+  await signIn(page, `/traces?${new URLSearchParams(input)}`);
+  await expect(status(page)).toHaveText("No traces found.");
+  const sent = requests[0].postDataJSON();
+  expect(sent).toMatchObject({ service: "checkout", operation: "seeded span", min_duration_nanos: "500000", errors_only: true, limit: 50 });
+  expect(requests[0].postData()).toContain('"order.id":9007199254740993');
+  expect(BigInt(sent.end_unix_nano) - BigInt(sent.start_unix_nano)).toBe(900n * 10n ** 9n);
+  await expect(field(page, "Time range")).toHaveValue("15m");
+  await expect(field(page, "Service")).toHaveValue("checkout");
+  await expect(field(page, "Operation")).toHaveValue("seeded span");
+  await expect(field(page, "Min. duration (ms)")).toHaveValue("0.5");
+  await expect(field(page, "Only traces with errors")).toBeChecked();
+  await expect(field(page, "Attributes")).toHaveValue("order.id=9007199254740993");
+  await expect(page.getByText("More filters (1 active)")).toBeVisible();
+  const written = [...new URL(page.url()).searchParams].sort();
+  expect(written).toEqual([...input].sort());
+
+  await field(page, "Min. duration (ms)").fill("abc");
+  await searchButton(page).click();
+  await expect(page.getByText("Error: Enter a duration in milliseconds, 0 or more.")).toBeVisible();
+  await expect(field(page, "Min. duration (ms)")).toBeFocused();
+  await frames(page);
+  expect(requests).toHaveLength(1);
+});
+
+test("Load older sends the accepted query, not what was typed since", async ({ page }) => {
+  const posts = searchesOf(page);
+  await answer(page, (body) => (body.cursor ? listOf(rowsOf("older", "1", 5)) : listOf(rowsOf("first", "0", 50), "c1")));
+  await signIn(page, "/traces?operation=GET");
+  await expect(status(page)).toContainText("Showing 50 traces");
+  await field(page, "Operation").fill("zzz");
+  await older(page).click();
+  await expect(status(page)).toContainText("Showing 55 traces");
+  const { cursor, ...rest } = posts[1];
+  expect(cursor).toBe("c1");
+  expect(rest).toEqual(posts[0]);
+});
+
+test("a stretch with no traces but more to read says so and loads the next stretch", async ({ page }) => {
+  let calls = 0;
+  await answer(page, () => (calls++ === 0 ? listOf([], "c1") : listOf(rowsOf("older", "1", 3))));
+  await signIn(page, "/traces");
+  await expect(status(page)).toHaveText("No more matches in this stretch. Older traces may still match.");
+  await expect(page.getByRole("heading", { name: "No traces found" })).toHaveCount(0);
+  await older(page).click();
+  await expect(status(page)).toContainText("Showing 3 traces");
+});
+
+test("the Traces range publishes to the nav links", async ({ page }) => {
+  const hrefs = () => Promise.all(["Logs", "Metrics", "Traces", "Dashboards"].map((name) => pages(page, name).getAttribute("href")));
+  await signIn(page, "/traces");
+  await expect(status(page)).toContainText("Showing");
+  await field(page, "Time range").selectOption("6h");
+  await expect(pages(page, "Metrics")).toHaveAttribute("href", "/metrics?range=6h");
+  expect(await hrefs()).toEqual(["/?range=6h", "/metrics?range=6h", "/traces", "/dashboards"]);
+  await pages(page, "Dashboards").click();
+  await expect(h1(page, "Dashboards")).toBeVisible();
+  expect(await hrefs()).toEqual(["/", "/metrics", "/traces", "/dashboards"]);
+});
+
+test("the three pages render the same Time range markup", async ({ page }) => {
+  const markup = async () => {
+    await field(page, "Time range").selectOption("custom");
+    return page.evaluate(() => {
+      const out = [];
+      for (let n = document.querySelector("#range").closest(".field-inline"); n && !n.matches("button"); n = n.nextElementSibling) out.push(n.outerHTML);
+      return out;
+    });
+  };
+  await signIn(page, "/");
+  await expect(h1(page, "Logs")).toBeVisible();
+  const logs = await markup();
+  await pages(page, "Metrics").click();
+  await expect(h1(page, "Metrics")).toBeVisible();
+  const metrics = await markup();
+  await pages(page, "Traces").click();
+  await expect(h1(page, "Traces")).toBeVisible();
+  const traces = await markup();
+  expect(logs.length).toBeGreaterThan(4);
+  expect(metrics).toEqual(logs);
+  expect(traces).toEqual(logs);
+});
+
+test("a result link is the trace route with the results query", async ({ page }) => {
+  await signIn(page, "/traces?service=checkout");
+  await expect(status(page)).toContainText("Showing");
+  const link = rowLink(page, "seeded span");
+  await expect(link).toHaveAttribute("href", `/traces/${SEEDED}?range=1h&service=checkout`);
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`/traces/${SEEDED}\\?range=1h&service=checkout$`));
+  await expect(page.getByRole("region", { name: "seeded span", exact: true })).toBeVisible();
+});
+
+test("Back to results after selecting a span uses the browser history", async ({ page }) => {
+  const posts = searchesOf(page);
+  await serve(page);
+  await answer(page, () => listOf([summary(A, "ROOT A"), summary(B, "ROOT B")]));
+  await signIn(page, "/traces?service=checkout");
+  await expect(status(page)).toContainText("Showing 2 traces");
+  const results = pathOf(page);
+  await rowLink(page, "ROOT A").click();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  await treeRow(page, "KID A").click();
+  await expect(page).toHaveURL(new RegExp(`span=${KID_A}$`));
+  const before = await entries(page);
+  await back(page).click();
+  await expect(rowLink(page, "ROOT A")).toBeFocused();
+  expect(pathOf(page)).toBe(results);
+  expect(await entries(page)).toEqual([before[0], before[1] - 1]);
+  expect(posts).toHaveLength(1);
+});
+
+test("Back to results restores the original list after a fallback trip", async ({ page }) => {
+  const posts = searchesOf(page);
+  let fresh = 0;
+  const original = [summary(A, "orig-1"), ...rowsOf("orig", "0", 50).slice(1)];
+  await serve(page);
+  await answer(page, (body) => (body.cursor ? listOf(rowsOf("older", "1", 10)) : fresh++ === 0 ? listOf(original, "c1") : listOf(rowsOf("fallback", "f", 10))));
+  await signIn(page, "/traces?service=checkout");
+  await expect(status(page)).toContainText("Showing 50 traces");
+  await older(page).click();
+  await expect(status(page)).toContainText("Showing 60 traces");
+  await rowLink(page, "orig-1").click();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  await page.getByRole("link", { name: B, exact: true }).click();
+  await expect(heading(page, "ROOT B")).toBeVisible();
+  await back(page).click();
+  await expect(status(page)).toContainText("Showing 10 traces");
+  await expect(rowLink(page, "fallback-1")).toBeVisible();
+  await page.goBack();
+  await expect(heading(page, "ROOT B")).toBeVisible();
+  await page.goBack();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  const before = await entries(page);
+  const sent = posts.length;
+  await back(page).click();
+  await expect(rowLink(page, "orig-1")).toBeFocused();
+  expect(await entries(page)).toEqual([before[0], before[1] - 1]);
+  expect(posts).toHaveLength(sent);
+  await expect(rowLink(page, "older-10")).toBeVisible();
+  await expect(rowLink(page, "fallback-1")).toHaveCount(0);
+});
+
+test("Back after opening a result keeps the paged list", async ({ page }) => {
+  const posts = searchesOf(page);
+  const target = rowLink(page, "paged-60");
+  await page.route("**/api/traces/get", (route) => {
+    const id = route.request().postDataJSON().trace_id;
+    return route.fulfill({ json: body(id, [span(id, ROOT_A, NONE, "OPENED", 0, 2)]) });
+  });
+  await answer(page, (request) => (request.cursor ? listOf(rowsOf("paged", "0", 70).slice(50)) : listOf(rowsOf("paged", "0", 50), "c1")));
+  await signIn(page, "/traces?service=checkout");
+  await expect(status(page)).toContainText("Showing 50 traces");
+  const written = pathOf(page);
+  expect(written).toBe("/traces?range=1h&service=checkout");
+  await older(page).click();
+  await expect(status(page)).toContainText("Showing 70 traces");
+  await target.scrollIntoViewIfNeeded();
+  const scrolled = await page.evaluate(() => scrollY);
+  expect(scrolled).toBeGreaterThan(0);
+  const opened = await entries(page);
+  const sent = posts.length;
+  const returned = async () => {
+    await expect(target).toBeFocused();
+    expect(await entries(page)).toEqual([opened[0] + 1, opened[1]]);
+    await expect(page.locator("a.trace-row")).toHaveCount(70);
+    expect(posts).toHaveLength(sent);
+    expect(pathOf(page)).toBe(written);
+    near(await page.evaluate(() => scrollY), scrolled, 1);
+  };
+
+  await target.click();
+  await expect(heading(page, "OPENED")).toBeVisible();
+  expect(await entries(page)).toEqual([opened[0] + 1, opened[1] + 1]);
+  await back(page).click();
+  await returned();
+  await page.goForward();
+  await expect(heading(page, "OPENED")).toBeFocused();
+  await page.goBack();
+  await returned();
+});
+
+test("Back to results after a reload searches and never leaves the app", async ({ page }) => {
+  const posts = searchesOf(page);
+  await serve(page);
+  await answer(page, () => listOf([summary(A, "ROOT A")]));
+  await signIn(page, "/traces?range=6h");
+  await expect(status(page)).toContainText("Showing 1 trace");
+  await rowLink(page, "ROOT A").click();
+  await expect(page).toHaveURL(new RegExp(`/traces/${A}\\?range=6h$`));
+  await page.reload();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  const before = await entries(page);
+  const sent = posts.length;
+  await back(page).click();
+  await expect(h1(page, "Traces")).toBeFocused();
+  expect(pathOf(page)).toBe("/traces?range=6h");
+  expect(posts).toHaveLength(sent + 1);
+  expect(BigInt(posts.at(-1).end_unix_nano) - BigInt(posts.at(-1).start_unix_nano)).toBe(21600n * 10n ** 9n);
+  expect(await entries(page)).toEqual([before[0] + 1, before[1] + 1]);
+  await page.goBack();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  await back(page).click();
+  await expect(h1(page, "Traces")).toBeFocused();
+  expect(pathOf(page)).toBe("/traces?range=6h");
+
+  await page.route("**/api/logs/search", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.logs[0], { trace_id: A, span_id: ROOT_A });
+    await route.fulfill({ response, json });
+  });
+  await pages(page, "Logs").click();
+  await page.locator(".log-row").first().click();
+  await page.locator("#log-detail").getByRole("link", { name: "Open trace" }).click();
+  await expect(heading(page, "ROOT A")).toBeVisible();
+  const logs = posts.length;
+  await back(page).click();
+  await expect(h1(page, "Traces")).toBeFocused();
+  expect(pathOf(page)).toBe("/traces?range=6h");
+  expect(posts).toHaveLength(logs + 1);
+});
+
+test("Back and Forward between two results queries focus the heading", async ({ page }) => {
+  await signIn(page, E1);
+  await expect(status(page)).toHaveText("No traces found.");
+  await pages(page, "Traces").click();
+  await expect(status(page)).toContainText("Showing");
+  await page.goBack();
+  await expect(status(page)).toHaveText("No traces found.");
+  await expect(h1(page, "Traces")).toBeFocused();
+  await page.goForward();
+  await expect(status(page)).toContainText("Showing");
+  await expect(h1(page, "Traces")).toBeFocused();
+});
+
+test("results at 1280: the toolbar, the panels and the rows sit as designed", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await answer(page, () => listOf([summary(A, "ROOT A", { error: true }), summary(B, "ROOT B")]));
+  await signIn(page, "/traces");
+  await expect(status(page)).toContainText("Showing 2 traces");
+  const box = (selector) => page.locator(selector).first().boundingBox();
+  const head = await box(".page-head");
+  near(head.x, 212);
+  near(head.y, 12);
+  expect(head.height).toBeGreaterThanOrEqual(44);
+  const title = await box(".page-head h1");
+  const button = await box(".page-head .button-primary");
+  const select = await field(page, "Time range").boundingBox();
+  expect(title.x).toBeLessThan(select.x);
+  expect(title.x - head.x).toBeLessThan(20);
+  near(button.x + button.width, head.x + head.width - 13, 1);
+  expect(select.x).toBeGreaterThan(head.x + head.width / 2);
+  const options = await box(".options");
+  const results = await box(".rows-panel");
+  near(options.y, head.y + head.height + 8);
+  near(results.y, options.y + options.height + 8);
+  for (const panel of [options, results]) {
+    near(panel.x, head.x);
+    near(panel.width, head.width);
+  }
+  const labels = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => page.locator(".rows-head .label").nth(i).boundingBox()));
+  const row = page.locator("a.trace-row").first();
+  near((await row.boundingBox()).height, 24);
+  const cells = await Promise.all(["time", ".sev", ".svc", ".tname", ".dur", ".spans"].map((selector) => row.locator(selector).boundingBox()));
+  cells.forEach((cell, i) => {
+    near(cell.x, labels[i].x, 1);
+    near(cell.y + cell.height / 2, cells[0].y + cells[0].height / 2, 3);
+    expect(cell.height).toBeLessThan(24);
+  });
+  await expect(row.locator(".sev")).toHaveText("ERROR");
+});
+
+for (const [width, height] of [[320, 640], [390, 844], [640, 400]]) {
+  test(`results at ${width} px: long names wrap or cut, nothing scrolls sideways or inside`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const long = "n".repeat(200);
+    await answer(page, () => listOf([summary(A, long, { root: { service: "s".repeat(200), name: long }, error: true }), summary(B, "ROOT B")]));
+    await signIn(page, "/traces");
+    await expect(status(page)).toContainText("Showing 2 traces");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const inner = await page.evaluate(() =>
+      [...document.querySelectorAll("main *")]
+        .filter((el) => getComputedStyle(el).overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2 && getComputedStyle(el).webkitLineClamp === "none")
+        .map((el) => el.className),
+    );
+    expect(inner).toEqual([]);
+    const row = page.locator("a.trace-row").first();
+    const name = await row.locator(".tname").evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+    if (width < 960) {
+      expect(name).toBeLessThanOrEqual(2.05);
+      expect((await row.boundingBox()).height).toBeGreaterThan(36);
+      await expect(page.locator(".rows-head")).toBeHidden();
+    }
+  });
+}
+
+test("an old trace link sends no search while the trace route loads", async ({ page }) => {
+  const posts = searchesOf(page);
+  await signIn(page, "/");
+  await expect(h1(page, "Logs")).toBeVisible();
+  const trace = gate();
+  await holdChunk(page, "Back to the waterfall", trace.held);
+  try {
+    await page.goto(`/traces#trace=${SEEDED}`);
+    await expect(h1(page, "Traces")).toBeVisible();
+    await frames(page);
+    expect(posts).toEqual([]);
+    trace.open();
+    await expect(heading(page, "seeded span")).toBeVisible();
+    expect(posts).toEqual([]);
+  } finally {
+    trace.open();
+  }
+});
+
+test("an empty #trace= on the results shows the results", async ({ page }) => {
+  const posts = searchesOf(page);
+  await page.addInitScript(() => (window.start = history.length));
+  await signIn(page, "/traces#trace=");
+  await expect(status(page)).toContainText("Showing");
+  const url = new URL(page.url());
+  expect([url.pathname, url.hash]).toEqual(["/traces", ""]);
+  await expect(h1(page, "Traces")).toBeVisible();
+  expect(posts).toHaveLength(1);
+  expect(await page.evaluate(() => history.length === window.start)).toBe(true);
+});
