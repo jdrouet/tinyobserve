@@ -3,13 +3,14 @@ import { parkFirstText } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
 const isNames = (request) => new URL(request.url()).pathname === "/api/metrics/names";
+const isTags = (request) => new URL(request.url()).pathname === "/api/metrics/tags";
 const isQuery = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/metrics/query";
 const queries = (page) => {
   const posts = [];
   page.on("request", (request) => isQuery(request) && posts.push(request.postDataJSON()));
   return posts;
 };
-const status = (page) => page.getByRole("status");
+const status = (page) => page.getByRole("status").first();
 const show = (page) => page.getByRole("button", { name: "Show chart" });
 const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 const CHECKOUT = "/metrics?range=1h&name=checkout.latency";
@@ -655,7 +656,7 @@ test("a truncated list's last name with two descriptors says it has several unit
 test("a rate over a name stored as Summary and Counter reads per second, not a unit per second", async ({ page }) => {
   await fakeNames(page, [descriptor("x.mix", "summary", "s"), descriptor("x.mix", "counter", "s")]);
   await fakeQuery(page);
-  await signIn(page, "/metrics?range=1h&name=x.mix&agg=rate");
+  await signIn(page, "/metrics?range=1h&name=x.mix&agg=rate&attr=service.name%3D%22api%22");
   await expect(unitLine(page)).toHaveText("per second");
 });
 
@@ -748,4 +749,57 @@ test("chart code loads only with the Metrics page", async ({ page }) => {
   expect(await holding("Show chart", "javascript")).toHaveLength(1);
   expect(await holding("uplot", "javascript")).toHaveLength(1);
   expect(await holding("legend-row", "css")).toHaveLength(1);
+});
+
+test("a tags 401 that wins resumes the form", async ({ page }) => {
+  const sent = queries(page);
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("1 line");
+  await expect(page.getByRole("region", { name: "Tags" })).toContainText("Series of checkout.latency");
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  await page.route("**/api/metrics/query", async (route) => {
+    hit();
+    await held;
+    await route.fulfill({ status: 401 }).catch(() => {});
+  });
+  await page.route("**/api/metrics/tags", (route) => route.fulfill({ status: 401 }), { times: 1 });
+  await field(page, "Group by").fill("http.route");
+  await show(page).click();
+  await requested;
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("by")).toBeNull();
+
+  release();
+  await settle(page);
+  await page.unroute("**/api/metrics/query");
+  const resumed = page.waitForRequest(isQuery, { timeout: 5000 });
+  await submitSignIn(page);
+  expect((await resumed).postDataJSON().by).toEqual(["http.route"]);
+  await expect(status(page)).toContainText("2 lines");
+  expect(sent).toHaveLength(3);
+});
+
+test("a tags request is aborted when leaving the page", async ({ page }) => {
+  let release;
+  const held = new Promise((done) => (release = done));
+  let hit;
+  const requested = new Promise((done) => (hit = done));
+  await page.route("**/api/metrics/tags", async (route) => {
+    hit();
+    await held;
+    await route.abort().catch(() => {});
+  });
+  await signIn(page, CHECKOUT);
+  await requested;
+  const aborted = page.waitForEvent("requestfailed", { predicate: isTags, timeout: 5000 });
+  try {
+    await link(page, "Logs").click();
+    await aborted;
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("heading", { name: "Logs", level: 1 })).toBeVisible();
 });

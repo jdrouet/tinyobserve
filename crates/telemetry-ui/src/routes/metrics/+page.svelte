@@ -3,7 +3,8 @@
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import Chart from "../../lib/Chart.svelte";
-  import { activeCount, between, check, encode, failure, local, millis, NETWORK_ERROR, rangeParams, TZ } from "../../lib/logs.js";
+  import MetricTags from "../../lib/MetricTags.svelte";
+  import { activeCount, between, check, encode, exact, failure, local, millis, NETWORK_ERROR, parseAttrs, rangeParams, TZ } from "../../lib/logs.js";
   import {
     AGG,
     STEP_OPTIONS,
@@ -36,6 +37,7 @@
   let status = $state("");
   let busy = $state(false);
   let view = $state.raw();
+  let tags = $state.raw();
   let errorHeading = $state();
   let sort = $state("name");
   let moreOpen = $state(false);
@@ -43,6 +45,8 @@
   let heading;
   let controller;
   let chartController;
+  let tagsController;
+  let tagsBody;
   let written;
   let leaving = false;
   let token;
@@ -98,7 +102,7 @@
     nav.range = rangeParams(form).toString();
   });
 
-  onDestroy(() => (controller?.abort(), chartController?.abort()));
+  onDestroy(() => (controller?.abort(), chartController?.abort(), tagsController?.abort()));
 
   // A chart reply writes the URL with a shallow goto, which would cancel a navigation pending here, so abort it first.
   // A link, Back or Forward to the URL already shown changes nothing the effect sees, so it loads here.
@@ -108,8 +112,10 @@
       leaving = true;
       controller?.abort();
       chartController?.abort();
+      tagsController?.abort();
     } else if (type !== "goto") {
       chartController?.abort();
+      tagsController?.abort();
       if (to.url.search === written) load(written);
     }
   });
@@ -135,9 +141,10 @@
     moreOpen = activeCount(form) > 0;
     errors = {};
     notice = empty = failed = status = "";
-    view = undefined;
+    view = tags = undefined;
     busy = false;
     chartController?.abort();
+    tagsController?.abort();
     const mine = (token = {});
     const named = form.name.trim() !== "";
     loadNames().then((applied) => applied && named && token === mine && start());
@@ -175,10 +182,10 @@
 
   const mark = () => SENT.map((key) => form[key]).join("\n");
 
-  async function start() {
+  async function start(withTags = true) {
     const query = buildQuery(form, Date.now());
     errors = {};
-    if (!query.errors) return run({ ...query, shown: describe(query) });
+    if (!query.errors) return run({ ...query, shown: describe(query) }, { tags: withTags });
     await tick();
     errors = query.errors;
     if (errors.attributes) moreOpen = true;
@@ -195,7 +202,8 @@
     return { unit, note: found.note, agg, when };
   }
 
-  async function run(query) {
+  async function run(query, { tags: withTags }) {
+    if (withTags) loadTags(query.body);
     chartController?.abort();
     const mine = (chartController = new AbortController());
     const sent = mark();
@@ -218,6 +226,40 @@
     } finally {
       if (chartController === mine) busy = false;
     }
+  }
+
+  async function loadTags(body = tagsBody) {
+    tagsBody = body;
+    tagsController?.abort();
+    const mine = (tagsController = new AbortController());
+    const { name, start_unix_nano: start, end_unix_nano: end } = body;
+    tags = { ...tags, name, loading: true, error: undefined };
+    let next;
+    try {
+      const result = await request("/api/metrics/tags", encode({ name, start_unix_nano: start, end_unix_nano: end }), mine.signal, () => $state.snapshot(form));
+      if (!result) return;
+      if (result.error) {
+        const many = result.error.status === 400 && result.error.message.includes("too many series");
+        next = { error: many ? "This metric has too many Series or tag values to list over this range. Pick a shorter range." : failure(result.error, "query") };
+      } else {
+        for (const tag of result.data.tags) for (const entry of tag.values) exact(entry, "value");
+        next = { data: result.data };
+      }
+    } catch {
+      if (mine.signal.aborted) return;
+      next = { error: NETWORK_ERROR };
+    }
+    tags = { name, loading: false, ...next };
+  }
+
+  // A click replaces every line for the key, and clicking the pressed value clears it.
+  function pick(key, line) {
+    const rows = form.attributes.split("\n").filter((row) => row.trim() && !Object.hasOwn(parseAttrs(row).attrs ?? {}, key));
+    if (parseAttrs(form.attributes).attrs?.[key] !== parseAttrs(line).attrs[key]) rows.push(line);
+    form.attributes = rows.join("\n");
+    moreOpen = true;
+    token = undefined;
+    start(false);
   }
 
   function fail(error, sent) {
@@ -539,6 +581,10 @@
     {/key}
   </div>
 </section>
+
+{#if tags}
+  <MetricTags state={tags} attributes={form.attributes} onpick={pick} onretry={() => loadTags()} />
+{/if}
 
 <style>
   form.metrics {

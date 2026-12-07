@@ -75,7 +75,7 @@ function typed(text) {
   return quoted ? quoted[1] : text;
 }
 
-function parseAttrs(text) {
+export function parseAttrs(text) {
   const attrs = Object.create(null);
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
@@ -90,7 +90,7 @@ function parseAttrs(text) {
 }
 
 // A key is quoted when its bare form would not read back.
-function keyText(key) {
+export function keyText(key) {
   return /^\s|^"|=|\s$/.test(key) ? `"${key.replace(/["\\]/g, "\\$&")}"` : key;
 }
 
@@ -107,7 +107,7 @@ export function entries(object) {
 export const realId = (id, size) => new RegExp(`^[0-9a-f]{${size}}$`, "i").test(id) && !/^0+$/.test(id);
 
 // A BigInt is an Int and a Number is a Double: a whole Double keeps its ".0".
-function scalarText(v) {
+export function scalarText(v) {
   return typeof v === "number" && /^-?\d+$/.test(String(v)) ? `${v}.0` : String(v);
 }
 
@@ -122,7 +122,7 @@ export function encode(body) {
 }
 
 // With reviver source text an integer literal is an Int (BigInt). Without it we keep the Number.
-const SOURCE_TEXT = JSON.parse("1", (k, v, c) => c?.source === "1");
+export const SOURCE_TEXT = JSON.parse("1", (k, v, c) => c?.source === "1");
 const SOURCES = new WeakMap();
 
 export function parseExact(text) {
@@ -141,7 +141,7 @@ export function jsonText(value, space) {
   return JSON.stringify(value, (k, v) => (typeof v === "bigint" ? raw(v) : v), space);
 }
 
-function exact(holder, key) {
+export function exact(holder, key) {
   const n = holder[key];
   if (n !== null && typeof n === "object") return exactKeys(n);
   if (typeof n !== "number") return;
