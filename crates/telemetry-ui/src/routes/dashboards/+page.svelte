@@ -371,7 +371,7 @@
   </div>
 </form>
 
-<p class="status" role="status">{status}</p>
+<p class="status" class:panels={dash?.panels.length} role="status">{status}</p>
 
 {#if failed}
   <div class="error-panel" role="alert">
@@ -448,6 +448,12 @@
 
   .status {
     overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 59.99rem) {
+    .status.panels {
+      min-height: calc(2 * var(--text-sm) * var(--leading));
+    }
   }
 
   .dashboard-list {

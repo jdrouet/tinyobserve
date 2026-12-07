@@ -382,13 +382,40 @@ test("R12: Open in Logs links an all-services Panel whose query fields are null"
     const json = await response.json();
     const checkout = json.dashboards.find((d) => d.name === "checkout");
     checkout.panels.push({ kind: "logs", title: "Every log", query: { service: null, min_severity: null, text: null } });
+    checkout.panels.push({ kind: "logs", title: "Two lines", query: { attributes: { note: "a\nb" } } });
     await route.fulfill({ response, json });
   });
   await signIn(page, CHECKOUT);
   const every = card(page, "Every log");
   const link = every.getByRole("link", { name: "Open in Logs" });
   await expect(link).toHaveAttribute("href", "/?range=1h&attr=deployment.environment%3Dproduction");
+  await expect(card(page, "Two lines").getByRole("link", { name: "Open in Logs" })).toHaveAttribute(
+    "href",
+    "/?range=1h&attr=note%3Da%0Ab&attr=deployment.environment%3Dproduction",
+  );
   await link.click();
   await expect(page.getByRole("list", { name: "Logs, newest first" })).toBeVisible();
   await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue("deployment.environment=production");
+});
+
+test("R17: below 60rem the status line reserves two lines", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await signIn(page, CHECKOUT);
+  await expect(status(page)).toContainText("3 panels");
+  await expect(status(page)).toHaveCSS("min-height", "36px");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(status(page)).toHaveCSS("min-height", "auto");
+  await page.goto("/dashboards");
+  await expect(list(page)).toBeVisible();
+  await expect(status(page)).toHaveCSS("min-height", "auto");
+});
+
+test("R18: a range change closes an open log row", async ({ page }) => {
+  await signIn(page, CHECKOUT);
+  const open = card(page, "Checkout errors").locator("details[open]");
+  await card(page, "Checkout errors").locator("summary").first().click();
+  await expect(open).toHaveCount(1);
+  await page.getByLabel("Time range").selectOption("6h");
+  await expect(status(page)).toContainText("last 6 hours");
+  await expect(open).toHaveCount(0);
 });

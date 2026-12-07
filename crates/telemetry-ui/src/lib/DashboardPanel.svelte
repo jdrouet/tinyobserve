@@ -60,6 +60,7 @@
         {/each}
       </ul>
     {:else}
+      {#key card.view}
       <ol class="logs" aria-label="Log lines, newest first">
         {#each card.view.rows as { log, date, word, cls, service, noService, msg }}
           <li>
@@ -99,6 +100,7 @@
           </li>
         {/each}
       </ol>
+      {/key}
       {#if card.view.more}
         <p class="muted">Older lines may match too. Open in Logs to see them.</p>
       {/if}

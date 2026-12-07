@@ -165,7 +165,7 @@ export function reviveLogs(data) {
 }
 
 // `attr` keeps the plain key=value rule for saved URLs; quoted-key lines go to `qattr`.
-function addAttr(params, line) {
+export function addAttr(params, line) {
   params.append(/^\s*"/.test(line) ? "qattr" : "attr", line);
 }
 

@@ -1,4 +1,4 @@
-import { DEFAULTS, entries, keyText, millis, rangeParams, readUrl, rowTime, scalarText, severity, snapshot, jsonText, typed, utc } from "./logs.js";
+import { DEFAULTS, addAttr, entries, keyText, millis, rangeParams, readUrl, rowTime, scalarText, severity, snapshot, jsonText, typed, utc } from "./logs.js";
 import { AGG, fmt } from "./metrics.js";
 
 export const UNITS_WAIT_MS = 1500;
@@ -39,8 +39,11 @@ export function dashboardParams({ name, form, index }, variable) {
 
 const attrLine = (key, v) => `${keyText(key)}=${typeof v === "string" ? (typed(v) !== v || v.trim() !== v ? `"${v}"` : v) : scalarText(v)}`;
 
-export const logsHref = (form, q) =>
-  "/?" + snapshot({ ...form, service: q.service ?? "", severity: q.min_severity ?? "", text: q.text ?? "", attributes: Object.entries(q.attributes ?? {}).map(([k, v]) => attrLine(k, v)).join("\n") });
+export function logsHref(form, q) {
+  const params = snapshot({ ...form, service: q.service ?? "", severity: q.min_severity ?? "", text: q.text ?? "", attributes: "" });
+  for (const [k, v] of Object.entries(q.attributes ?? {})) addAttr(params, attrLine(k, v));
+  return "/?" + params;
+}
 
 export function filtered(query, variable, index) {
   if (!variable) return query;
