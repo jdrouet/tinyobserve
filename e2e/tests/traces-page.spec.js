@@ -997,13 +997,21 @@ for (const [width, height] of [[320, 640], [390, 844], [640, 400]]) {
   test(`results at ${width} px: long names wrap or cut, nothing scrolls sideways or inside`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const long = "n".repeat(200);
-    await answer(page, () => listOf([summary(A, long, { root: { service: "s".repeat(200), name: long }, error: true }), summary(B, "ROOT B")]));
+    const traces = [summary(A, long, { root: { service: "s".repeat(200), name: long }, error: true }), summary(B, "ROOT B"), ...rowsOf("more", "0", 20)];
+    await answer(page, () => listOf(traces));
     await signIn(page, "/traces");
-    await expect(status(page)).toContainText("Showing 2 traces");
+    await expect(status(page)).toContainText("Showing 22 traces");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true);
     const inner = await page.evaluate(() =>
       [...document.querySelectorAll("main *")]
-        .filter((el) => getComputedStyle(el).overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2 && getComputedStyle(el).webkitLineClamp === "none")
+        .filter((el) => {
+          const style = getComputedStyle(el);
+          const high = style.overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2 && style.webkitLineClamp === "none";
+          // A box that cuts its text with an ellipsis shows the cut; any other clipping hides content.
+            const wide = style.overflowX !== "visible" && style.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 2;
+          return high || wide;
+        })
         .map((el) => el.className),
     );
     expect(inner).toEqual([]);
@@ -1091,7 +1099,13 @@ for (const [label, size] of [
       expect(await page.evaluate(() => document.documentElement.scrollHeight > innerHeight)).toBe(true);
       const inner = await page.evaluate(() =>
         [...document.querySelectorAll("main *")]
-          .filter((el) => !el.matches(".span-detail") && getComputedStyle(el).overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2)
+          .filter((el) => {
+            const style = getComputedStyle(el);
+            const high = style.overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2;
+            // A box that cuts its text with an ellipsis shows the cut; any other clipping hides content.
+            const wide = style.overflowX !== "visible" && style.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 2;
+            return !el.matches(".span-detail") && (high || wide);
+          })
           .map((el) => `${el.tagName}.${el.getAttribute("class")}`),
       );
       expect(inner).toEqual([]);
@@ -1112,6 +1126,7 @@ test("the sticky span details stay in view while a 200-span waterfall scrolls, a
   expect(await panel.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await panel.evaluate((el) => getComputedStyle(el).position)).toBe("static");
+  expect((await rect(panel)).top).toBeGreaterThanOrEqual((await rect(page.locator(".waterfall"))).bottom);
 });
 
 test("the trace body at 1280: a 728 px waterfall beside a 320 px details panel", async ({ page }) => {
@@ -1131,13 +1146,21 @@ test("bars start at the same fraction of their track at every depth, and a 0 ns 
   ];
   spans[0].end_time_unix_nano = ns(100);
   await openTrace(page, A, spans);
+  const tracks = [];
   for (const name of ["HALF 0", "HALF 4", "HALF 16"]) {
     const row = treeRow(page, name);
     const [track, bar] = [await rect(row.locator(".track")), await rect(row.locator(".bar"))];
-    near(bar.left - track.left, track.width / 2, 1);
+    tracks.push(track);
+    near(bar.left - track.left, track.width / 2);
   }
-  const zero = await rect(treeRow(page, "ZERO").locator(".bar"));
-  expect(zero.width).toBeGreaterThanOrEqual(2);
+  for (const track of tracks) {
+    near(track.left, tracks[0].left);
+    near(track.width, tracks[0].width);
+  }
+  const zeroBar = treeRow(page, "ZERO").locator(".bar");
+  expect((await rect(zeroBar)).width).toBeGreaterThanOrEqual(2);
+  await expect(zeroBar).toBeVisible();
+  expect(await zeroBar.evaluate((el) => getComputedStyle(el).visibility)).toBe("visible");
 });
 
 test("a trace renders with no CSP violation", async ({ page }) => {
@@ -1212,44 +1235,78 @@ test("selecting another span scrolls the details back to the top", async ({ page
 });
 
 
+// Presses `key` `count` times and returns each stop's accessible name and whether it has a visible ring.
+async function stops(page, key, count) {
+  const found = [];
+  for (let i = 0; i < count; i++) {
+    await page.keyboard.press(key);
+    found.push(
+      await page.evaluate(() => {
+        const el = document.activeElement;
+        const style = getComputedStyle(el);
+        const seen = style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 && style.outlineColor !== "transparent" && !/,\s*0\)$/.test(style.outlineColor);
+        return [(el.getAttribute("aria-label") || el.textContent).trim(), seen];
+      }),
+    );
+  }
+  return found;
+}
+const named = (found) => found.map(([name]) => name);
+const ringed = (found) => found.map(([, ring]) => ring);
+
 test("the trace view tab stops come in order, each with a ring, and the tree is one stop", async ({ page }) => {
   await serve(page);
   await signIn(page, `/traces/${A}`);
   const title = page.locator("#trace-title");
   await expect(title).toBeFocused();
   await expect(page.locator("[role=tree] [tabindex='0']")).toHaveCount(1);
-  const stops = async (key, count) => {
-    const found = [];
-    for (let i = 0; i < count; i++) {
-      await page.keyboard.press(key);
-      found.push(
-        await page.evaluate(() => {
-          const el = document.activeElement;
-          const style = getComputedStyle(el);
-          return [(el.getAttribute("aria-label") || el.textContent).trim().slice(0, 40), style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0];
-        }),
-      );
-    }
-    return found;
-  };
-  const after = await stops("Tab", 4);
-  expect(after.map(([name]) => name.slice(0, 6))).toEqual(["ROOT A", "Back t", "a".repeat(6), "b".repeat(6)]);
+  const row = await treeRow(page, "ROOT A").getAttribute("aria-label");
+  expect(row).toMatch(/^ROOT A checkout .+, starts at 0/);
+  const after = await stops(page, "Tab", 4);
+  expect(named(after)).toEqual([row, "Back to the waterfall", A, B]);
   await title.focus();
-  const before = await stops("Shift+Tab", 7);
-  expect(before.map(([name]) => name)).toEqual(["Back to results", "Sign out", "Dashboards", "Traces", "Metrics", "Logs", "Skip to content"]);
-  expect([...after, ...before].map(([, ring]) => ring)).toEqual(Array(11).fill(true));
+  const before = await stops(page, "Shift+Tab", 7);
+  expect(named(before)).toEqual(["Back to results", "Sign out", "Dashboards", "Traces", "Metrics", "Logs", "Skip to content"]);
+  expect(ringed([...after, ...before])).toEqual(Array(11).fill(true));
+});
+
+test("Expand all is a tab stop before the tree when a branch is collapsed", async ({ page }) => {
+  const fillers = Array.from({ length: 500 }, (_, i) => span(D, sid(i + 10), sid(1), `FILL ${i}`, 1, 1));
+  const spans = [span(D, sid(1), NONE, "ROOT D", 0, 10), span(D, sid(2), sid(1), "MID D", 1, 5), span(D, sid(3), sid(2), "LEAF D", 2, 1), ...fillers];
+  await openTrace(page, D, spans);
+  const expand = page.getByRole("button", { name: "Expand all" });
+  await expect(expand).toBeVisible();
+  await page.locator("#trace-title").focus();
+  const found = await stops(page, "Tab", 3);
+  expect(named(found)).toEqual(["Expand all", await treeRow(page, "ROOT D").getAttribute("aria-label"), "Back to the waterfall"]);
+  expect(ringed(found)).toEqual([true, true, true]);
+});
+
+test("Try again is a tab stop after Back to results when the trace fails", async ({ page }) => {
+  await page.route("**/api/traces/get", (route) => route.fulfill({ status: 500, json: { error: "get failed" } }));
+  await signIn(page, `/traces/${A}`);
+  const title = page.locator("#trace-title");
+  await expect(title).toBeFocused();
+  const found = [...(await stops(page, "Shift+Tab", 1)), ...(await stops(page, "Tab", 1))];
+  expect(named(found)).toEqual(["Back to results", "Try again"]);
+  expect(ringed(found)).toEqual([true, true]);
 });
 
 test.describe("coarse pointer", () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  test("tree rows are at least 44 px tall and the chevron slot at least 24 by 24", async ({ page, browserName }) => {
+  test("tree and result rows are at least 44 px tall and the chevron slot at least 44 by 44", async ({ page, browserName }) => {
     test.skip(browserName !== "chromium", "Firefox has no isMobile emulation");
     await openTrace(page, A, TRACES[A].spans, { width: 390, height: 844 });
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
     expect((await rect(treeRow(page, "KID A"))).height).toBeGreaterThanOrEqual(44);
     const slot = await rect(treeRow(page, "ROOT A").locator(".twisty"));
-    expect(slot.width).toBeGreaterThanOrEqual(24);
-    expect(slot.height).toBeGreaterThanOrEqual(24);
+    expect(slot.width).toBeGreaterThanOrEqual(44);
+    expect(slot.height).toBeGreaterThanOrEqual(44);
+    await answer(page, () => listOf([summary(A, "ROOT A")]));
+    await page.goto("/traces");
+    await expect(status(page)).toContainText("Showing 1 trace");
+    expect((await rect(page.locator("a.trace-row").first())).height).toBeGreaterThanOrEqual(44);
   });
 });
 
