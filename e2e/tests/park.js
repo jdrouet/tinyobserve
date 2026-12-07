@@ -82,14 +82,77 @@ export function traceNavigation(page) {
   });
 }
 
-// Answers a request for `path` in microtasks with `body` while window.canned[path] is set, so the reply lands inside the navigation under way.
+// Answers a request for `path` in microtasks while window.canned[path] is set, so the reply lands inside the navigation under way.
+// A string is a 200 body; {status, body} sets the status.
 export function cannedReplies(page) {
   return page.addInitScript(() => {
     const send = window.fetch;
     window.canned = {};
     window.fetch = function (input) {
-      const body = window.canned[new URL(String(input), location.href).pathname];
-      return body === undefined ? send.apply(this, arguments) : Promise.resolve({ ok: true, status: 200, headers: new Headers(), text: () => Promise.resolve(body) });
+      const canned = window.canned[new URL(String(input), location.href).pathname];
+      if (canned === undefined) return send.apply(this, arguments);
+      const { status = 200, body } = typeof canned === "string" ? { body: canned } : canned;
+      return Promise.resolve({
+        ok: status < 400,
+        status,
+        headers: new Headers(),
+        text: () => Promise.resolve(body),
+        json: () => Promise.resolve(JSON.parse(body)),
+      });
     };
   });
+}
+
+// After window.armNav(), holds the next navigation open until window.releaseNav(). Kit builds its onNavigate promises with
+// Array.from(set, fn) and awaits them in the next call, so that Promise.all is the one held. window.navHeld tells when.
+export function holdNavigation(page) {
+  return page.addInitScript(() => {
+    const [all, from] = [Promise.all, Array.from];
+    let armed = false;
+    let next = false;
+    window.navHeld = false;
+    window.armNav = () => (armed = true);
+    Array.from = function (items, map) {
+      if (armed && items instanceof Set && typeof map === "function") [armed, next] = [false, true];
+      return from.apply(this, arguments);
+    };
+    Promise.all = function (values) {
+      if (!next) return all.apply(this, arguments);
+      next = false;
+      window.navHeld = true;
+      return new Promise((resolve, reject) => {
+        window.releaseNav = () => {
+          window.navHeld = false;
+          all.call(Promise, values).then(resolve, reject);
+        };
+      });
+    };
+  });
+}
+
+export const CHECKOUT = "/dashboards?name=checkout";
+export const ENDED = "Your session has ended. Enter the token again.";
+export const status = (page) => page.getByRole("status");
+export const card = (page, name) => page.getByRole("region", { name, exact: true });
+export const tile = (page) => card(page, "Checkout latency, whole range").getByRole("listitem");
+export const environment = (page) => page.getByLabel("deployment.environment");
+export const list = (page) => page.getByRole("link", { name: /Checkout/ });
+export const dashboardsLink = (page) => page.getByRole("navigation").getByRole("link", { name: "Dashboards" });
+export const order = (page) => page.evaluate(() => window.order);
+export const search = (page) => page.evaluate(() => location.search);
+export const fetched = (events, path) => events.filter((event) => event.startsWith(`fetch:${path} `));
+
+// A bounded wait for the page to paint what it has: two animation frames.
+export async function settle(page) {
+  let timer;
+  const stuck = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("settle took over 3 s")), 3000)));
+  try {
+    const frames = page.evaluate(async () => {
+      await Promise.allSettled(window.parked ?? []);
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    await Promise.race([frames, stuck]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -601,6 +601,10 @@ mod tests {
             ("routes/metrics/+page.svelte", "from \"../../lib/url.js\""),
             ("routes/traces/+page.svelte", "from \"../../lib/url.js\""),
             (
+                "routes/dashboards/+page.svelte",
+                "from \"../../lib/url.js\"",
+            ),
+            (
                 "routes/traces/[id]/+page.svelte",
                 "from \"../../../lib/url.js\"",
             ),

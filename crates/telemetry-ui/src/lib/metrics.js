@@ -17,6 +17,8 @@ const FIELD_ERRORS = [
   [/too many groups/, "by", "Error: More than 100 groups. Remove a key or add an attribute filter."],
 ];
 
+export const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
+
 export const AGG = {
   avg: "Average",
   min: "Min",
@@ -165,4 +167,12 @@ export function describeUnits(names, name, [start, end]) {
       ? `${name} is stored with several kinds: ${kinds.join(", ")}. Every aggregation is offered, and the server refuses one that does not fit every kind.`
       : "";
   return { unit: hits[0].unit, kind: kinds.includes("summary") ? "summary" : kinds[0], note };
+}
+
+export function fmt(value, suffix) {
+  if (value === null || value === undefined) return "no value";
+  const r = Number(value.toPrecision(3));
+  const a = Math.abs(r);
+  const [div, prefix] = a >= 1e9 ? [1e9, "G"] : a >= 1e6 ? [1e6, "M"] : a >= 1e4 ? [1e3, "k"] : [1, ""];
+  return [Number((r / div).toPrecision(3)), prefix, suffix].filter((part) => part !== "").join(" ");
 }

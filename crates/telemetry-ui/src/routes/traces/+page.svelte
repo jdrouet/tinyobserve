@@ -540,10 +540,6 @@
     grid-area: spans;
   }
 
-  .muted {
-    color: var(--color-text-muted);
-  }
-
   .rows-panel > .notice,
   .rows-panel > .error-panel {
     margin-block: var(--space-2);

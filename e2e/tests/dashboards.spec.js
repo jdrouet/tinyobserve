@@ -80,15 +80,17 @@ test("a value Panel puts the worst tiles first", async ({ page }) => {
   ]);
 });
 
-test("value tiles show their status bar in forced colours", async ({ page }) => {
-  const canvasText = () =>
-    page.evaluate(() => {
-      const probe = Object.assign(document.createElement("i"), { style: "color: CanvasText" });
+test("value tiles show a level dot and word, and the word in forced colours", async ({ page }) => {
+  const resolved = (colour) =>
+    page.evaluate((value) => {
+      const probe = Object.assign(document.createElement("i"), { style: `color: ${value}` });
       document.body.append(probe);
-      const colour = getComputedStyle(probe).color;
+      const resolvedColour = getComputedStyle(probe).color;
       probe.remove();
-      return colour;
-    });
+      return resolvedColour;
+    }, colour);
+  const dot = (tile) =>
+    tile.evaluate((el) => getComputedStyle(el.querySelector(".sev"), "::before").backgroundColor);
   const valueOffset = async (tile) =>
     (await tile.getByRole("paragraph").boundingBox()).x - (await tile.boundingBox()).x;
 
@@ -111,24 +113,23 @@ test("value tiles show their status bar in forced colours", async ({ page }) => 
         await expect(level.getByRole("listitem").getByText(text, { exact: true })).toHaveCount(3);
       }
       for (const label of await level.getByRole("listitem").getByText(/^(OK|Warning|Critical)$/).all()) await expect(label).toBeVisible();
-      const reference = await canvasText();
+      const reference = await resolved("CanvasText");
       const levelTiles = await level.getByRole("listitem").all();
       const neutralTiles = await neutral.getByRole("listitem").all();
       for (const tile of levelTiles) {
-        await expect(tile).toHaveCSS("border-left-style", "solid");
-        await expect(tile).toHaveCSS("border-left-width", "4px");
-        await expect(tile).toHaveCSS("border-left-color", reference);
         await expect(tile.getByText(/^(OK|Warning|Critical)$/)).toHaveCSS("color", reference);
       }
-      for (const tile of neutralTiles) await expect(tile).toHaveCSS("border-left-style", "none");
 
       const offsets = [await valueOffset(neutralTiles[0]), await valueOffset(levelTiles[0])];
       expect(Math.abs(offsets[0] - offsets[1])).toBeLessThanOrEqual(1);
 
       await page.emulateMedia({ forcedColors: "none", colorScheme });
       for (const tile of [...levelTiles, ...neutralTiles]) await expect(tile).toHaveCSS("border-left-style", "none");
-      for (const tile of levelTiles) await expect(tile).toHaveCSS("background-image", /linear-gradient/);
-      for (const tile of neutralTiles) await expect(tile).toHaveCSS("background-image", "none");
+      const tokens = { OK: "--color-ok", Warning: "--color-sev-warn", Critical: "--color-sev-error" };
+      for (const tile of levelTiles) {
+        const word = await tile.getByText(/^(OK|Warning|Critical)$/).innerText();
+        expect(await dot(tile)).toBe(await resolved(`var(${tokens[word]})`));
+      }
     }
   }
 });
@@ -449,7 +450,7 @@ test("a Dashboards load cut short by signing out shows no error after signing in
   await parkFirstJson(page, "/api/dashboards");
   let calls = 0;
   await page.route("**/api/dashboards", (route) =>
-    calls++ === 1 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
+    calls++ === 0 ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.continue(),
   );
   await signIn(page, "/dashboards");
   await expect(page.getByRole("status").filter({ hasText: "Loading dashboards…" })).toBeVisible();

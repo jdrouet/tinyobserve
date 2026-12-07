@@ -15,6 +15,7 @@
     describeUnits,
     fieldError,
     groupName,
+    ids,
     readMetricsUrl,
     reviveGroups,
     stepLabel,
@@ -28,7 +29,6 @@
   const LIMIT = "Up to 8 lines at once. Uncheck one first.";
   const STEP_HINT = "Use a step at least as long as the collection interval, often 1 minute.";
   const SENT = ["name", "agg", "quantile", "step", "by", "attributes", "range", "from", "to"];
-  const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
 
   let form = $state(readMetricsUrl(""));
   let errors = $state({});

@@ -24,7 +24,7 @@ const announcerWithoutStyle = {
   },
 };
 
-// Lists each client JS chunk with its module ids and CSS, outside build/, for first-load.js to prove the Metrics and Traces code stays out of the first load.
+// Lists each client JS chunk with its module ids and CSS, outside build/, for first-load.js to prove the Metrics, Traces and Dashboards code stays out of the first load.
 const clientChunks = {
   name: "client-chunks",
   apply: "build",

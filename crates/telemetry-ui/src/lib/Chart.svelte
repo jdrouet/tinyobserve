@@ -1,18 +1,11 @@
 <script>
   import uPlot from "uplot";
+  import { fmt } from "./metrics.js";
 
   let { xs, groups, unit, label, describedby, partial, multiDay, onlimit } = $props();
 
   const DASHES = [[], [8, 4], [2, 4]];
   const pad = (n) => String(n).padStart(2, "0");
-
-  function fmt(value, suffix) {
-    if (value === null || value === undefined) return "no value";
-    const r = Number(value.toPrecision(3));
-    const a = Math.abs(r);
-    const [div, prefix] = a >= 1e9 ? [1e9, "G"] : a >= 1e6 ? [1e6, "M"] : a >= 1e4 ? [1e3, "k"] : [1, ""];
-    return [Number((r / div).toPrecision(3)), prefix, suffix].filter((part) => part !== "").join(" ");
-  }
 
   function when(seconds, inProgress) {
     const date = new Date(seconds * 1000);

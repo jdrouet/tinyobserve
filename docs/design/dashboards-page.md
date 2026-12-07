@@ -1,5 +1,7 @@
 # Dashboards page
 
+Note: #465 rebuilt the page on ui/svelte. A threshold level is a dot plus a word: "OK" (green, `--color-ok`), "Warning", "Critical". Logs Panel rows expand inline with `<details>`, with no chevron. The layout breakpoint is 60rem. Below 60rem the status line reserves two lines. The URL is written with a shallow `goto` before the Panel queries.
+
 Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 300 KiB for all JS and CSS and 150 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system").
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.

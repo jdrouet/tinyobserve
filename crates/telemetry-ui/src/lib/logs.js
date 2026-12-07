@@ -64,7 +64,7 @@ export function between(startNano, endNano) {
     : `${day(start)} ${hm(start)} and ${day(end)} ${hm(end)}`;
 }
 
-function typed(text) {
+export function typed(text) {
   if (text === "true" || text === "false") return text === "true";
   if (/^-?\d+$/.test(text)) {
     const int = BigInt(text);
@@ -165,7 +165,7 @@ export function reviveLogs(data) {
 }
 
 // `attr` keeps the plain key=value rule for saved URLs; quoted-key lines go to `qattr`.
-function addAttr(params, line) {
+export function addAttr(params, line) {
   params.append(/^\s*"/.test(line) ? "qattr" : "attr", line);
 }
 
@@ -260,3 +260,34 @@ export function check(filters, now) {
   if (Object.keys(parsed.attrs).length) body.attributes = parsed.attrs;
   return { body, window: [start, end] };
 }
+
+export function logRow(log) {
+  const [word, cls] = severity(log);
+  const service = log.resource_attributes?.["service.name"];
+  const body = log.body;
+  return {
+    log,
+    word,
+    cls,
+    date: new Date(millis(log.time_unix_nano)),
+    service: service === undefined ? "(no service)" : String(service),
+    noService: service === undefined,
+    msg: body === null ? "(no message)" : (typeof body === "string" ? body : jsonText(body)).replace(/\s*[\r\n]+\s*/g, " "),
+  };
+}
+
+const stamp = (n) => `${rowTime(new Date(millis(n)), true)} (${utc(n)})`;
+
+export function logGroups(log) {
+  const info = [["Time", stamp(log.time_unix_nano)]];
+  if (log.observed_time_unix_nano !== "0") info.push(["Observed time", stamp(log.observed_time_unix_nano)]);
+  info.push(["Severity", `${log.severity_text} (${log.severity_number})`]);
+  if (log.scope_name || log.scope_version) info.push(["Scope", `${log.scope_name} ${log.scope_version}`.trim()]);
+  if (log.trace_id) info.push(["Trace ID", log.trace_id, true]);
+  if (log.span_id) info.push(["Span ID", log.span_id]);
+  if (log.flags) info.push(["Flags", log.flags]);
+  return [["Log attributes", entries(log.attributes)], ["Resource attributes", entries(log.resource_attributes)], ["Details", info]];
+}
+
+export const traceHref = (log, range) =>
+  realId(log.trace_id, 32) ? `/traces/${log.trace_id}?${range}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}` : "";
