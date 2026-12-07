@@ -1,6 +1,6 @@
 <script>
   import { entries, millis, pretty, rowTime, utc } from "./logs.js";
-  import { fmtDuration } from "./traces.js";
+  import { after, fmtDuration } from "./traces.js";
 
   // `filters` is the results query that Links keep.
   let { node, t0, filters, onback } = $props();
@@ -8,10 +8,6 @@
   let section = $state();
 
   const span = $derived(node.span);
-  const after = (nanos) => {
-    const gap = BigInt(nanos) - node.start;
-    return gap > 0n ? gap : 0n;
-  };
   const stamp = (nanos) => `${rowTime(new Date(millis(nanos)), true)} (${utc(nanos)})`;
   const service = $derived(span.resource_attributes?.["service.name"]);
   const info = $derived.by(() => {
@@ -20,15 +16,13 @@
     const pairs = [
       ["Service", service === undefined ? "(no service)" : service],
       ["Status", status + (s.status_message ? ": " + s.status_message : "")],
-    ];
-    pairs.push(
       ["Kind", ["Unspecified", "Internal", "Server", "Client", "Producer", "Consumer"][s.kind] ?? s.kind],
       ["Start", stamp(s.start_time_unix_nano)],
       ["Offset", `${fmtDuration(node.start - t0)} after the trace start`],
-      ["Duration", fmtDuration(after(s.end_time_unix_nano))],
+      ["Duration", fmtDuration(after(s.end_time_unix_nano, node.start))],
       ["Span ID", s.span_id],
       ["Parent span ID", /^0*$/.test(s.parent_span_id) ? "None" : s.parent_span_id + (node.orphan ? " (not stored)" : "")],
-    );
+    ];
     if (s.trace_state) pairs.push(["Trace state", s.trace_state]);
     if (s.flags) pairs.push(["Flags", s.flags]);
     if (s.scope_name || s.scope_version) pairs.push(["Scope", `${s.scope_name} ${s.scope_version}`.trim()]);
@@ -76,7 +70,7 @@
     <ol>
       {#each span.events as event}
         <li>
-          <span class="mono">+{fmtDuration(after(event.time_unix_nano))} {event.name}</span>
+          <span class="mono">+{fmtDuration(after(event.time_unix_nano, node.start))} {event.name}</span>
           {#if entries(event.attributes).length}
             <h4>Attributes</h4>
             {@render pairs(entries(event.attributes))}

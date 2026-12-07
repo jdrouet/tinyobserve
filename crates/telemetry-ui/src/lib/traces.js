@@ -2,7 +2,7 @@ import { BUSY_SENTENCES, check, readUrl, snapshot } from "./logs.js";
 
 export const BAD_ID = "This link does not hold a valid trace ID. A trace ID is 32 hexadecimal characters.";
 export const NOT_FOUND = "No spans are stored for this trace ID. It may be older than the retention period, or the ID may be wrong.";
-export const SLOW = "Opening the trace took too long. Try again in a moment.";
+const SLOW = "Opening the trace took too long. Try again in a moment.";
 const MIN_MS = "Error: Enter a duration in milliseconds, 0 or more.";
 
 // Results views by Kit historyIndex, and the trace entries whose previous entry is the results view.
@@ -60,6 +60,14 @@ export function traceIn(path) {
     return;
   }
 }
+
+// The time from `from` to `nanos`, 0 when it is earlier.
+export function after(nanos, from) {
+  const gap = BigInt(nanos) - from;
+  return gap > 0n ? gap : 0n;
+}
+
+export const plural = (n) => `${n.toLocaleString("en-US")} span${n === 1 ? "" : "s"}`;
 
 export function fmtDuration(value) {
   const n = BigInt(value);

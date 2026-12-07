@@ -7,11 +7,10 @@
   import Waterfall from "../../../lib/Waterfall.svelte";
   import { NETWORK_ERROR, TZ, exactKeys, millis, rangeParams, readUrl, rowTime } from "../../../lib/logs.js";
   import { publishRange, request } from "../../../lib/session.svelte.js";
-  import { BAD_ID, NOT_FOUND, buildTree, fmtDuration, traceFailure, traceIn, trip } from "../../../lib/traces.js";
+  import { BAD_ID, NOT_FOUND, buildTree, fmtDuration, plural, traceFailure, traceIn, trip } from "../../../lib/traces.js";
   import { entry, go, oldLink, replaceUrl } from "../../../lib/url.js";
 
   const wide = new MediaQuery("(min-width: 60rem)");
-  const plural = (n) => `${n.toLocaleString("en-US")} span${n === 1 ? "" : "s"}`;
 
   let trace = $state.raw(null);
   let failure = $state.raw(null);
@@ -136,7 +135,6 @@
       t0,
       total: end > t0 ? end - t0 : 0n,
       returned,
-      truncated: data.truncated,
       incomplete: data.incomplete && (!data.truncated || !data.root || built.rows.some((n) => n.orphan)),
       note: data.truncated ? `Showing ${returned} of ${data.span_count.toLocaleString("en-US")} spans.` : plural(data.span_count) + ".",
     };
@@ -239,9 +237,9 @@
         <span>{plural(data.span_count)}</span>
       </p>
       <p class="trace-id"><span>Trace ID</span> <span class="id">{data.trace_id}</span></p>
-      {#if trace.truncated || trace.incomplete}
+      {#if trace.data.truncated || trace.incomplete}
         <div class="notices">
-          {#if trace.truncated}
+          {#if trace.data.truncated}
             <div class="notice">
               <h3>This trace is too large to show whole</h3>
               <p>Showing the first {trace.returned} of {data.span_count.toLocaleString("en-US")} spans, earliest first. Spans after that are left out.</p>

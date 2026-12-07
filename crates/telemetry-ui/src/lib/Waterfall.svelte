@@ -1,6 +1,6 @@
 <script>
   import { MediaQuery } from "svelte/reactivity";
-  import { fmtDuration, visible } from "./traces.js";
+  import { after, fmtDuration, visible } from "./traces.js";
 
   let { built, t0, total, open, selected, onselect, ontoggle, onexpand, ontitle } = $props();
 
@@ -12,10 +12,6 @@
   const ticks = $derived(Array.from({ length: total ? 5 : 1 }, (_, k) => fmtDuration((total * BigInt(k)) / 4n)));
   const fraction = (value) => (total ? Number((value * 1000000n) / total) / 1e6 : 0);
   const service = (n) => n.span.resource_attributes?.["service.name"];
-  const after = (nanos, from) => {
-    const gap = BigInt(nanos) - from;
-    return gap > 0n ? gap : 0n;
-  };
 
   export const row = (i) => tree?.querySelector(`[data-i="${i}"]`);
 

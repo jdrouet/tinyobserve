@@ -6,12 +6,11 @@
   import RangeFields from "../../lib/RangeFields.svelte";
   import { NETWORK_ERROR, TZ, between, encode, failure, millis, rowTime } from "../../lib/logs.js";
   import { request, session, takeResume } from "../../lib/session.svelte.js";
-  import { fmtDuration, readTracesUrl, tracesParams, tracesQuery, trip } from "../../lib/traces.js";
+  import { fmtDuration, plural, readTracesUrl, tracesParams, tracesQuery, trip } from "../../lib/traces.js";
   import { entry, isObsolete, oldLink, replaceUrl } from "../../lib/url.js";
 
   const CAP = 1000;
   const wide = new MediaQuery("(min-width: 60rem)");
-  const plural = (n) => `${n.toLocaleString("en-US")} span${n === 1 ? "" : "s"}`;
 
   let form = $state(readTracesUrl(""));
   let errors = $state({});
@@ -615,9 +614,7 @@
       font-family: var(--font-sans);
     }
 
-    .rows-head .label:nth-child(n + 5),
-    .trace-row .dur,
-    .trace-row .spans {
+    .rows-head .label:nth-child(n + 5) {
       text-align: right;
     }
 
