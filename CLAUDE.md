@@ -7,6 +7,7 @@ Domain words are defined in CONTEXT.md. Use its capitalised terms in code, docs 
 These are the `check` job of .github/workflows/ci.yml, in order (the job also checks that .nvmrc matches the Dockerfile and that without a UI bundle cargo warns and the UI tests pass, or fails when required), plus the `shellcheck`, `coverage` and `e2e` jobs. ci.yml is the authority if they drift. Run all of them before handing off.
 
 ```
+export TINYOBSERVE_REQUIRE_UI=1
 scripts/ui-bundle.sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -24,7 +25,7 @@ scripts/coverage.sh
 scripts/e2e.sh up --build --exit-code-from playwright
 ```
 
-`scripts/ui-bundle.sh` builds crates/telemetry-ui/build in the Node image pinned in the Dockerfile and needs only Docker. The `check` and `coverage` jobs run it first with `TINYOBSERVE_REQUIRE_UI=1`, so a missing bundle fails them (ADR 0033).
+`scripts/ui-bundle.sh` builds crates/telemetry-ui/build in the Node image pinned in the Dockerfile and needs only Docker. The `check` and `coverage` jobs set `TINYOBSERVE_REQUIRE_UI=1`, so a missing bundle fails them instead of embedding the placeholder (ADR 0033). Without the bundle, local coverage falls below the floor.
 
 The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing.
 
@@ -40,7 +41,7 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 - A change to OTLP ingestion must keep e2e/tests/collector.spec.js passing. In the e2e stack a pinned OpenTelemetry Collector sends logs, metrics and traces to tinyobserve, and the spec reads each back through the query API. Run it with the `scripts/e2e.sh` line of the Gate.
 - A change to the MCP server must keep e2e/tests/mcp.spec.js passing. In the e2e stack the spec runs a pinned MCP Inspector CLI against /mcp, checks each tool's input schema and call arguments with a pinned Ajv, then lists the tools and calls each one on seeded data. Run it with the `scripts/e2e.sh` line of the Gate.
 - To update a PR that is behind main, run `gh pr update-branch <number>`. GitHub signs that merge commit, so it meets the signed-commit rule. It cannot resolve conflicts: then rebase the branch on origin/main, keep every commit signed, and push with `git push --force-with-lease=<branch>:<expected sha>`, so the history stays linear.
-- release.yml jobs run on pull requests that touch Dockerfile, .dockerignore, deploy/, crates/, Cargo files, rust-toolchain.toml, cliff.toml, scripts/release-prepare.sh or the workflow itself. They cannot run locally: `build` step "Smoke test under systemd", `smoke-deb` step "Install, upgrade, remove and purge", `image` step "Smoke test the container and the Compose example". The `publish (dry run)` job runs scripts/release-prepare.sh, the publish job's no-secret steps, and never pushes or releases.
+- release.yml jobs run on pull requests that touch Dockerfile, .dockerignore, deploy/, crates/, Cargo files, rust-toolchain.toml, cliff.toml, scripts/release-prepare.sh, scripts/ui-bundle.sh or the workflow itself. They cannot run locally: `build` step "Smoke test under systemd", `smoke-deb` step "Install, upgrade, remove and purge", `image` step "Smoke test the container and the Compose example". The `publish (dry run)` job runs scripts/release-prepare.sh, the publish job's no-secret steps, and never pushes or releases.
 
 ## Reload and startup changes
 
@@ -72,7 +73,6 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 - Build it with `npm ci && npm run build` in crates/telemetry-ui (Node version in .nvmrc) or with `scripts/ui-bundle.sh`. Without it cargo embeds a placeholder page and warns. `TINYOBSERVE_REQUIRE_UI=1` makes that an error, and release builds set it.
 - `cargo test -p tinyobserve-telemetry-ui` enforces the budget (all JS and CSS at most 300 KiB, first page load at most 150 KiB, from build/first-load.txt) and the source rules in src/: no `{@html}`, no HTML sinks, no `style=` attribute, no other host. Run it after building the bundle.
 - The CSP allows the single inline bootstrap script by hash, computed at startup. Never add `'unsafe-inline'`.
-- On ui/svelte, the browser e2e projects run only the specs in `ported` in e2e/playwright.config.js. A page story adds its spec.
 - A change to the app sources adds or updates an e2e test that fails without it (ADR 0020), and the PR's Validation names that test.
 - A design review drives the running app through the Playwright browser tools, which run in a container with host networking, so the app must be reachable on localhost. `scripts/localhost.sh` starts a seeded one and prints its URL and token; `scripts/localhost.sh down` removes it (e2e/README.md).
 

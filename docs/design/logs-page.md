@@ -130,7 +130,7 @@ As in "Copy", except: "Skip to results" and "More filters" are gone. New: "Filte
 
 ### e2e
 
-`e2e/tests/logs.spec.js` from main must pass with selector edits only, then join the `ported` list. The design keeps every name it uses: the list "Logs, newest first" with one `listitem` per log, the `time` elements, the labels "Message contains" and "Attributes" (with its description), the buttons "Search" and "Load older logs", the status texts, the headings "Resource attributes", "The search did not work" and "Sign in". The expected edits all follow from the details moving out of the row:
+`e2e/tests/logs.spec.js` from main must pass with selector edits only. The design keeps every name it uses: the list "Logs, newest first" with one `listitem` per log, the `time` elements, the labels "Message contains" and "Attributes" (with its description), the buttons "Search" and "Load older logs", the status texts, the headings "Resource attributes", "The search did not work" and "Sign in". The expected edits all follow from the details moving out of the row:
 
 - "search, expand and page logs": `expect(newest).toContainText("deployment.environment")` reads the detail panel (`#log-detail`).
 - The two "above 2^53" tests: the `getByText` counts span the row and the detail panel, not the list item alone.

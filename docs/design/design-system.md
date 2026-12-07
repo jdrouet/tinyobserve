@@ -427,7 +427,7 @@ Markup, rendered with no wrapper element, so every node is a direct child of `.p
 <p class="field-error" id="to-error" role="alert"></p>
 ```
 
-- Ids, names, labels, option values, option text and order are today's, because the ported specs select by them. One page renders one `RangeFields`, so the ids stay unique.
+- Ids, names, labels, option values, option text and order are today's, because the e2e specs select by them. One page renders one `RangeFields`, so the ids stay unique.
 - From and To carry `aria-invalid="true"` and `aria-describedby` pointing at their error only while it shows an error. The page supplies the error text ("Error: …", the Field error rules) and the field stays the first invalid field the page focuses.
 - `.field-inline`: `display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%`. Label `--text-sm` `--weight-medium`. Select and inputs at their natural width, `min-width: 0; max-width: 100%`. Inputs and the select follow Text input, select.
 - In the toolbar, the hint and both field errors take `flex-basis: 100%`; from `60rem` up they also take `order: 1`, so they sit on a row under the toolbar's controls. An empty field error takes no space (it leaves the flow), so the toolbar keeps 44 px until there is an error.

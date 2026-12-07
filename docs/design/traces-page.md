@@ -269,7 +269,7 @@ As in "Copy", except: "Skip to results" is gone. New: the column labels "Time", 
 
 ### e2e
 
-`e2e/tests/traces.spec.js` from main must pass with selector edits only, then join the `ported` list. The design keeps every name it uses: the button "Search", the headings "No traces found", "The search did not work" and "Can't open the trace", the trace title as a level 2 heading, and the span details as a region named after the span ("seeded span").
+`e2e/tests/traces.spec.js` from main must pass with selector edits only. The design keeps every name it uses: the button "Search", the headings "No traces found", "The search did not work" and "Can't open the trace", the trace title as a level 2 heading, and the span details as a region named after the span ("seeded span").
 
 A possible edit that is not a selector edit, to name in the PR if it is needed: "a Traces search replaced by a newer one shows no stale error" fails call 1 (`calls++ === 1`). If today's page sends a search before sign-in, as today's Logs page did, the first search after sign-in is call 0 in the new shell, and the counter moves as in the #462 Logs fixtures. The implementer checks which call the fixture means.
 
