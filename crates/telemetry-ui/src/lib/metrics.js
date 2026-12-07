@@ -143,13 +143,14 @@ const displayUnit = (unit) => (unit === "1" ? "" : unit.replace(/^\{(.*)\}$/, "$
 
 export function unitLabel(unit, agg, kind) {
   const base = displayUnit(unit);
-  return agg === "rate" ? (base && kind && kind !== "summary" ? base + "/s" : "per second") : base;
+  return agg === "rate" ? (base && kind !== "summary" ? base + "/s" : "per second") : base;
 }
 
 const DAY = 86_400_000_000_000n;
 const sorted = (list) => [...new Set(list)].sort();
 
-// The unit to show (undefined for none), the single kind if any, and the #78 note. `window` is the aligned query [start, end] in nanoseconds.
+// The unit to show (undefined for none), the kind and the #78 note. For mixed kinds the kind is "summary" when a Summary
+// is among them, so a rate takes the conservative label. `window` is the aligned query [start, end] in nanoseconds.
 export function describeUnits(names, name, [start, end]) {
   const none = { unit: undefined, kind: undefined, note: "" };
   const hits = names.metrics.filter((metric) => metric.name === name);
@@ -167,5 +168,5 @@ export function describeUnits(names, name, [start, end]) {
     kinds.length > 1
       ? `${name} is stored with several kinds: ${kinds.join(", ")}. Every aggregation is offered, and the server refuses one that does not fit every kind.`
       : "";
-  return { unit: hits[0].unit, kind: kinds.length === 1 ? kinds[0] : undefined, note };
+  return { unit: hits[0].unit, kind: kinds.includes("summary") ? "summary" : kinds[0], note };
 }

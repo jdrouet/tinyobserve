@@ -652,11 +652,18 @@ test("a truncated list's last name with two descriptors says it has several unit
   await expect(page.locator("#agg option")).toHaveText(["Average", "Min", "Max", "Last value", "Sum"]);
 });
 
-test("a rate over a name stored as Summary and Sum reads per second, not a unit per second", async ({ page }) => {
-  await fakeNames(page, [descriptor("x.mix", "summary", "s"), descriptor("x.mix", "sum", "s")]);
+test("a rate over a name stored as Summary and Counter reads per second, not a unit per second", async ({ page }) => {
+  await fakeNames(page, [descriptor("x.mix", "summary", "s"), descriptor("x.mix", "counter", "s")]);
   await fakeQuery(page);
   await signIn(page, "/metrics?range=1h&name=x.mix&agg=rate");
   await expect(unitLine(page)).toHaveText("per second");
+});
+
+test("a rate over a name stored as Counter and UpDownCounter keeps its unit per second", async ({ page }) => {
+  await fakeNames(page, [descriptor("x.sums", "counter", "By"), descriptor("x.sums", "updowncounter", "By")]);
+  await fakeQuery(page);
+  await signIn(page, "/metrics?range=1h&name=x.sums&agg=rate");
+  await expect(unitLine(page)).toHaveText("By/s");
 });
 
 test("a long unit wraps in the legend instead of widening the page", async ({ page }) => {
