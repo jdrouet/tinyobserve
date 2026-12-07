@@ -221,7 +221,7 @@ As in "Copy", "Tags of the picked metric", "Series count in the metric list" and
 
 ### e2e
 
-`e2e/tests/metrics.spec.js` from main must pass with selector edits only, then join the `ported` list in `e2e/playwright.config.js`. The design keeps every label, name, text and id the spec uses (Metric, Aggregation, Quantile, Step, Group by, Time range, Attributes, Sort by, "More filters", Show chart, "Show only …", the two error headings, regions "Tags" and "Data table", img "Chart of …", "Show data as a table", "N more line(s)", "Up to 8 lines at once. Uncheck one first.", "At HH:MM", "per second", `agg-error`, `tags-list`, `tags-more`, metric-list rows named "{metric} {count}", the chart status line as the first `role="status"`).
+`e2e/tests/metrics.spec.js` from main must pass with selector edits only. The design keeps every label, name, text and id the spec uses (Metric, Aggregation, Quantile, Step, Group by, Time range, Attributes, Sort by, "More filters", Show chart, "Show only …", the two error headings, regions "Tags" and "Data table", img "Chart of …", "Show data as a table", "N more line(s)", "Up to 8 lines at once. Uncheck one first.", "At HH:MM", "per second", `agg-error`, `tags-list`, `tags-more`, metric-list rows named "{metric} {count}", the chart status line as the first `role="status"`).
 
 Edits that are not selector edits, to name in the PR:
 

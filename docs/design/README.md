@@ -16,4 +16,4 @@ The web UI is a SvelteKit app compiled into the binary (ADR 0033). It loads noth
 - The UI supports current Firefox and Chrome. Safari and mobile browser engines are not supported (ADR 0028).
 - The page works from 320 CSS px wide up to wide desktop screens, and at 200% zoom.
 - Native HTML first: `<form>`, `<details>`/`<summary>`, `<select>`, `<input type="datetime-local">`, `<datalist>`.
-- A change to the UI adds or updates an e2e test that fails without it (ADR 0020). On `ui/svelte`, only the specs in the `ported` list of `e2e/playwright.config.js` run.
+- A change to the UI adds or updates an e2e test that fails without it (ADR 0020).
