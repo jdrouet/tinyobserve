@@ -4,7 +4,8 @@
   import { beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import LogDetail from "../lib/LogDetail.svelte";
-  import { nav, request, takeResume } from "../lib/session.svelte.js";
+  import RangeFields from "../lib/RangeFields.svelte";
+  import { request, takeResume } from "../lib/session.svelte.js";
   import { entry, isObsolete, replaceUrl } from "../lib/url.js";
   import {
     DEFAULTS,
@@ -17,7 +18,6 @@
     encode,
     failure,
     jsonText,
-    local,
     millis,
     rangeParams,
     readUrl,
@@ -57,10 +57,6 @@
   let written;
 
   onDestroy(() => controller?.abort());
-
-  $effect(() => {
-    nav.range = rangeParams(form).toString();
-  });
 
   // A link, Back or Forward aborts the search in flight. One to the URL already shown changes nothing
   // the effect sees, so it reloads here.
@@ -214,13 +210,6 @@
       status = "No logs found.";
     }
   }
-
-  function changeRange(value) {
-    if (value !== "custom" || form.from) return;
-    const [from, to] = accepted?.window ?? [Date.now() - 3600 * 1000, Date.now()];
-    form.from = local(from);
-    form.to = local(to);
-  }
 </script>
 
 <svelte:head><title>Logs · tinyobserve</title></svelte:head>
@@ -248,53 +237,7 @@
       />
       <p class="hint visually-hidden" id="text-hint">Ignores case. Only matches text messages.</p>
     </div>
-    <div class="field-inline">
-      <label for="range">Time range</label>
-      <select
-        id="range"
-        name="range"
-        aria-describedby={form.range === "custom" ? "range-hint" : undefined}
-        bind:value={form.range}
-        onchange={(event) => changeRange(event.currentTarget.value)}
-      >
-        <option value="15m">Last 15 minutes</option>
-        <option value="1h">Last 1 hour</option>
-        <option value="6h">Last 6 hours</option>
-        <option value="24h">Last 24 hours</option>
-        <option value="7d">Last 7 days</option>
-        <option value="31d">Last 31 days</option>
-        <option value="custom">Custom</option>
-      </select>
-    </div>
-    {#if form.range === "custom"}
-      <p class="hint" id="range-hint">In your local time zone, {TZ}.</p>
-      <div class="field-inline">
-        <label for="from">From</label>
-        <input
-          type="datetime-local"
-          id="from"
-          name="from"
-          step="1"
-          aria-invalid={errors.from ? "true" : undefined}
-          aria-describedby={errors.from ? "from-error" : undefined}
-          bind:value={form.from}
-        />
-      </div>
-      <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
-      <div class="field-inline">
-        <label for="to">To</label>
-        <input
-          type="datetime-local"
-          id="to"
-          name="to"
-          step="1"
-          aria-invalid={errors.to ? "true" : undefined}
-          aria-describedby={errors.to ? "to-error" : undefined}
-          bind:value={form.to}
-        />
-      </div>
-      <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
-    {/if}
+    <RangeFields bind:form {errors} fill={() => accepted?.window ?? [Date.now() - 3600e3, Date.now()]} />
     <button type="submit" class="button-primary" aria-busy={loading && !loadingMore ? "true" : undefined}>Search</button>
   </div>
 
@@ -447,36 +390,6 @@
     margin-inline-end: var(--space-2);
   }
 
-  .field-inline {
-    min-width: 0;
-    max-width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1);
-  }
-
-  .field-inline label {
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-  }
-
-  .field-inline input,
-  .field-inline select {
-    width: auto;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .page-head > .hint,
-  .page-head > .field-error {
-    flex-basis: 100%;
-  }
-
-  .page-head > .field-error:empty {
-    position: absolute;
-  }
-
   .field-text {
     flex: 1 1 100%;
   }
@@ -625,11 +538,6 @@
   }
 
   @media (min-width: 60rem) {
-    .page-head > .hint,
-    .page-head > .field-error {
-      order: 1;
-    }
-
     form.logs {
       height: calc(100dvh - 2 * var(--space-3));
       min-height: var(--panes-min-h);

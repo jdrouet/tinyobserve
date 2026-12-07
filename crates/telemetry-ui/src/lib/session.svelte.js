@@ -8,6 +8,14 @@ export const session = $state({ view: "checking", notice: "", failure: "network"
 // The current page's time range as a query string, carried by the links to the other pages.
 export const nav = $state({ range: "" });
 
+// The last page to publish owns the range; a departing page clears it only if it is still the owner.
+let owner;
+export function publishRange(range) {
+  const mine = (owner = {});
+  nav.range = range;
+  return () => owner === mine && (nav.range = "");
+}
+
 // Blocked storage reads as absent.
 function flag(value) {
   try {
