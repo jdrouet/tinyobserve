@@ -375,3 +375,20 @@ test("B1: a Definitions 401 that lands with a link click is ignored", async ({ p
   const abort = events.indexOf("hold:abort");
   if (abort >= 0) expect(reply).toBeLessThan(abort);
 });
+
+test("R12: Open in Logs links an all-services Panel whose query fields are null", async ({ page }) => {
+  await page.route("**/api/dashboards", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const checkout = json.dashboards.find((d) => d.name === "checkout");
+    checkout.panels.push({ kind: "logs", title: "Every log", query: { service: null, min_severity: null, text: null } });
+    await route.fulfill({ response, json });
+  });
+  await signIn(page, CHECKOUT);
+  const every = card(page, "Every log");
+  const link = every.getByRole("link", { name: "Open in Logs" });
+  await expect(link).toHaveAttribute("href", "/?range=1h&attr=deployment.environment%3Dproduction");
+  await link.click();
+  await expect(page.getByRole("list", { name: "Logs, newest first" })).toBeVisible();
+  await expect(page.getByLabel("Attributes", { exact: true })).toHaveValue("deployment.environment=production");
+});
