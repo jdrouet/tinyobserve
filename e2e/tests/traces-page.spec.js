@@ -1009,7 +1009,7 @@ for (const [width, height] of [[320, 640], [390, 844], [640, 400]]) {
           const style = getComputedStyle(el);
           const high = style.overflowY !== "visible" && el.scrollHeight > el.clientHeight + 2 && style.webkitLineClamp === "none";
           // A box that cuts its text with an ellipsis shows the cut; any other clipping hides content.
-            const wide = style.overflowX !== "visible" && style.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 2;
+          const wide = style.overflowX !== "visible" && style.textOverflow !== "ellipsis" && el.scrollWidth > el.clientWidth + 2;
           return high || wide;
         })
         .map((el) => el.className),
