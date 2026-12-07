@@ -701,7 +701,8 @@ test("the tag summary marker sits on the key's line", async ({ page }) => {
   await expect(summary).toBeVisible();
   const lineHeight = await summary.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
   const [box, keyBox] = await Promise.all([summary.boundingBox(), summary.locator(".tag-key").boundingBox()]);
-  expect(keyBox.y - box.y).toBeLessThan(lineHeight);
+  expect(keyBox.y - box.y).toBeLessThan(lineHeight / 2);
+  expect(await summary.textContent()).toMatch(/^\S+ \S/);
 });
 
 test("a long group name and tag value wrap at 320 px", async ({ page }) => {
@@ -725,6 +726,9 @@ test("a long group name and tag value wrap at 320 px", async ({ page }) => {
   await page.getByRole("region", { name: "Tags" }).getByText("k", { exact: true }).click();
   await expect(page.getByRole("button", { name: `Show only k=${value}` })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  const scroll = page.getByRole("region", { name: "Data table" });
+  await expect(scroll).toHaveCSS("overflow-x", "auto");
+  expect(await scroll.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 });
 
 test("a chart panel with nothing in it draws no box after a field error", async ({ page }) => {
