@@ -36,6 +36,7 @@
   const rows = $derived(ranked.map((group, i) => ({ ...group, i, slot: slots[i] })));
   const drawn = $derived(rows.filter((row) => row.slot >= 0).sort((a, b) => a.slot - b.slot));
   const more = $derived(rows.slice(8));
+  const described = $derived(`${label}, ${drawn.length} ${drawn.length === 1 ? "line" : "lines"}.`);
 
   let cursor = $state(null);
   let tableOpen = $state(false);
@@ -156,7 +157,7 @@
   <div
     class="chart"
     role="img"
-    aria-label="{label} Values are in the data table below."
+    aria-label="{described} Values are in the data table below."
     aria-describedby={describedby}
     bind:this={host}
   ></div>
@@ -174,7 +175,7 @@
     <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
       {#if tableOpen}
         <table>
-          <caption class="visually-hidden">{label}</caption>
+          <caption class="visually-hidden">{described}</caption>
           <thead>
             <tr>
               <th scope="col" class="label">Time</th>
@@ -321,7 +322,7 @@
   .gval {
     color: var(--color-text-muted);
     text-align: right;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   summary {

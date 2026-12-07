@@ -75,11 +75,12 @@
         ? "Showing the first 1,000 names. Type the full name if yours is missing."
         : "",
   );
-  // The cap cuts in name order, so only the last listed name can be partial.
+  // The cap cuts in name order, so only the last listed name can be partial. One descriptor of it is untrusted; two or more are not.
   const kind = $derived.by(() => {
     const hits = names.metrics.filter((metric) => metric.name === form.name.trim());
     const one = hits.length && new Set(hits.map((metric) => metric.kind)).size === 1;
-    return one && !(names.truncated && names.metrics.at(-1).name === hits[0].name) ? hits[0].kind : undefined;
+    const cut = hits.length === 1 && names.truncated && names.metrics.at(-1).name === hits[0].name;
+    return one && !cut ? hits[0].kind : undefined;
   });
   // Offer every aggregation while names load, so a value from the URL never shows blank.
   const aggregations = $derived(aggregationsFor(names.loading ? undefined : kind));
@@ -244,8 +245,7 @@
     status = `${lines}, ${stamps.length} ${stamps.length === 1 ? "step" : "steps"} of ${stepLabel(query.step)}. Times are in ${TZ}.`;
     const { name, by = [] } = query.body;
     const { unit, note, agg, when } = query.shown;
-    const shown = Math.min(groups.length, 8);
-    const label = `Chart of ${name}, ${agg}${by.length ? ", by " + by.join(", ") : ""}, ${when}, ${shown} ${shown === 1 ? "line" : "lines"}.`;
+    const label = `Chart of ${name}, ${agg}${by.length ? ", by " + by.join(", ") : ""}, ${when}`;
     const [from, to] = query.bounds.map(millis);
     view = {
       line: unit,

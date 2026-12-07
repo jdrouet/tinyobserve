@@ -143,7 +143,7 @@ const displayUnit = (unit) => (unit === "1" ? "" : unit.replace(/^\{(.*)\}$/, "$
 
 export function unitLabel(unit, agg, kind) {
   const base = displayUnit(unit);
-  return agg === "rate" ? (base && kind !== "summary" ? base + "/s" : "per second") : base;
+  return agg === "rate" ? (base && kind && kind !== "summary" ? base + "/s" : "per second") : base;
 }
 
 const DAY = 86_400_000_000_000n;

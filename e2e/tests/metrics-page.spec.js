@@ -649,6 +649,23 @@ test("a truncated list's last name with two descriptors says it has several unit
   await expect(unitNote(page)).toHaveText(`z.last ${SEVERAL_UNITS}`);
   await expect(legend(page, /^z\.last 3$/)).toBeVisible();
   await expect(unitLine(page)).toHaveCount(0);
+  await expect(page.locator("#agg option")).toHaveText(["Average", "Min", "Max", "Last value", "Sum"]);
+});
+
+test("a rate over a name stored as Summary and Sum reads per second, not a unit per second", async ({ page }) => {
+  await fakeNames(page, [descriptor("x.mix", "summary", "s"), descriptor("x.mix", "sum", "s")]);
+  await fakeQuery(page);
+  await signIn(page, "/metrics?range=1h&name=x.mix&agg=rate");
+  await expect(unitLine(page)).toHaveText("per second");
+});
+
+test("a long unit wraps in the legend instead of widening the page", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await fakeNames(page, [descriptor("x.long", "gauge", "{very.long.unit.name.for.testing.wrap}")]);
+  await fakeQuery(page);
+  await signIn(page, "/metrics?range=1h&name=x.long");
+  await expect(legend(page, /^x\.long 3 very\.long\.unit/)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 
 for (const [again, time, shown] of [
@@ -691,6 +708,11 @@ test("charting causes no CSP violation", async ({ page }) => {
   await expect(page.getByRole("region", { name: "Data table" }).getByRole("table")).toBeVisible();
   await toggle.click();
   await expect(page.getByRole("region", { name: "Data table" }).getByRole("table")).toHaveCount(0);
+  const lines = async () => Number(/(\d+) lines?\./.exec(await chart.getAttribute("aria-label"))[1]);
+  const before = await lines();
+  expect(before).toBeGreaterThan(1);
+  await page.getByRole("checkbox").first().uncheck();
+  await expect.poll(lines, { timeout: 5000 }).toBe(before - 1);
   expect(await page.evaluate(() => window.violations)).toEqual([]);
 });
 
