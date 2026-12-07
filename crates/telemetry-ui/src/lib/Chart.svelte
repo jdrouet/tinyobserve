@@ -326,8 +326,8 @@
   }
 
   summary {
-    display: flex;
-    align-items: center;
+    display: list-item;
+    align-content: center;
     min-height: var(--control-h);
     font-weight: var(--weight-medium);
     cursor: pointer;

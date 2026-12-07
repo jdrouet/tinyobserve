@@ -676,6 +676,34 @@ test("a long unit wraps in the legend instead of widening the page", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 
+test("a long name with no data wraps in the notice and the tags summary at 320 px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await signIn(page, `/metrics?range=1h&agg=avg&name=${"a".repeat(200)}`);
+  await expect(page.getByText(/^Nothing recorded for a{200}/)).toBeVisible();
+  await expect(page.getByText(/^No Series of a{200} in this time range\./)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("every disclosure keeps its native marker", async ({ page }) => {
+  await signIn(page, "/metrics?range=1h&name=queue.depth&agg=max&by=queue");
+  await expect(page.getByText("1 more line")).toBeVisible();
+  await expect(page.getByText(/^\d+ Series of queue\.depth/)).toBeVisible();
+  const summaries = page.locator("summary");
+  expect(await summaries.count()).toBeGreaterThanOrEqual(5);
+  for (const summary of await summaries.all()) {
+    await expect(summary).toHaveCSS("display", "list-item");
+  }
+});
+
+test("a chart panel with nothing in it draws no box after a field error", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await signIn(page, "/metrics?range=31d&agg=sum&step=10&name=queue.depth");
+  await expect(page.getByText("This step gives more than 1,000 points")).toBeVisible();
+  const panel = page.getByRole("region", { name: "Chart" });
+  await expect(panel).toHaveCSS("border-top-width", "0px");
+  await expect(panel).toHaveCSS("padding-top", "0px");
+});
+
 for (const [again, time, shown] of [
   ["crosses UTC midnight", "2026-12-11T00:02:00Z", false],
   ["stays within the same UTC day", "2026-12-10T23:59:30Z", true],

@@ -136,7 +136,7 @@ Data table:
 - `.table-scroll`: `overflow-x: auto`, no height limit (the document scrolls the rows).
 - "Time" is a column label (`.label` style). Group-name headers are data: `--font-mono` `--text-sm` `--color-text`, no uppercase, `--weight-bold`. Row headers are mono, left aligned. "no value" cells are `--color-text-muted`.
 
-Disclosures (More filters, metric list, more lines, data table, tag summaries) share one summary rule: `min-height: var(--control-h)`, `display: flex; align-items: center`, `--weight-medium`, native marker, `cursor: pointer`.
+Disclosures (More filters, metric list, more lines, data table, tag summaries) share one summary rule: `min-height: var(--control-h)`, `display: list-item`, `--weight-medium`, native marker, `cursor: pointer`.
 
 ### Metric list and Tags
 

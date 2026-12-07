@@ -53,7 +53,7 @@
         {#each items as { key, hint, rows, more }}
           <li>
             <details>
-              <summary><span class="tag-key">{key}</span><span class="hint">{hint}</span></summary>
+              <summary><span class="summary-line"><span class="tag-key">{key}</span><span class="hint">{hint}</span></span></summary>
               <table class="tag-values">
                 <caption class="visually-hidden">Values of {key}</caption>
                 <thead>
@@ -117,6 +117,7 @@
 
   .summary {
     margin: 0;
+    overflow-wrap: anywhere;
     color: var(--color-text-muted);
   }
 
@@ -127,14 +128,19 @@
   }
 
   summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2);
+    display: list-item;
+    align-content: center;
     min-height: var(--control-h);
     font-weight: var(--weight-medium);
     overflow-wrap: anywhere;
     cursor: pointer;
+  }
+
+  .summary-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
   }
 
   .tag-key {

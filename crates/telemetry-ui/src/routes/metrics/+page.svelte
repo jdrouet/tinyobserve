@@ -309,11 +309,6 @@
     start();
   }
 
-  function submit(event) {
-    event.preventDefault();
-    ask();
-  }
-
   function edited({ target }) {
     token = undefined;
     for (const id of target.id === "name" || target.id === "quantile" ? [target.id, "agg"] : [target.id]) {
@@ -324,7 +319,16 @@
 
 <svelte:head><title>Metrics · tinyobserve</title></svelte:head>
 
-<form class="metrics" novalidate bind:this={formEl} onsubmit={submit} oninput={edited}>
+<form
+  class="metrics"
+  novalidate
+  bind:this={formEl}
+  onsubmit={(event) => {
+    event.preventDefault();
+    ask();
+  }}
+  oninput={edited}
+>
   <div class="page-head">
     <h1 tabindex="-1" bind:this={heading}>Metrics</h1>
     <div class="field-inline field-name">
@@ -658,8 +662,8 @@
   }
 
   summary {
-    display: flex;
-    align-items: center;
+    display: list-item;
+    align-content: center;
     min-height: var(--control-h);
     font-weight: var(--weight-medium);
     cursor: pointer;
@@ -683,6 +687,19 @@
 
   .field-sort select {
     width: auto;
+  }
+
+  .chart-panel:has(> .status:empty):has(> .chart-region:empty):not(:has(> :not(.status, .chart-region))) {
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .notice,
+  .status,
+  .chart-panel .hint {
+    overflow-wrap: anywhere;
   }
 
   .chart-region[aria-busy="true"] {
