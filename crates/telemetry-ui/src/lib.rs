@@ -26,11 +26,41 @@ fn lookup(files: &'static Files, path: &str) -> Option<(&'static [u8], &'static 
             Some((index(files).unwrap_or(PLACEHOLDER), HTML))
         }
         "/index.html" => None,
+        _ if path
+            .strip_prefix("/traces/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/') && decodes_to_utf8(id)) =>
+        {
+            Some((index(files).unwrap_or(PLACEHOLDER), HTML))
+        }
         _ => files
             .iter()
             .find(|(p, _, _)| *p == path)
             .map(|(_, body, ct)| (*body, *ct)),
     }
+}
+
+/// Whether the segment percent-decodes to UTF-8, which is what the browser router needs to mount a route.
+fn decodes_to_utf8(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let Some(byte) = segment
+                .get(at + 1..at + 3)
+                .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            else {
+                return false;
+            };
+            decoded.push(byte);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    std::str::from_utf8(&decoded).is_ok()
 }
 
 fn index(files: &Files) -> Option<&'static [u8]> {
@@ -162,6 +192,14 @@ mod tests {
             if without_svg_ns.contains(needle) {
                 found.push(needle);
             }
+        }
+        let bytes = without_svg_ns.as_bytes();
+        let directive = without_svg_ns.match_indices("style:").any(|(at, _)| {
+            at == 0
+                || !(bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'-'))
+        });
+        if directive {
+            found.push("style:");
         }
         found
     }
@@ -316,6 +354,19 @@ mod tests {
                 "{path}"
             );
         }
+        for path in [
+            "/traces/5eed5eed5eed5eed5eed5eed5eed5eed",
+            "/traces/xyz",
+            "/traces/invalid",
+            "/traces/%35eed5eed5eed5eed5eed5eed5eed5eed",
+            "/traces/%C3%A9",
+        ] {
+            assert_eq!(
+                lookup(FIXTURE, path),
+                Some((&b"<html>app</html>"[..], HTML)),
+                "{path}"
+            );
+        }
         assert_eq!(
             lookup(FIXTURE, "/_app/immutable/entry/app.A.js"),
             Some((&b"js"[..], JS))
@@ -346,6 +397,11 @@ mod tests {
             "",
             "/metrics/",
             "/traces/",
+            "/traces/a/b",
+            "/traces/%FF",
+            "/traces/%",
+            "/traces/%G1",
+            "/traces/%+1",
             "/dashboards/",
             "/_app/",
             "/_app/immutable/",
@@ -484,11 +540,13 @@ mod tests {
             ("fetch('http://x')", "http://"),
             ("fetch('https://x')", "https://"),
             ("a \u{2014} b", "\u{2014}"),
+            ("<p style:color={c}>", "style:"),
         ] {
             assert_eq!(source_findings(text), vec![want], "{text}");
         }
         for ok in [
-            "<p style:color={c}>",
+            "list-style: none",
+            "border-top-style: dashed",
             "<svg xmlns=\"http://www.w3.org/2000/svg\">",
             "<h1>tinyobserve</h1>",
         ] {
@@ -541,6 +599,11 @@ mod tests {
         for (page, import) in [
             ("routes/+page.svelte", "from \"../lib/url.js\""),
             ("routes/metrics/+page.svelte", "from \"../../lib/url.js\""),
+            ("routes/traces/+page.svelte", "from \"../../lib/url.js\""),
+            (
+                "routes/traces/[id]/+page.svelte",
+                "from \"../../../lib/url.js\"",
+            ),
         ] {
             let (_, text) = sources.iter().find(|(p, _)| p.ends_with(page)).unwrap();
             assert!(text.contains(import), "{page}");

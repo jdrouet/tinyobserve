@@ -4,7 +4,7 @@
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { check, nav, session, signIn, signOut } from "../lib/session.svelte.js";
-  import { navigated } from "../lib/url.js";
+  import { followOldLink, navigated } from "../lib/url.js";
 
   let { children } = $props();
 
@@ -34,7 +34,11 @@
   let content = $state();
   let previous;
 
-  afterNavigate(navigated);
+  afterNavigate((navigation) => {
+    navigated(navigation);
+    followOldLink();
+    if (session.view === "signin" && document.activeElement === document.body) input?.focus();
+  });
 
   onMount(() => {
     check();
@@ -102,6 +106,8 @@
   }
 </script>
 
+<svelte:window onhashchange={followOldLink} />
+
 <svelte:head>
   {#if session.view === "signin"}
     <title>Sign in · tinyobserve</title>
@@ -118,7 +124,7 @@
   {#if session.view === "shell"}
     <nav class="shell-nav" aria-label="Pages">
       {#each pages as [href, label]}
-        {@const here = page.url.pathname === href}
+        {@const here = page.url.pathname === href || (href === "/traces" && page.url.pathname.startsWith("/traces/"))}
         <a
           href={nav.range && !here && href !== "/dashboards" ? `${href}?${nav.range}` : href}
           aria-current={here ? "page" : undefined}>{label}</a

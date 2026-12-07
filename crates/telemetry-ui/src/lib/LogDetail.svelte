@@ -7,7 +7,7 @@
   const stamp = (nanos) => `${rowTime(new Date(millis(nanos)), true)} (${utc(nanos)})`;
   const traceHref = $derived(
     realId(log.trace_id, 32)
-      ? `/traces?${range}#trace=${log.trace_id}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}`
+      ? `/traces/${log.trace_id}?${range}${realId(log.span_id, 16) ? "&span=" + log.span_id : ""}`
       : "",
   );
   const info = $derived.by(() => {

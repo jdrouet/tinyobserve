@@ -434,3 +434,29 @@ test.describe("coarse pointer", () => {
     near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 44);
   });
 });
+
+test("nav links are bare on a page that sets no range", async ({ page }) => {
+  await signedIn(page);
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  await page.getByLabel("Time range").selectOption("6h");
+  await expect(nav.getByRole("link", { name: "Metrics" })).toHaveAttribute("href", /range=6h/);
+  await nav.getByRole("link", { name: "Dashboards" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Dashboards", exact: true })).toBeVisible();
+  const hrefs = await nav.getByRole("link").evaluateAll((links) => links.map((a) => a.getAttribute("href")));
+  expect(hrefs).toEqual(["/", "/metrics", "/traces", "/dashboards"]);
+});
+
+test("the range fields have one rule set", async ({ page }) => {
+  await signedIn(page);
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  await nav.getByRole("link", { name: "Metrics" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Time range")).toBeVisible();
+  const rules = await page.evaluate(() =>
+    [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter((rule) => rule.selectorText && /^\.field-inline(\.svelte-[\w-]+)?$/.test(rule.selectorText))
+      .map((rule) => rule.selectorText),
+  );
+  expect(rules).toEqual([".field-inline"]);
+});

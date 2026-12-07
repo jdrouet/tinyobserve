@@ -4,7 +4,8 @@
   import { page } from "$app/state";
   import Chart from "../../lib/Chart.svelte";
   import MetricTags from "../../lib/MetricTags.svelte";
-  import { activeCount, between, check, encode, exact, failure, local, millis, NETWORK_ERROR, parseAttrs, rangeParams, TZ } from "../../lib/logs.js";
+  import RangeFields from "../../lib/RangeFields.svelte";
+  import { activeCount, between, check, encode, exact, failure, millis, NETWORK_ERROR, parseAttrs, rangeParams, TZ } from "../../lib/logs.js";
   import {
     AGG,
     STEP_OPTIONS,
@@ -19,7 +20,7 @@
     stepLabel,
     unitLabel,
   } from "../../lib/metrics.js";
-  import { nav, request, takeResume } from "../../lib/session.svelte.js";
+  import { request, takeResume } from "../../lib/session.svelte.js";
   import { entry, isObsolete, replaceUrl } from "../../lib/url.js";
 
   const PICK = "Choose a metric and select Show chart.";
@@ -96,10 +97,6 @@
 
   $effect(() => {
     if (!aggregations.includes(form.agg)) form.agg = aggregations[0];
-  });
-
-  $effect(() => {
-    nav.range = rangeParams(form).toString();
   });
 
   onDestroy(() => (controller?.abort(), chartController?.abort(), tagsController?.abort()));
@@ -386,61 +383,7 @@
       </div>
       <p class="field-error" id="quantile-error" role="alert">{errors.quantile ?? ""}</p>
     {/if}
-    <div class="field-inline">
-      <label for="range">Time range</label>
-      <select
-        id="range"
-        name="range"
-        aria-describedby={form.range === "custom" ? "range-hint" : undefined}
-        bind:value={form.range}
-        onchange={(event) => {
-          if (event.currentTarget.value === "custom" && !form.from) {
-            form.from = local(Date.now() - 3600 * 1000);
-            form.to = local(Date.now());
-          }
-          loadNames();
-        }}
-      >
-        <option value="15m">Last 15 minutes</option>
-        <option value="1h">Last 1 hour</option>
-        <option value="6h">Last 6 hours</option>
-        <option value="24h">Last 24 hours</option>
-        <option value="7d">Last 7 days</option>
-        <option value="31d">Last 31 days</option>
-        <option value="custom">Custom</option>
-      </select>
-    </div>
-    {#if form.range === "custom"}
-      <p class="hint" id="range-hint">In your local time zone, {TZ}.</p>
-      <div class="field-inline">
-        <label for="from">From</label>
-        <input
-          type="datetime-local"
-          id="from"
-          name="from"
-          step="1"
-          aria-invalid={errors.from ? "true" : undefined}
-          aria-describedby={errors.from ? "from-error" : undefined}
-          bind:value={form.from}
-          onchange={loadNames}
-        />
-      </div>
-      <p class="field-error" id="from-error" role="alert">{errors.from ?? ""}</p>
-      <div class="field-inline">
-        <label for="to">To</label>
-        <input
-          type="datetime-local"
-          id="to"
-          name="to"
-          step="1"
-          aria-invalid={errors.to ? "true" : undefined}
-          aria-describedby={errors.to ? "to-error" : undefined}
-          bind:value={form.to}
-          onchange={loadNames}
-        />
-      </div>
-      <p class="field-error" id="to-error" role="alert">{errors.to ?? ""}</p>
-    {/if}
+    <RangeFields bind:form {errors} onchange={loadNames} />
     <button type="submit" class="button-primary" aria-busy={busy ? "true" : undefined}>Show chart</button>
   </div>
 
@@ -598,38 +541,8 @@
     margin-inline-end: var(--space-2);
   }
 
-  .field-inline {
-    min-width: 0;
-    max-width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1);
-  }
-
-  .field-inline label {
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-  }
-
-  .field-inline input,
-  .field-inline select {
-    width: auto;
-    min-width: 0;
-    max-width: 100%;
-  }
-
   .field-quantile input {
     width: 7rem;
-  }
-
-  .page-head > .hint,
-  .page-head > .field-error {
-    flex-basis: 100%;
-  }
-
-  .page-head > .field-error:empty {
-    position: absolute;
   }
 
   .field-name {
@@ -738,11 +651,6 @@
   }
 
   @media (min-width: 60rem) {
-    .page-head > .hint,
-    .page-head > .field-error {
-      order: 1;
-    }
-
     .field-name {
       flex: 1;
       flex-wrap: nowrap;

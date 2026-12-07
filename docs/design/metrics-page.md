@@ -6,6 +6,8 @@ Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar
 
 Note: #463 (2026-12-06) rebuilds this page in the SvelteKit UI at parity, plus #78. The section "#463: the Metrics page in the SvelteKit UI" is the current spec. It replaces the "Layout" sketches, the header and nav, the legend and data table markup, the "Units" rule for a name with several entries and the focus order; fields, checks, URL state, chart behaviour, states, Tags, tag values and the metric list still hold. The nav links carry the time range again (see that section's "Navigation and focus").
 
+Note: #464 (2026-12-07) moves the Time range, From and To fields into the shared Range fields component (`design-system.md`, App shell, Range fields) with no visible change, and the nav links no longer keep this page's range once another page is shown (No stale range).
+
 Design spec for story #15, "Chart a metric in the web page". It uses the tokens, components and rules in `README.md` and reuses the sign-in, header, filter form, status line, notice and error panel of `logs-page.md`. Anything not said here works as on the logs page.
 
 ## Job

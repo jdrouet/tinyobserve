@@ -9,7 +9,7 @@ const SEVERITIES = [[21, "FATAL"], [17, "ERROR"], [13, "WARN"], [9, "INFO"], [5,
 const SEVERITY_VALUES = ["trace", "debug", "info", "warn", "error", "fatal"];
 const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?$/;
 const SEARCH_SLOW = "The search took too long. Try a shorter time range or add a filter.";
-const BUSY_SENTENCES = {
+export const BUSY_SENTENCES = {
   "search timed out": SEARCH_SLOW,
   "storage read timed out": SEARCH_SLOW,
   "too many requests in flight": "The server is busy with other searches. Try again in a moment.",
