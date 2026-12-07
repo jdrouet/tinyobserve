@@ -63,10 +63,11 @@
   });
 
   // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
-  beforeNavigate(({ to, type }) => {
+  beforeNavigate((navigation) => {
+    const { to, type } = navigation;
     if (!to) return;
     if (to.route.id !== page.route.id) controller?.abort();
-    else if (type === "link" && to.url.search === written) load(written);
+    else if (type === "link" && to.url.search === written) load(written, navigation);
   });
 
   // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
@@ -76,11 +77,11 @@
     untrack(() => load(search));
   });
 
-  function load(search) {
+  function load(search, navigation) {
     written = search;
     form = takeResume() ?? readUrl(search);
     phoneOpen = activeCount(form) > 0;
-    begin(form);
+    begin(form, navigation);
   }
 
   function toRow(log) {
@@ -112,12 +113,12 @@
     document.getElementById(Object.keys(found)[0])?.focus();
   }
 
-  function begin(filters) {
+  function begin(filters, navigation) {
     const sent = $state.snapshot(filters);
     const found = check(sent, Date.now());
     if (found.errors) return reject(found.errors);
     errors = {};
-    return run(false, found.body, found.window, sent);
+    return run(false, found.body, found.window, sent, navigation);
   }
 
   function loadOlder() {
@@ -140,10 +141,10 @@
     opener?.focus();
   }
 
-  async function run(more, body, window, sent) {
+  async function run(more, body, window, sent, navigation) {
     controller?.abort();
     const mine = (controller = new AbortController());
-    const from = entry();
+    const from = entry(navigation);
     loading = true;
     if (more) {
       moreError = "";

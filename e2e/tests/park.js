@@ -54,6 +54,8 @@ export function traceNavigation(page) {
     for (const m of ["replaceState", "pushState"]) {
       const orig = history[m];
       history[m] = function (s, t, u) {
+        // window.slowNav holds the page here so a reply that is already in flight lands before the navigation ends.
+        for (const start = performance.now(); window.slowNav && performance.now() - start < 100; );
         window.order.push(`${m === "replaceState" ? "replace" : "push"}:${u === undefined ? "" : search(u)}`);
         return orig.apply(this, arguments);
       };

@@ -914,7 +914,7 @@ test("a chart reply that lands as Forward starts does not cancel it", async ({ p
     await expect(field(page, "Metric")).toHaveValue("queue.depth");
     expect(page.url()).toContain("queue.depth");
     expect(page.url()).not.toContain("http.route");
-    expect(sent.at(-1).name).toBe("queue.depth");
+    await expect.poll(() => sent.at(-1)?.name, { timeout: 5000 }).toBe("queue.depth");
   } finally {
     await page.evaluate(() => window.release()).catch(() => {});
   }

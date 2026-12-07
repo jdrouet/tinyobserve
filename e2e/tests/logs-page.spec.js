@@ -888,14 +888,74 @@ test("a chart reply that lands as Back to Logs starts does not overwrite the Log
   }
 });
 
+test("the Logs link to the URL already shown reloads, even when its reply lands before the navigation ends", async ({ page }) => {
+  await traceNavigation(page);
+  await parkNextText(page, "/api/logs/search");
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await signIn(page, "/");
+  await expect(failed(page)).toBeVisible();
+  const before = await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex]);
+  try {
+    await parkSearch(page, "payment declined");
+    await mark(page, "onClick");
+    await page.evaluate(() => (window.slowNav = true));
+    await pages(page, "Logs").click();
+    await expect(status(page)).toContainText("Showing 100 logs");
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    expect(writes(order, "payment")).toEqual([]);
+    expect(await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex])).toEqual(before);
+  } finally {
+    await release(page);
+  }
+});
+
+test("a search that starts while a Logs link waits to start is dropped", async ({ page }) => {
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 1000);
+  await traceNavigation(page);
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    const held = (window.held = []);
+    window.fetch = function (input) {
+      const reply = send.apply(this, arguments);
+      if (!window.hold || !String(input).endsWith("/api/logs/search")) return reply;
+      return reply.then((response) => new Promise((go) => held.push(() => go(response))));
+    };
+  });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  try {
+    await page.evaluate(() => (window.order = []));
+    await pages(page, "Logs").click();
+    await page.evaluate(() => (window.hold = true));
+    await field(page, "Message contains").fill("payment declined");
+    await search(page).click();
+    await waitFor(page, () => window.held.length === 1);
+    await page.evaluate(() => window.held.forEach((go) => go()));
+    await page
+      .waitForFunction(() => window.order.some((entry) => entry.startsWith("status:Showing 6 logs")), undefined, { timeout: 1000 })
+      .catch(() => {});
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    await page.evaluate(() => (window.hold = false));
+    await page.clock.runFor(100);
+    await expect(status(page)).toContainText("Showing 100 logs");
+  } finally {
+    await page.evaluate(() => window.held.forEach((go) => go())).catch(() => {});
+  }
+});
+
 test("a fresh search after Back from Traces updates the URL", async ({ page }) => {
-  await page.clock.install();
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 1000);
   await signIn(page, "/?text=order");
   await expect(status(page)).toContainText("Showing 100 logs");
   await pages(page, "Traces").click();
+  await page.clock.runFor(100);
   await expect(page.getByRole("heading", { level: 1, name: "Traces", exact: true })).toBeVisible();
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(now + 10);
   await page.goBack();
   await expect(status(page)).toContainText("Showing 100 logs");
   await field(page, "Message contains").fill("card expired");

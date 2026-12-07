@@ -16,9 +16,10 @@ addEventListener(
   true,
 );
 
-// What a request starts from: the history entry and the link click it started inside, if any.
 const index = () => history.state?.["sveltekit:metadata"]?.historyIndex;
-export const entry = () => ({ index: index(), click: pending });
+
+// What a request starts from. Pass the navigation only for the reload that navigation itself asks for.
+export const entry = (navigation) => ({ index: index(), event: navigation?.event, complete: navigation?.complete });
 
 export function navigated(navigation) {
   if (navigation.type === "link" && navigation.event === pending?.event) pending = null;
@@ -28,8 +29,8 @@ export function navigated(navigation) {
 export function isObsolete(from) {
   const to = navigating.to;
   return !!(
-    (pending?.same && pending !== from.click) ||
-    (to && !from.click && to.route.id === page.route.id) ||
+    (pending?.same && pending.event !== from.event) ||
+    (to && navigating.complete !== from.complete && to.route.id === page.route.id) ||
     (index() !== from.index && location.pathname === page.url.pathname)
   );
 }
