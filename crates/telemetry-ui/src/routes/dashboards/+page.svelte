@@ -207,9 +207,11 @@
   // The units may arrive late or never, so a chart waits for them only this long.
   function waitUnits({ names, signal }) {
     return new Promise((done) => {
-      const timer = setTimeout(() => done(NO_UNITS), UNITS_WAIT_MS);
-      signal.addEventListener("abort", () => (clearTimeout(timer), done(NO_UNITS)), { once: true });
-      names.then((value) => (clearTimeout(timer), done(value)));
+      const settle = (value) => (clearTimeout(timer), signal.removeEventListener("abort", stop), done(value));
+      const stop = () => settle(NO_UNITS);
+      const timer = setTimeout(stop, UNITS_WAIT_MS);
+      signal.addEventListener("abort", stop);
+      names.then(settle);
     });
   }
 
@@ -222,7 +224,7 @@
     } catch {
       out = ctx.signal.aborted ? undefined : { outcome: "failed", text: NETWORK_ERROR };
     }
-    if (out) set(i, { busy: false, text: undefined, view: undefined, ...out });
+    if (out && !ctx.signal.aborted) set(i, { busy: false, text: undefined, view: undefined, ...out });
   }
 
   // Resolves to {data}, to a failed outcome, or to undefined when the reply is stale.
@@ -301,7 +303,9 @@
     },
   };
 
+  // Only the last Panel to settle publishes: a busy card means a run or a retry is still pending.
   function summarize({ win }) {
+    if (cards.some(({ busy }) => busy)) return;
     const count = (level) => cards.reduce((n, { view }) => n + (view?.tiles?.filter((tile) => tile.level === level).length ?? 0), 0);
     const levels = [[count("critical"), "critical"], [count("warn"), "warning"]]
       .filter(([n]) => n)
@@ -323,6 +327,7 @@
     await panel(i, ctx);
     if (ctx.signal.aborted) return;
     await tick();
+    if (ctx.signal.aborted) return;
     document.getElementById(`panel-${i}-title`)?.focus();
     summarize(ctx);
   }

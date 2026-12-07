@@ -81,19 +81,23 @@ test("R2: a Definitions reply for a Dashboard the user left is dropped", async (
   await prepare(page);
   await signIn(page, CHECKOUT);
   await page.waitForFunction(() => window.parked.length === 1, undefined, { timeout: 5000 });
+  let shown;
+  let mark;
   try {
     await dashboardsLink(page).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Dashboards" })).toBeVisible();
-    await expect(list(page)).toBeVisible();
+    await page.getByRole("link", { name: /Queues/ }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Queues" })).toBeVisible();
+    await expect(status(page)).toHaveText(/^\d+ panels?, /);
+    shown = await status(page).textContent();
+    mark = (await order(page)).length;
   } finally {
     await page.evaluate(() => window.release());
   }
   await settle(page);
-  const sent = await order(page);
+  const sent = (await order(page)).slice(mark);
   for (const path of ["/api/metrics/query", "/api/metrics/names", "/api/logs/search"]) expect(fetched(sent, path)).toHaveLength(0);
-  expect(sent.filter((event) => event.startsWith("replace:?name=checkout&"))).toEqual([]);
-  await expect(page.getByRole("heading", { level: 1, name: "Dashboards" })).toBeVisible();
-  await expect(list(page)).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Queues" })).toBeVisible();
+  await expect(status(page)).toHaveText(shown);
 });
 
 test("R4: a Panel that outlived its units wait draws nothing after the Variable changed", async ({ page }) => {
@@ -158,7 +162,7 @@ test("R5: Back aborts a Panel request that is still held", async ({ page }) => {
   try {
     await list(page).click();
     await expect.poll(() => hit).toBe(true);
-    const failed = page.waitForEvent("requestfailed", { predicate: (r) => new URL(r.url()).pathname === "/api/metrics/query", timeout: 5000 });
+    const failed = page.waitForEvent("requestfailed", { predicate: (r) => new URL(r.url()).pathname === "/api/metrics/query" && queryOf(r).by?.length > 0, timeout: 5000 });
     await page.evaluate(() => window.armNav());
     await page.evaluate(() => history.back());
     await page.waitForFunction(() => window.navHeld, undefined, { timeout: 5000 });
@@ -252,6 +256,32 @@ test("R9: a second Try again while the first is pending sends nothing", async ({
     gate.release();
   }
   await expect(series(page).getByRole("img")).toBeVisible();
+});
+
+test("R16: a retry that settles before a sibling does not announce completion", async ({ page }) => {
+  let failed = false;
+  let open;
+  const gate = new Promise((done) => (open = done));
+  await page.route("**/api/metrics/query", async (route) => {
+    if (queryOf(route.request()).by?.length) {
+      if (failed) return route.continue();
+      failed = true;
+      return route.fulfill({ status: 500, json: { error: "boom" } });
+    }
+    await gate;
+    await route.continue().catch(() => {});
+  });
+  await prepare(page);
+  await signIn(page, CHECKOUT);
+  try {
+    await series(page).getByRole("button", { name: "Try again" }).click();
+    await expect(series(page).getByRole("img")).toBeVisible();
+    await settle(page);
+    await expect(status(page)).toHaveText("Loading 1 panel\u2026");
+  } finally {
+    open();
+  }
+  await expect(status(page)).toHaveText(/^3 panels, /);
 });
 
 test("R13: a custom range applies on submit, not on each edit", async ({ page }) => {

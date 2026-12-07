@@ -48,7 +48,7 @@ export function replaceUrl(params, from) {
 // the signal aborted or a navigation did. An undefined search (write refused) resolves true. Never rejects.
 export function ready(search, from, signal) {
   if (search === undefined) return Promise.resolve(true);
-  if (signal.aborted) return Promise.resolve(false);
+  if (signal.aborted) return last.then(() => false, () => false);
   return new Promise((done) => {
     const finish = () => {
       signal.removeEventListener("abort", finish);
