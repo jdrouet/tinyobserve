@@ -4,7 +4,7 @@ Issue #464. The Traces page showed an open trace through the URL hash, as `/trac
 
 ## Decision
 
-1. **Route.** An open trace is at `/traces/<trace id>`. The ID is 32 hex characters, upper case is accepted and read as lower case, and the URL is not rewritten. Any other non-empty segment shows the malformed-ID panel and sends no request. The results stay at `/traces`.
+1. **Route.** An open trace is at `/traces/<trace id>`. The ID is 32 hex characters, upper case is accepted and read as lower case, and the URL is not rewritten. Any other non-empty segment the server serves (see point 2) shows the malformed-ID panel and sends no request. The results stay at `/traces`.
 2. **Served paths.** The server serves the app for `/traces/<one segment>`. `/traces/`, `/traces/<a>/<b>` and a segment that does not percent-decode to UTF-8 (such as `/traces/%FF`) are not served: the server answers 404. Every other rule of ADR 0033 point 4 holds.
 3. **Query string.** The route carries the results filters and an optional `span=<16 hex>`. Selecting a span writes `span=` with a shallow replace through the URL guard, so it adds no history entry. The span is never in a hash.
 4. **Old links.** A Traces URL with a hash that holds `trace` is replaced, with no history entry, by `/traces/<id>` and the query of that URL. A `trace` value that is not 32 hex becomes `/traces/invalid`. An empty value drops the hash. A hash added to an open page reloads it at the target with `location.replace`, because SvelteKit ignores Back from an entry it never stamped. The redirect is a URL rewrite and runs before sign-in.

@@ -16,7 +16,6 @@
   let trace = $state.raw(null);
   let failure = $state.raw(null);
   let selected = $state(0);
-  let missing = $state(false);
   let levels = $state(false);
   let open = $state.raw(new Set());
   let heading = $state();
@@ -30,6 +29,10 @@
     return query.toString();
   });
   const spanFrom = (u) => u.searchParams.get("span")?.toLowerCase() ?? "";
+  const missing = $derived.by(() => {
+    const want = spanFrom(url);
+    return !!want && !!trace && !trace.built.rows.some((n) => n.span.span_id === want);
+  });
   const title = $derived(trace ? (trace.data.root?.name ?? "Trace without a root span") : "Loading trace");
   const tab = $derived(
     trace
@@ -135,8 +138,7 @@
     };
     levels = deep;
     failure = null;
-    const want = spanFrom(url);
-    missing = !!want && !select(want);
+    select(spanFrom(url));
     shown = { id: current, ok: true };
     fresh = true;
     if (!navigating.to) focusView();
@@ -183,9 +185,7 @@
   async function focusView() {
     const id = current;
     const at = location.href;
-    const want = spanFrom(url);
-    const hit = shown.ok && select(want);
-    if (shown.ok) missing = !!want && !hit;
+    const hit = shown.ok && select(spanFrom(url));
     await tick();
     if (current !== id || shown?.id !== id || location.href !== at || navigating.to) return;
     const el = !shown.ok ? errorHeading : hit || !fresh ? waterfall?.row(selected) : heading;

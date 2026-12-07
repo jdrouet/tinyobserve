@@ -552,3 +552,20 @@ test("on a narrow screen a tap on a row brings the span details into view", asyn
   await expect(title).toHaveText("CHILD 3");
   await expect(title).toBeInViewport();
 });
+
+test("selecting a stored span in place clears the linked-span warning", async ({ page }) => {
+  const warning = page.getByText("The linked span is not in this trace.");
+  const absent = `/traces/${A}?span=${"9".repeat(16)}`;
+  await serve(page);
+  await signIn(page, absent);
+  await expect(warning).toBeVisible();
+  await treeRow(page, "KID A").click();
+  await expect(page).toHaveURL(new RegExp(`/traces/${A}\\?span=${KID_A}$`));
+  await expect(warning).toHaveCount(0);
+  await page.goto(absent);
+  await expect(warning).toBeVisible();
+  await treeRow(page, "ROOT A").focus();
+  await treeRow(page, "ROOT A").press("ArrowDown");
+  await expect(page).toHaveURL(new RegExp(`/traces/${A}\\?span=${KID_A}$`));
+  await expect(warning).toHaveCount(0);
+});
