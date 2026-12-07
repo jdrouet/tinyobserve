@@ -450,6 +450,7 @@ test("the range fields have one rule set", async ({ page }) => {
   await signedIn(page);
   const nav = page.getByRole("navigation", { name: "Pages" });
   await nav.getByRole("link", { name: "Metrics" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible();
   await expect(page.getByLabel("Time range")).toBeVisible();
   const rules = await page.evaluate(() =>
     [...document.styleSheets]
@@ -457,5 +458,5 @@ test("the range fields have one rule set", async ({ page }) => {
       .filter((rule) => rule.selectorText && /^\.field-inline(\.svelte-[\w-]+)?$/.test(rule.selectorText))
       .map((rule) => rule.selectorText),
   );
-  expect(rules).toHaveLength(1);
+  expect(rules).toEqual([".field-inline"]);
 });
