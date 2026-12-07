@@ -53,7 +53,7 @@
         {#each items as { key, hint, rows, more }}
           <li>
             <details>
-              <summary><span class="tag-key">{key}</span><span class="hint">{hint}</span></summary>
+              <summary><span class="tag-key">{key}</span> <span class="hint">{hint}</span></summary>
               <table class="tag-values">
                 <caption class="visually-hidden">Values of {key}</caption>
                 <thead>
@@ -137,7 +137,7 @@
   }
 
   .tag-key {
-    margin-inline-end: var(--space-2);
+    margin-inline-end: var(--space-1);
     font-family: var(--font-mono);
     font-size: var(--text-sm);
   }
