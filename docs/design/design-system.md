@@ -6,6 +6,8 @@ Note: #463 (2026-12-06) re-specifies `--chart-height` at the `60rem` breakpoint 
 
 Note: #462 (2026-12-06) builds the Logs panels at parity with today's Logs page (PO decision on #462). Facet value rows with counts wait for #470 and the histogram strip for #471. Page panels below says what #462 builds; `logs-page.md` has the page.
 
+Note: #464 (2026-12-07) adds the Range fields component that Logs, Metrics and Traces share, re-specifies the waterfall tokens at the `60rem` breakpoint, adds `--traces-columns`, allows script-set custom properties for waterfall geometry only, and stops the nav links from keeping a stale range; `traces-page.md` has the page.
+
 The visual system of the SvelteKit web UI (ADR 0033, #87, #461). Every page uses these tokens, components and rules. A raw color, size, spacing or duration value in a rule is a defect: add a token here first.
 
 ## Direction
@@ -209,6 +211,11 @@ The spacing scale is a 4 px grid.
 | `--chart-height` | `15rem` (240); `20rem` (320) from `60rem` up | Plot height of a chart (#463) |
 | `--chart-line` | `2px` | Chart line width, and the top border of a legend sample (#463) |
 | `--chart-sample-w` | `1.5rem` (24) | Width of a legend line sample (#463) |
+| `--traces-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr) 8ch 9ch` | Desktop columns of the Traces results rows: time, status, service, root span, duration, spans. Used on an element whose font is `--font-mono` `--text-sm`, as `--rows-columns` (#464) |
+| `--bar-height` | `0.5rem` (8) | Waterfall bar and bar track height (#464) |
+| `--bar-min` | `2px` | Minimum waterfall bar width, so a 0 ns span still shows (#464) |
+| `--indent` | `0.75rem` (12) | Waterfall indent per tree level (#464) |
+| `--indent-cap` | `4`; `16` from `60rem` up | Deepest waterfall level that still indents, unitless (#464) |
 | `--card-max` | `22.5rem` (360) | Sign-in panel width |
 | `--measure` | `40rem` | Maximum width of prose (notices, empty states, intro text) |
 | `--dot-size` | `0.4375rem` (7) | Severity and state dot diameter |
@@ -223,9 +230,9 @@ The spacing scale is a 4 px grid.
 
 Data pages use the full width of the work area: there is no maximum content width. Prose keeps `--measure`.
 
-The page-specific tokens of the old system keep their names and values until each page story re-specifies them: `--bar-height` (`0.5rem`), `--bar-min` (`2px`), `--indent` (`0.75rem`), `--indent-cap` (`4`, `16` from `48rem` up).
+#464 re-specifies the old waterfall tokens (`--bar-height`, `--bar-min`, `--indent`, `--indent-cap`) in the table above; only the `--indent-cap` breakpoint moves, from `48rem` to `60rem`.
 
-No gradients. Depth comes from the ground-to-panel step, the hairline and `--shadow-panel`.
+No gradients. Depth comes from the ground-to-panel step, the hairline and `--shadow-panel`. One exception draws lines, not a shade: the waterfall bar track's 1 px `--color-grid` lines at 25, 50 and 75% are a hard-stop `linear-gradient` with no colour transition (#464).
 
 ## Breakpoints and density
 
@@ -254,6 +261,7 @@ No gradients. Depth comes from the ground-to-panel step, the hairline and `--sha
 The CSP is `default-src 'self'` with only the hashed bootstrap script (ADR 0033). These follow from it:
 
 - No `style=` attribute and no Svelte `style:` directive. State shows through classes, `[hidden]`, `aria-*` and `data-*` attributes styled in CSS. Histogram bar heights (#462) therefore cannot be inline styles: draw the strip with uPlot (canvas) or with a fixed set of height classes; the Logs story decides.
+- One exception (#464): the waterfall's per-row geometry (`--depth`, `--start`, `--width`) is continuous data that no fixed class set can hold. A Svelte action sets those three custom properties with `node.style.setProperty`, which the CSP allows (it governs markup and `setAttribute("style")`, not the CSSOM), as today's page and uPlot do. Nothing else uses it: colours, states and every other size stay in classes and tokens.
 - No `<style>` in `<svelte:head>` and no compiler option that injects CSS at runtime (`css: "injected"`). Component `<style>` blocks are fine: the build extracts them to files.
 - No `{@html}`, no images or fonts by `data:` URL, no request to another host.
 - `[hidden] { display: none !important; }` is global.
@@ -273,6 +281,7 @@ Shared primitives are global classes in the one global stylesheet. Pages add Sve
 | Secondary button | `<button class="button">` | `--color-panel` background, `--color-text`, `--weight-medium`, 1 px `--color-border`, same size. Hover `--color-surface`, active `--color-surface-strong`. |
 | Sidebar button | `<button class="button-chrome">` | Styled as a nav item (see App shell): transparent, `--color-chrome-muted`, no border. Only in the sidebar and the phone top bar. |
 | Busy button | Any button with `aria-busy="true"` | Text changes to the busy label ("Signing in…"). The handler ignores presses while busy. Do not set `disabled`: it drops focus. No spinner. |
+| Range fields | `RangeFields`, a Svelte component placed in the toolbar | The Time range select and the Custom From and To fields of Logs, Metrics and Traces. One definition, specified under App shell, Range fields (#464). |
 | Field | `<div class="field">` with `<label>`, the control, optional `<p class="hint" id>` | Label above the control, `--text-sm`, `--weight-medium`, `--color-text`, gap `--space-1`. Hint `--text-sm` `--color-text-muted`, linked with `aria-describedby`. Never a placeholder as the label. |
 | Text input, select | `<input>`, `<select>` | Height `--control-h`, inline padding `--space-2`, `--color-panel` background, 1 px `--color-border`, `--radius`, `--text-md`. Query, token, keys and IDs use `--font-mono` `--text-sm`. |
 | Field error | `<p class="field-error" id role="alert">` after the control | Always rendered, empty when there is no error, so filling it is announced. `--text-sm`, `--color-danger`. Text starts with "Error: ". On error the control gets `aria-invalid="true"`, a `--color-danger` border, and the error id in `aria-describedby`. To repeat the same error, clear the text first, then set it. |
@@ -358,6 +367,7 @@ x: 0        200 212                                                      W-12  W
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
 - Nav hrefs (#463): a link to another page carries the current page's time range query (`range`, plus `from` and `to` for Custom); the current page's link and Dashboards stay bare. `aria-current` compares the path only.
+- No stale range (#464): the links carry the range of the page on screen only. Logs, Metrics and Traces publish their range while they are shown and clear it when they go away, so on Dashboards, the error page or any page that sets no range, every nav link is bare. The Traces hash (`#trace=…`) is never carried.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
 - Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page that needs panels with their own scroll (Logs, #462) gives its own wrapper a height; see Page panels.
 - At 1280 px the work area content is 1056 px wide (x 212 to 1268); at 1440 px it is 1216 px (x 212 to 1428).
@@ -392,6 +402,40 @@ x: 0        200 212                                                      W-12  W
 - On phones the controls wrap under the title; the query field takes the full row.
 - The toolbar height is a minimum: a long title wraps and the toolbar grows. Nothing in it is cut or overflows. It is not sticky: it scrolls away with the page, which gives the rows the full screen height.
 - Every page has a visible `<h1>` in the toolbar.
+
+### Range fields (#464)
+
+One component, `RangeFields`, renders the time range controls of Logs, Metrics and Traces. Today each route has its own copy of the markup and of the `.field-inline` CSS; #464 replaces the three with this one definition. Logs and Metrics must look and behave exactly as before: their layout criteria still pass unchanged.
+
+Markup, rendered with no wrapper element, so every node is a direct child of `.page-head` and the toolbar rules below apply:
+
+```html
+<div class="field-inline">
+  <label for="range">Time range</label>
+  <select id="range" name="range" aria-describedby="range-hint (Custom only)">
+    <option value="15m">Last 15 minutes</option> <option value="1h">Last 1 hour</option>
+    <option value="6h">Last 6 hours</option> <option value="24h">Last 24 hours</option>
+    <option value="7d">Last 7 days</option> <option value="31d">Last 31 days</option>
+    <option value="custom">Custom</option>
+  </select>
+</div>
+<!-- Custom only: -->
+<p class="hint" id="range-hint">In your local time zone, Europe/Paris.</p>
+<div class="field-inline"><label for="from">From</label><input type="datetime-local" id="from" name="from" step="1"></div>
+<p class="field-error" id="from-error" role="alert"></p>
+<div class="field-inline"><label for="to">To</label><input type="datetime-local" id="to" name="to" step="1"></div>
+<p class="field-error" id="to-error" role="alert"></p>
+```
+
+- Ids, names, labels, option values, option text and order are today's, because the ported specs select by them. One page renders one `RangeFields`, so the ids stay unique.
+- From and To carry `aria-invalid="true"` and `aria-describedby` pointing at their error only while it shows an error. The page supplies the error text ("Error: …", the Field error rules) and the field stays the first invalid field the page focuses.
+- `.field-inline`: `display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%`. Label `--text-sm` `--weight-medium`. Select and inputs at their natural width, `min-width: 0; max-width: 100%`. Inputs and the select follow Text input, select.
+- In the toolbar, the hint and both field errors take `flex-basis: 100%`; from `60rem` up they also take `order: 1`, so they sit on a row under the toolbar's controls. An empty field error takes no space (it leaves the flow), so the toolbar keeps 44 px until there is an error.
+- `.field-inline` and these toolbar rules are global (one stylesheet), because the other toolbar fields (Message contains, Metric, Aggregation, Quantile) use `.field-inline` too. No route keeps a copy.
+- Placement: after the page's own toolbar fields and before the primary button. Logs: Message contains, Range fields, Search. Metrics: Metric, Aggregation, Quantile, Range fields, Show chart. Traces has no query field, so the Time range field takes `margin-inline-start: auto` on desktop and Range fields and Search sit right-aligned after the `<h1>`.
+- Phone: each `.field-inline` keeps label beside control and wraps under the title; From and To take a row each.
+- Behaviour the pages share: choosing Custom while From is empty fills From and To with a window the page passes in (Logs and Traces: the window of the page's last accepted search, else the last hour, as today's page; Metrics: the last hour, as the #463 page). Every change to a range field publishes the range to the nav links at once (see No stale range under App shell). Pages can react to a change (Metrics reloads its names list).
+- States: focus is the global ring; nothing is disabled; while Custom is not chosen, From, To and the hint are not rendered.
 
 ## Page panels
 
@@ -491,7 +535,7 @@ The rows are a list of buttons, not a `<table>`: each row must be one focus stop
 Constraints for the page stories, not page designs.
 
 - **Metrics**: toolbar holds the metric field, aggregation, time range and the primary button. The chart is a panel; lines in `--color-series-1` to `-8` at `--chart-line`, grid `--color-grid`, axis text `--text-xs` `--color-text-muted` with tabular figures. uPlot comes from npm inside a Svelte component; its stylesheet is a file, never injected. Legend and value table are row tables. A legend sample shows its series through a class, `.slot-1` to `.slot-8`: colour `--color-series-N`, solid, dashed or dotted by slot, never an inline style (#463, `metrics-page.md`).
-- **Traces**: results are a row table. The waterfall is a panel; bars are `--bar-height` tall in `--color-series-1` (not the accent), error spans in `--color-sev-error` and marked with the ERROR severity word. The span detail reuses the detail panel.
+- **Traces**: results are a row table. The waterfall is a panel; bars are `--bar-height` tall in `--color-series-1` (not the accent), error spans in `--color-sev-error` and marked with the ERROR severity word. The span detail reuses the detail panel's look as a sticky column (#464, `traces-page.md`).
 - **Dashboards**: Panels are `.panel` in a grid with `--space-2` gaps, one column on phones. Panel titles are column labels. Value tiles use `--text-value` in `--font-mono` and a state dot with a word.
 
 ## Tokens from older specs

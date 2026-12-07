@@ -6,6 +6,8 @@ Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar
 
 Note: #462 (2026-12-06) rebuilds this page in the SvelteKit UI at parity (PO decision on #462). The section "#462: the Logs page in the SvelteKit UI" is the current spec. It replaces the "Logs view" layouts, the "Result rows" markup, "Expanded details" and the focus order; the filters, checks, URL state, paging, states and error copy still hold. Facet counts (#470) and the histogram (#471) are not part of it.
 
+Note: #464 (2026-12-07) moves the Time range, From and To fields into the shared Range fields component (`design-system.md`, App shell, Range fields) with no visible change, and the nav links no longer keep this page's range once another page is shown (No stale range).
+
 Design spec for story #7, "Browse and search logs in a web page". It uses the tokens, components and rules in `README.md`.
 
 ## Job

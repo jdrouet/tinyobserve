@@ -4,11 +4,266 @@ Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file n
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.
 
+Note: #464 (2026-12-07) rebuilds this page in the SvelteKit UI at parity. The section "#464: the Traces page in the SvelteKit UI" is the current spec. It replaces the "Layout" sketches, the header and nav, the results row markup, the trace view layout, the selected-row look, the bar colour, the waterfall tokens and the focus order; the API, flow, URL and hash rules, waterfall rules, span details content, fields, checks, states and copy still hold.
+
 Design spec for story #18, "See a trace as a waterfall in the web page". It uses the tokens, components and rules in `README.md` and reuses the sign-in, header, nav, filter form, status line, notice, error panel, severity badge and detail groups of `logs-page.md` and `metrics-page.md`. Anything not said here works as on the logs page.
 
 ## Job
 
 When a request in my homelab was slow or failed, I want to find its trace and see which span took the time or raised the error, so I can tell which service and which call to look at.
+
+## #464: the Traces page in the SvelteKit UI
+
+Parity with today's page (#18) in the look of `design-system.md`. No new behaviour. Everything after this section still holds unless this section changes it. Today's page has no duration chart, so this page has none.
+
+### What carries over unchanged
+
+"What the API gives us", "Flow", the URL and hash rules of "Navigation, URL and the shared time range" (query string for filters, `#trace=…&span=…` for the open trace, Back and Forward through the hash, `replaceState` on span selection, "Back to results"), "Waterfall rules" (tree, time axis, durations, 500-span collapse, lazy branch rows, selection), the content of "Span details panel", "Incomplete and truncated traces", "Fields" and "Client-side checks", all state and error copy, "Accessibility" (tree semantics, roving tabindex, keys, accessible names, focus moves), and stale-response handling (a replaced search or trace request is ignored, as `traces.spec.js` checks). Session ended: as Logs (#462), sign-in re-runs what the page was doing with the values the user had: the search, or opening the trace in the hash.
+
+Changes from the sections below: the shell, toolbar and panels of `design-system.md`; every `48rem` and `56rem` breakpoint becomes `60rem`; the filters move into the toolbar and an options panel; the span details panel is a fixed-width sticky column; selection, bar colour and token names follow `design-system.md` ("Tokens from older specs").
+
+### Where the controls go
+
+One `<form class="traces" novalidate>` wraps the toolbar and the options panel, so Enter in any field submits it.
+
+| Control | Desktop (60rem and up) | Phone |
+|---|---|---|
+| Time range, From, To | Toolbar, Range fields (`design-system.md`), right-aligned after the `<h1>` | Toolbar, under the title |
+| Search (primary) | Toolbar, last | Toolbar, after Time range |
+| Service (text + `<datalist id="trace-services">`), hint | Options panel, first, `.field`, `12rem` wide | Options panel, full width |
+| Operation (text + `<datalist id="trace-operations">`), hint | Options panel, second, `flex: 1 1 14rem` | Options panel, full width |
+| Min. duration (ms) (text, `inputmode="decimal"`), hint, field error | Options panel, third, `10rem` wide | Options panel, full width |
+| Only traces with errors (checkbox) | Options panel, fourth | Options panel, full width |
+| More filters (`<details>`) holding Attributes (`<textarea rows="3">`), hint, field error | Options panel, its own row; the textarea is at most `--measure` wide | Options panel, closed by default |
+
+- Traces has no query field, so the toolbar holds only the `<h1>`, Range fields and Search. The filters go in an options panel, as on Metrics, so their hints stay visible: they say "exact", which the operator needs to know.
+- Options panel: `<div class="panel options">`, the Metrics options panel. Desktop: a wrapping flex row, `align-items: flex-start`, gap `--space-3`; More filters takes `flex-basis: 100%`. Phone: a column, gap `--space-3`, every control full width. No disclosure of its own: today's phone page shows these fields open.
+- Fields are `.field` blocks (label above). Service and Operation inputs are `--font-mono` `--text-sm`: they hold exact data values, as the Metric field does. Hints are `.hint` and stay visible.
+- Checkbox field: `<label class="check"><input type="checkbox" name="errors"> Only traces with errors</label>`, `display: flex; align-items: center; gap: var(--space-2)`, `min-height: var(--control-h)`, `--text-md`. The native checkbox takes `accent-color` from `:root`. On desktop the label row is offset by one field-label line (`margin-block-start: calc(var(--text-sm) * var(--leading) + var(--space-1))`), so it lines up with the inputs. On phones there is no offset.
+- More filters opens by itself on load when the URL has `attr` or `qattr`, and when a failed check on Attributes moves focus there. Its summary reads "More filters" or "More filters (N active)", one per attribute line. It uses the shared summary rule of `metrics-page.md` (#463: `min-height: var(--control-h)`, `--weight-medium`, native marker, `cursor: pointer`). This spec sets no `display` value for `summary`.
+
+### Two views, one route
+
+The results view and the trace view are both rendered; the one the hash does not name is `hidden`. Hiding instead of removing keeps the result list, its loaded pages and the link that opened a trace, so Back restores the list without a request and focus can return to that link.
+
+| Region | Results view | Trace view |
+|---|---|---|
+| Toolbar (`.page-head`) | `<h1 tabindex="-1">Traces</h1>`, Range fields, Search | `<h1>` and "Back to results" (secondary button, right after the `<h1>`); Range fields and Search are `hidden` |
+| Options panel | shown | `hidden` |
+| Results panel | shown | `hidden` |
+| Trace panel, waterfall panel, span details panel | `hidden` | shown |
+
+### Layout and scroll
+
+The page uses document scroll in both views, as Metrics does. It sets no fixed height, and `<main>` keeps the shell's `min-height` with no `overflow`.
+
+| View, width | What scrolls | Horizontal overflow |
+|---|---|---|
+| Results, every width | The document only. No panel has its own scroll; the column head is not sticky | None. Desktop cells cut with an ellipsis; phone rows wrap onto two lines |
+| Trace, below 60rem | The document only. The span details panel is in flow after the waterfall | None. Indent stops at `--indent-cap` 4, names cut with an ellipsis, bars are percentages of the track, IDs and values use `overflow-wrap: anywhere` |
+| Trace, 60rem and up | The document scrolls the trace panel and the waterfall. The span details panel is `position: sticky; top: var(--space-3)`, `max-height: calc(100dvh - 2 * var(--space-3))`, `overflow-y: auto`: it stays in view while a long waterfall scrolls, and scrolls on its own when its content is taller than that | None |
+
+- No element scrolls sideways at any width, at 200% zoom or with 200% text. There is no `.table-scroll` on this page.
+- Selecting another span resets the details panel's `scrollTop` to 0.
+- Opening a trace scrolls the document to the top (the trace heading takes focus). Back to results returns focus to the link that opened the trace, which scrolls it into view.
+
+Desktop, 1280 px, results:
+
+```
++---------+---------------------------------------------------------------------------+
+|         | Traces                         Time range [Last 1 hour v] [Search]  toolbar |
+| sidebar +---------------------------------------------------------------------------+
+|         | Service        Operation                  Min. duration (ms)                |
+|         | [timonier   ]  [GET /cart.............. ]  [500     ]  [x] Only traces with  |
+|         | Exact service. Exact span name, for ...    Matches a span       errors       |
+|         | > More filters                                                 options panel |
+|         +---------------------------------------------------------------------------+
+|         | Showing 50 traces, newest first. Times are in Europe/Paris.   status line   |
+|         | TIME                    STATUS SERVICE   ROOT SPAN        DURATION   SPANS  |
+|         | 2026-11-29 14:03:27.512 * ERROR timonier GET /cart          620 ms 12 spans |
+|         | 2026-11-29 14:03:20.003         timonier GET /health          3 ms   1 span |
+|         | 2026-11-29 14:02:58.411         (no service) (root span missing) 1.2 s 4 spans|
+|         | [Load older traces]                                          results panel  |
++---------+---------------------------------------------------------------------------+
+```
+
+Desktop, 1280 px, a trace open:
+
+```
++---------+---------------------------------------------------------------------------+
+|         | Traces [Back to results]                                          toolbar  |
+| sidebar +---------------------------------------------------------------------------+
+|         | GET /cart                                                       h2         |
+|         | * ERROR  timonier  2026-11-29 14:03:27.512  620 ms  12 spans                |
+|         | Trace ID 0123456789abcdef0123456789abcdef                                   |
+|         | [notice: Part of this trace is missing ...]                                 |
+|         | 12 spans. Times are in Europe/Paris.                         trace panel    |
+|         +------------------------------------------------+ +-----------------------+
+|         |                                   [Expand all] | | GET /cart        h3   |
+|         | 0 ms     155 ms    310 ms    465 ms     620 ms | | [Back to the waterfall]
+|         | v GET /cart  timonier                   620 ms | | Span                  |
+|         | [======================================]       | | Service   timonier    |
+|         |   v * ERROR SELECT carts  postgres      410 ms | | ...                   |
+|         |        [============================]          | | Span attributes       |
+|         |      > cache.get  redis                  12 ms | | ...                   |
+|         |            [=]                                 | | span details 320,     |
+|         | waterfall panel, the rest of the width         | | sticky, own scroll    |
++---------+------------------------------------------------+ +-----------------------+
+```
+
+Phone, 320 px: the same panels in the same order, one column. Toolbar: `Traces`, then Time range and Search wrapping under it (Custom adds From and To rows). The options panel stacks. Results rows take two lines. In the trace view the span details panel follows the waterfall.
+
+| Panel | Markup | Shown |
+|---|---|---|
+| Toolbar | `.page-head`, inside the form | always |
+| Options | `.panel.options`, inside the form | results view |
+| Results | `<section class="panel rows-panel" aria-label="Results">` | results view |
+| Trace | `<section class="panel trace-head" aria-labelledby="trace-title">` | trace view |
+| Waterfall | `<div class="panel waterfall">` holding the axis and `<ul role="tree" aria-labelledby="trace-title">` | trace view, after a trace loads |
+| Span details | `<section class="panel span-detail" aria-labelledby="span-title">` | trace view, after a trace loads |
+
+Trace view body: from 60rem up, a grid `minmax(0, 1fr) var(--detail-w)`, gap `--space-2`, `align-items: start` (so the sticky panel can stick). At 1280 the waterfall panel is 728 px wide; at 960, 408 px. Below 60rem, one column, gap `--space-2`.
+
+The span details panel must stay a `<section>` named by its heading: `traces.spec.js` finds it as the region named after the span. It is not the Logs `<aside>`: a span is always selected, so the panel is never closed and never overlays the waterfall.
+
+### Results rows
+
+A row table (`design-system.md`), but each row is a link, because opening a result is a hash link (Back and Forward, middle-click and "open in new tab" work).
+
+```html
+<section class="panel rows-panel" aria-label="Results">
+  <p class="status" role="status">Showing 50 traces, newest first. Times are in Europe/Paris.</p>
+  <div class="rows-head" aria-hidden="true"><span class="label">Time</span><span class="label">Status</span><span class="label">Service</span><span class="label">Root span</span><span class="label">Duration</span><span class="label">Spans</span></div>
+  <ol class="traces" aria-label="Traces, newest first">
+    <li><a class="trace-row" href="#trace=…"><time datetime="…">2026-11-29 14:03:27.512</time><span class="sev sev-error">ERROR</span><span class="svc">timonier</span><span class="tname">GET /cart</span><span class="dur">620 ms</span><span class="spans">12 spans</span></a></li>
+  </ol>
+  [list footer: Load older traces / end note / error panel]
+</section>
+```
+
+- `.rows-panel`: padding `0 var(--space-2)`; status line padding-block `--space-1`. No `.rows-scroll`: the document scrolls.
+- `.rows-head`, desktop only (`display: none` below 60rem): the row's grid, height `--row-h`, 1 px `--color-divider` bottom border, not sticky. Visual only; the accessible name of each link stays its own text.
+- `.trace-row`, desktop: `display: grid; grid-template-columns: var(--traces-columns); column-gap: var(--space-2); align-items: center`, padding `0 var(--space-2)`, min height `--row-h`, `--leading-tight`, 1 px `--color-divider` bottom border, `--color-text`, no underline. Its own font is `--font-mono` `--text-sm` (time, duration; the `ch` of `--traces-columns`); `.sev`, `.svc`, `.tname` and `.spans` use `--font-sans` `--text-md`. Every cell is one line with an ellipsis; duration and spans are right-aligned; the status cell never cuts.
+- `.trace-row`, below 60rem: a two-line grid, `grid-template-columns: auto auto minmax(0, 1fr) auto`, areas `"time sev . dur" "svc name name spans"`, gap `--space-1` `--space-2`, padding `--space-1` `--space-2`. Time in the narrow format of Logs (`HH:MM:SS.mmm` today, `MM-DD HH:MM:SS.mmm` otherwise); the root span name wraps to at most 2 lines (`line-clamp: 2` and the `-webkit-` form); the service cuts with an ellipsis.
+- Status cell: `.sev.sev-error` "ERROR" (dot plus word, bold) for an error trace, empty otherwise.
+- Missing values: "(no service)", "(root span missing)" and " (incomplete)" in `--color-text-muted`, text cues as "Incomplete and truncated traces" says.
+- Row links have no underline: the row shape, the hover fill and the list mark them as links. This is the row table's exception to the link rule, as Logs rows are buttons.
+- Hover: `--color-surface`. Focus: the global ring drawn inside the row (`outline-offset: calc(-1 * var(--focus-width))`). No selected state: the open trace is shown in the other view.
+- Searching again: the `<ol>` at `--opacity-stale` with `aria-busy="true"`; the column head stays.
+- List footer: "Load older traces" (secondary button, left aligned; full width below 60rem), the end notes in `--color-text-muted` (`tabindex="-1"` for the focus move), or the load-older error panel in the button's place, as Logs.
+- Empty: the `<ol>` and the column head are not rendered; a `.notice` with `<h2>` "No traces found" and the range sentence follows the status line.
+- Search error: the list is cleared; the `.error-panel` with `<h2 tabindex="-1">` "The search did not work" and "Try again" follows the status line and takes focus.
+
+### Trace panel
+
+Content, in order: the `<h2 id="trace-title" tabindex="-1">`, the meta line, the Trace ID line, notices, the status line.
+
+- Title: `--text-lg` `--weight-bold` `--color-text`, `overflow-wrap: anywhere`. "Loading trace" while loading; "Trace without a root span" for `root: null`.
+- Meta line: a wrapping flex row, `align-items: center`, gap `--space-1` `--space-3`, `--text-sm`: `.sev.sev-error` "ERROR" (only when `error`), root service (or "(no service)" muted), start time in `<time>` (`--font-mono`, the Logs row format for the width), duration (`--font-mono`), span count.
+- Trace ID line: "Trace ID" in `--text-sm` `--color-text-muted`, a space, the ID in `--font-mono` `--text-sm` `--color-text`, `overflow-wrap: anywhere`. Selectable text.
+- Notices: `.notice` blocks with an `<h3>` heading (they sit under the trace `<h2>`), truncated first, stacked with gap `--space-2`, at most `--measure` wide.
+- Status line: the trace view's only `role="status"`, `--text-sm` `--color-text-muted`.
+- Error states: the title, meta and ID lines are not rendered; the `.error-panel` with `<h2 tabindex="-1">` "Can't open the trace", its sentence and, where "States" says so, "Try again" sits in the panel, then the status line. "Back to results" stays in the toolbar, so the `404` and malformed-hash panels need no button of their own.
+- Panel layout: a flex column, gap `--space-2`.
+
+### Waterfall panel
+
+Content, in order: a row with "Expand all" (secondary button, right-aligned, only while a branch is collapsed), the time axis, the tree.
+
+- Panel padding `--space-3` block and `0` inline, so the hover and selection fills of rows reach the panel edges; the axis and each row add inline padding `--space-2`.
+- Time axis: height `--row-h`, `--font-mono` `--text-sm` `--color-text-muted`, `aria-hidden="true"`. Ticks at fixed positions set by class, not by script: 0, 25, 50, 75 and 100% from 60rem up; 0, 50 and 100% below (the 25% and 75% ticks are `display: none`). First tick left-aligned, last right-aligned, the others centred. 1 px `--color-divider` bottom border.
+- Rows (`li[role="treeitem"]`): a grid of two lines, gap `--space-1`, padding `--space-1` `--space-2`, min height `--row-h`, no divider lines (the bars separate rows), `--leading-tight`.
+  - Line 1, indented by `padding-inline-start: calc(min(var(--depth), var(--indent-cap)) * var(--indent))`: the chevron slot (`--row-h` wide, so 24 px, or 44 px with a coarse pointer; "▸" or "▾" in `--color-text-muted`, `aria-hidden="true"`; empty on a leaf), the depth label `L12` past the cap (`--font-mono` `--text-sm` `--color-text-muted`, `aria-hidden="true"`), "(parent missing)" in `--color-text-muted` for an orphan, `.sev.sev-error` "ERROR" for status code 2, the span name (`--font-mono` `--text-sm` `--color-text`), the service (`--text-sm` `--color-text-muted`, only where "Waterfall rows" shows it), and the duration (`--font-mono` `--text-sm`, right-aligned, `white-space: nowrap`). Name and service share the space left and cut with an ellipsis.
+  - Line 2, the bar track: the full row width inside the padding, not indented, height `--bar-height`, `overflow: hidden`, transparent, with 1 px `--color-grid` lines at 25, 50 and 75% (the hard-stop gradient of `design-system.md`). The bar: height `--bar-height`, `--radius-sm`, `margin-inline-start: calc(var(--start) * 100%)`, `width: max(var(--bar-min), calc(var(--width) * 100%))`, `--color-series-1`; status code 2: `--color-sev-error`. `aria-hidden="true"`.
+  - `--depth`, `--start` and `--width` are set on the row and the bar by one Svelte action with `node.style.setProperty` (the CSSOM exception in `design-system.md`, CSP and markup rules). No `style=`, no `style:`.
+- Hover: `--color-surface`. Selected (`aria-selected="true"`): `--color-accent-subtle`, the Logs open-row fill. The old inset accent border is gone ("Tokens from older specs"). Selection still shows by more than colour: `aria-selected`, and the details panel heading names the span.
+- Focus: the global ring drawn inside the row (`outline-offset: calc(-1 * var(--focus-width))`), around the whole row.
+- Pointer: a press on the chevron slot toggles the branch; a press anywhere else on the row selects it. The slot is at least 24 by 24 px (44 with a coarse pointer).
+
+Contrast, measured: bars in `--color-series-1` reach 6.62 on the panel, 6.02 on hover and 5.84 on the selected fill in light, and 7.24, 6.59 and 6.04 in dark. Error bars use `--color-sev-error` (the dot pairs of `design-system.md`, lowest 3.45 light and 3.58 dark, on the selected fill). Text pairs are the `--color-text` and `--color-text-muted` rows of `design-system.md` on panel, surface and selected.
+
+### Span details panel
+
+Content as "Span details panel". Look: the Logs detail panel (`design-system.md`, Detail panel), with these differences:
+
+- Width `--detail-w` from 60rem up; full width in flow below. It never overlays: there is no 60rem to 80rem overlay, and no slide-in, because the panel is always present while a trace is shown.
+- Head: `<h3 id="span-title" tabindex="-1">` with the span name (`--text-md` `--weight-bold`, `--font-mono`, `overflow-wrap: anywhere`), then "Back to the waterfall" (secondary button) on its own line. No Close button.
+- Groups: `<h3>` per group ("Span", "Span attributes", "Resource attributes", "Events (N)", "Links (N)"), `<h4>` for the attributes of an event or link, in the detail group style (`--text-sm` `--weight-bold`, margin-block-start `--space-3`). Pairs are the Logs `<dl>` grid (keys and values `--font-mono` `--text-sm`, `overflow-wrap: anywhere`, `--color-divider` lines, "None" muted). Objects are a wrapping `<pre>`.
+- Events and Links: `<ol>` with inline-start padding `--space-4`, items separated by `--space-2`. Link trace IDs are underlined links in `--color-text`, `--font-mono`.
+
+### States
+
+As in "States", placed in the panels above. Changes:
+
+- Busy buttons: Search gets `aria-busy="true"` while a new search runs (label unchanged, as Logs); "Load older traces" says "Loading…" with `aria-busy="true"`. Nothing is disabled.
+- Field errors: `.field-error` under From, To (toolbar, Range fields) or Min. duration (ms) and Attributes (options panel). A failed Attributes check opens More filters before focus moves there.
+- Trace loading: the toolbar, then the trace panel with "Loading trace" and the status line; no waterfall and no details panel.
+- Expand all: `hidden` while every branch is expanded.
+- Focus and disabled: the global ring on every control, row link, tree row, summary and link; nothing is disabled.
+
+### Keyboard and screen reader
+
+Focus order, results view: the shell (Skip to content, nav, Sign out), Time range, (From, To), Search, Service, Operation, Min. duration (ms), Only traces with errors, More filters, (Attributes), each result link, the list footer button.
+
+Focus order, trace view: the shell, Back to results, (Try again), (Expand all), the tree (one Tab stop), Back to the waterfall, the links in Links.
+
+- The shell's "Skip to content" replaces "Skip to results".
+- Headings: `<h1>` "Traces" in the toolbar (visible; replaces the visually hidden one); `<h2>` for the trace title, the empty notice and both error panels; `<h3>` for the trace notices, the span title and the detail groups; `<h4>` inside events and links.
+- Titles: "Traces · tinyobserve"; with a trace open, "Trace GET /cart · tinyobserve" (or the first 8 hex characters).
+- After Back or Forward changes only the query string (not the hash), focus moves to the `<h1>`, as on Metrics.
+
+### Responsive
+
+- 60rem and up: sidebar shell; toolbar one row (two with Custom); options panel one row plus More filters; one-line results rows with the column head; trace body in two columns, details sticky; `--indent-cap` 16; five axis ticks.
+- Below 60rem (phones, and a 1280 px desktop at 200% zoom): toolbar wraps; options panel stacks; two-line results rows, no column head; trace body one column, details in flow after the waterfall; `--indent-cap` 4; three axis ticks.
+- Coarse pointer: rows, controls and the chevron slot are 44 px through `--row-h` and `--control-h`.
+- Light and dark: only `design-system.md` tokens; both themes follow `prefers-color-scheme`.
+
+### Copy
+
+As in "Copy", except: "Skip to results" is gone. New: the column labels "Time", "Status", "Service", "Root span", "Duration", "Spans", the results region name "Results", "More filters (N active)", and "The Traces page did not load. Reload the page, then try again." (the shared `+error.svelte`). The hints keep today's text: Service "Exact service.name of a span. Leave empty for all services.", Operation "Exact span name, for example GET /cart.", Min. duration "Matches a span at least this long, not the whole trace.", Attributes "One key=value per line, matched on one span. Put a value in quotes to match it as text. Quote a key that contains =, for example "flag=checkout.v2"=on."
+
+### e2e
+
+`e2e/tests/traces.spec.js` from main must pass with selector edits only, then join the `ported` list. The design keeps every name it uses: the button "Search", the headings "No traces found", "The search did not work" and "Can't open the trace", the trace title as a level 2 heading, and the span details as a region named after the span ("seeded span").
+
+A possible edit that is not a selector edit, to name in the PR if it is needed: "a Traces search replaced by a newer one shows no stale error" fails call 1 (`calls++ === 1`). If today's page sends a search before sign-in, as today's Logs page did, the first search after sign-in is call 0 in the new shell, and the counter moves as in the #462 Logs fixtures. The implementer checks which call the fixture means.
+
+`pages.spec.js` ("Traces page opens signed in without a script error") keeps passing: the `<h1>` "Traces" is level 1 and visible.
+
+New tests (ADR 0020) cover the scroll contract, the sticky details panel, the 320 px layout, the bar geometry and the nav range rule; see the criteria below.
+
+### Affected surfaces
+
+Hints for the architect: the Traces route (`src/routes/traces/+page.svelte`, today an `EmptyPage`); new Traces components (results list, trace panel, waterfall tree, span details) and helpers next to `src/lib/logs.js` (reuse `rowTime`, `millis`, `utc`, `between`, `failure`, `parseAttrs`, `entries`, `realId` and the `request()` helper in `session.svelte.js`); a new shared `RangeFields` component in `src/lib/`, used by the Logs and Metrics routes too, with `.field-inline` and the toolbar hint and error rules moved from both routes into `app.css`; the shell nav range (`nav.range` cleared when a range page goes away); `app.css` for `--traces-columns`, `--bar-height`, `--bar-min`, `--indent` and `--indent-cap`; `e2e/tests/traces.spec.js`; `e2e/playwright.config.js`. The Logs "Open trace" link (`LogDetail.svelte`) already exists and does not change.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
+
+1. Layout, results: toolbar at x 212, y 12, at least 44 tall, with the `<h1>` at its left and Time range and Search at its right edge; the options panel and the results panel follow, 8 apart, full work-area width.
+2. Results rows at 1280: 24 tall with a fine pointer; time, status, service, root span, duration and spans on one line; each cell starts at the x of its column label. At 320 x 640: two lines per row, and a 200-character root span name takes at most 2 lines.
+3. Scroll, every width and both views: no element inside `<main>` other than the span details panel has a non-`visible` overflow with `scrollHeight > clientHeight`; the document scrolls; `document.documentElement.scrollWidth <= innerWidth` at 320 x 640, at 390 x 844 and at 200% zoom on 1280, with a 30-level trace, a 200-character span name, a 200-character attribute value and the 32-character trace ID.
+4. Sticky details at 1280 with a 200-span trace: after the document scrolls to the end of the waterfall, the span details panel's top is at y 12 and its bottom at or above `innerHeight - 12`; it computes `overflow-y: auto`. Below 60rem it computes `position: static` and follows the waterfall.
+5. Trace body at 1280: waterfall panel 728 wide, span details panel 320 wide, 8 apart, tops aligned.
+6. Bars: a span starting at half the trace duration has its bar's left edge at the middle of its track at depths 0, 4 and 16; a 0 ns span's bar is at least 2 px wide; no file under `src/` uses `style=` or `style:`, and the browser console shows no CSP violation while a trace renders.
+7. Colours, light and dark: a normal bar computes `--color-series-1`, an error bar `--color-sev-error`, the selected row `--color-accent-subtle`; no state relies on colour alone (the ERROR word on error rows; `aria-selected` and the details heading for selection).
+8. Indent at 320 px: a 30-level trace indents no further than level 4 and rows past it show `L<level>`; at 1280 the cap is 16.
+9. Axis: five tick labels at 1280, three at 320.
+10. Range fields: Logs and Metrics pass their existing layout criteria unchanged; the three pages render the same Time range markup (ids, labels, option text and order); the built CSS has one `.field-inline` rule set.
+11. Nav range: after choosing Last 6 hours on Traces, the Logs and Metrics links carry `range=6h` and the Traces link is bare; after following Dashboards, every nav link is bare; the trace hash never appears in a nav link.
+12. Trace view toolbar: "Back to results" follows the `<h1>`; Time range and Search are not visible; Back returns to the list with no search request and focus on the opening link.
+13. Span details: a region named after the selected span; selecting another span resets its scroll to the top.
+14. `traces.spec.js` passes with only selector edits (and the fixture counter, if needed), in Chromium and Firefox.
+15. Keyboard only: the focus orders above, a visible ring on every stop, the tree is one Tab stop.
+16. Targets: result rows and tree rows at least 24 tall (44 with a coarse pointer); the chevron slot at least 24 by 24.
+17. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+
+### Open questions
+
+None blocking.
+
+1. The waterfall sets three custom properties through the CSSOM (`design-system.md`, CSP and markup rules). Today's page and uPlot do the same, and the CSP allows it, but the design system had only said "no `style=` and no `style:`". If the PO wants no script-set style at all, bars move to per-row inline SVG with `x` and `width` attributes, and the look does not change.
 
 ## What the API gives us
 
