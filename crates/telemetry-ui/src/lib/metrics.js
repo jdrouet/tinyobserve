@@ -1,4 +1,4 @@
-import { check, exactKeys, readUrl, snapshot } from "./logs.js";
+import { check, exactKeys, jsonText, readUrl, snapshot } from "./logs.js";
 
 const MAX_RANGE = 31 * 86400 * 1000;
 const STEPS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
@@ -130,4 +130,42 @@ export function buildQuery(form, now) {
   if (form.step !== "0") params.set("step", form.step);
   if (by.length) params.set("by", by.join(","));
   return { body, params, step, bounds: [startNano, endNano] };
+}
+
+export function groupName(labels, metric) {
+  const pairs = Object.entries(labels);
+  if (!pairs.length) return metric;
+  const text = (v) => (v === null ? "(none)" : typeof v === "object" ? jsonText(v) : String(v));
+  return pairs.map(([key, value]) => `${key}=${text(value)}`).join(", ");
+}
+
+const displayUnit = (unit) => (unit === "1" ? "" : unit.replace(/^\{(.*)\}$/, "$1"));
+
+export function unitLabel(unit, agg, kind) {
+  const base = displayUnit(unit);
+  return agg === "rate" ? (base && kind !== "summary" ? base + "/s" : "per second") : base;
+}
+
+const DAY = 86_400_000_000_000n;
+const sorted = (list) => [...new Set(list)].sort();
+
+// The unit to show (undefined for none), the single kind if any, and the #78 note. `window` is the aligned query [start, end] in nanoseconds.
+export function describeUnits(names, name, [start, end]) {
+  const none = { unit: undefined, kind: undefined, note: "" };
+  const hits = names.metrics.filter((metric) => metric.name === name);
+  if (!hits.length) return none;
+  const covered = BigInt(names.start) / DAY <= BigInt(start) / DAY && (BigInt(end) - 1n) / DAY <= (BigInt(names.end) - 1n) / DAY;
+  if (!covered) return none;
+  if (hits.length === 1 && names.truncated && names.metrics.at(-1).name === name) return none;
+  const units = sorted(hits.map((hit) => displayUnit(hit.unit)));
+  if (units.length > 1) {
+    const listed = [...units.filter(Boolean), ...(units[0] === "" ? ["no unit"] : [])].join(", ");
+    return { ...none, note: `${name} is stored with several units: ${listed}. The chart shows no unit and does not convert values.` };
+  }
+  const kinds = sorted(hits.map((hit) => hit.kind));
+  const note =
+    kinds.length > 1
+      ? `${name} is stored with several kinds: ${kinds.join(", ")}. Every aggregation is offered, and the server refuses one that does not fit every kind.`
+      : "";
+  return { unit: hits[0].unit, kind: kinds.length === 1 ? kinds[0] : undefined, note };
 }

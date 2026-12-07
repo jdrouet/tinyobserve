@@ -153,6 +153,14 @@ const point = (time, attrs, value) =>
 const gauge = (name, unit, points) =>
   cat([string(1, name), string(3, unit), message(5, points.map((p) => bytes(1, p)))]);
 
+// A monotonic cumulative Sum: OTLP Metric.sum holds data_points, aggregation_temporality (2 is cumulative) and is_monotonic.
+const counter = (name, unit, points) =>
+  cat([
+    string(1, name),
+    string(3, unit),
+    message(7, [...points.map((p) => bytes(1, p)), varintField(2, 2), varintField(3, 1)]),
+  ]);
+
 export function metricsBatch(now) {
   const minutes = [];
   for (let m = 55n; m >= 1n; m--) minutes.push(now - m * MIN);
@@ -177,6 +185,7 @@ export function metricsBatch(now) {
       minutes.map((t) => point(t, [["queue", `q${q}`]], q)),
     ),
   );
+  const at = (value) => minutes.map((t) => point(t, [], value));
   const quantiles = [
     [0.5, 0.002],
     [0.75, 0.003],
@@ -214,11 +223,15 @@ export function metricsBatch(now) {
       ]),
       ratio(dbl(1.0)),
       wide,
+      gauge("checkout.size", "By", at(2048)),
+      gauge("checkout.mixed", "s", at(1)),
     ]),
     resourceEntry("staging")([
       latency("/cart", 0.8),
       flagged("off", 9_007_199_254_740_992n),
       ratio(1n),
+      gauge("checkout.size", "KiBy", at(2)),
+      counter("checkout.mixed", "s", at(3)),
     ]),
   ]);
 }

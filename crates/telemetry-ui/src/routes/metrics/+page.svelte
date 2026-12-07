@@ -2,22 +2,27 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { activeCount, between, check, encode, failure, local, NETWORK_ERROR, rangeParams, TZ } from "../../lib/logs.js";
+  import Chart from "../../lib/Chart.svelte";
+  import { activeCount, between, check, encode, failure, local, millis, NETWORK_ERROR, rangeParams, TZ } from "../../lib/logs.js";
   import {
     AGG,
     STEP_OPTIONS,
     aggregationsFor,
     autoStep,
     buildQuery,
+    describeUnits,
     fieldError,
+    groupName,
     readMetricsUrl,
     reviveGroups,
     stepLabel,
+    unitLabel,
   } from "../../lib/metrics.js";
   import { nav, request, takeResume } from "../../lib/session.svelte.js";
 
   const PICK = "Choose a metric and select Show chart.";
   const NONE = "No metrics were stored in this time range. Check that the collector sends metrics, or pick a wider range.";
+  const LIMIT = "Up to 8 lines at once. Uncheck one first.";
   const STEP_HINT = "Use a step at least as long as the collection interval, often 1 minute.";
   const SENT = ["name", "agg", "quantile", "step", "by", "attributes", "range", "from", "to"];
   const ids = (...list) => list.filter(Boolean).join(" ") || undefined;
@@ -30,6 +35,7 @@
   let failed = $state("");
   let status = $state("");
   let busy = $state(false);
+  let view = $state.raw();
   let errorHeading = $state();
   let sort = $state("name");
   let moreOpen = $state(false);
@@ -128,6 +134,7 @@
     moreOpen = activeCount(form) > 0;
     errors = {};
     notice = empty = failed = status = "";
+    view = undefined;
     busy = false;
     chartController?.abort();
     const mine = (token = {});
@@ -170,12 +177,21 @@
   async function start() {
     const query = buildQuery(form, Date.now());
     errors = {};
-    if (!query.errors) return run(query);
+    if (!query.errors) return run({ ...query, shown: describe(query) });
     await tick();
     errors = query.errors;
     if (errors.attributes) moreOpen = true;
     await tick();
     formEl.querySelector('[aria-invalid="true"]')?.focus();
+  }
+
+  // Read at submit, so a later edit of the form or a new names reply changes nothing in this chart.
+  function describe({ body, bounds }) {
+    const found = describeUnits(names, body.name, [body.start_unix_nano, body.end_unix_nano]);
+    const unit = found.unit === undefined ? "" : unitLabel(found.unit, form.agg, found.kind);
+    const agg = typeof body.aggregation === "object" ? `quantile ${body.aggregation.quantile}` : AGG[body.aggregation];
+    const when = form.range === "custom" ? `between ${between(...bounds)}` : formEl.querySelector("#range").selectedOptions[0].textContent.toLowerCase();
+    return { unit, note: found.note, agg, when };
   }
 
   async function run(query) {
@@ -207,6 +223,7 @@
     status = "The chart did not load.";
     const hit = fieldError(error);
     if (!hit) {
+      view = undefined;
       failed = error.status ? failure(error, "query") : error.message;
       tick().then(() => errorHeading?.focus());
     } else if (mark() === sent) {
@@ -217,6 +234,7 @@
 
   function show({ groups, timestamps_unix_nano: stamps }, query) {
     if (!groups.length) {
+      view = undefined;
       const range = between(...query.bounds);
       empty = `Nothing recorded for ${query.body.name} between ${range}. Try a wider time range or remove a filter.`;
       status = "No data found.";
@@ -224,6 +242,24 @@
     }
     const lines = groups.length > 8 ? `Showing 8 of ${groups.length} lines` : `${groups.length} ${groups.length === 1 ? "line" : "lines"}`;
     status = `${lines}, ${stamps.length} ${stamps.length === 1 ? "step" : "steps"} of ${stepLabel(query.step)}. Times are in ${TZ}.`;
+    const { name, by = [] } = query.body;
+    const { unit, note, agg, when } = query.shown;
+    const shown = Math.min(groups.length, 8);
+    const label = `Chart of ${name}, ${agg}${by.length ? ", by " + by.join(", ") : ""}, ${when}, ${shown} ${shown === 1 ? "line" : "lines"}.`;
+    const [from, to] = query.bounds.map(millis);
+    view = {
+      line: unit,
+      note,
+      chart: {
+        xs: stamps.map((t) => Number(t) / 1e9),
+        groups: groups.map((group) => ({ name: groupName(group.labels, name), values: group.values })),
+        unit,
+        label,
+        describedby: ids(unit && "unit-line", note && "unit-note"),
+        partial: Number(stamps.at(-1)) / 1e6 + query.step * 1000 > to,
+        multiDay: to - from > 86400000,
+      },
+    };
   }
 
   function ask() {
@@ -470,6 +506,12 @@
 
 <section class="panel chart-panel" aria-label="Chart">
   <p class="status" role="status">{status}</p>
+  {#if view?.line}
+    <p class="hint" id="unit-line">{view.line}</p>
+  {/if}
+  {#if view?.note}
+    <p class="hint" id="unit-note">{view.note}</p>
+  {/if}
   {#if notice}
     <div class="notice">
       <h2>Pick a metric</h2>
@@ -489,7 +531,13 @@
       <button type="button" class="button" onclick={ask}>Try again</button>
     </div>
   {/if}
-  <div class="chart-region" aria-busy={busy ? "true" : undefined}></div>
+  <div class="chart-region" aria-busy={busy ? "true" : undefined}>
+    {#key view}
+      {#if view}
+        <Chart {...view.chart} onlimit={() => (status = LIMIT)} />
+      {/if}
+    {/key}
+  </div>
 </section>
 
 <style>
@@ -589,6 +637,10 @@
 
   .field-sort select {
     width: auto;
+  }
+
+  .chart-region[aria-busy="true"] {
+    opacity: var(--opacity-stale);
   }
 
   .counts {

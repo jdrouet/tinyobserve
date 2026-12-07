@@ -558,7 +558,7 @@ test("the Metrics link shows the error page without a document request", async (
   const blocked = await blockMetrics(page);
   page.on("request", (request) => request.resourceType() === "document" && documents.push(request.url()));
 
-  await link(page, "Metrics").click();
+  await link(page, "Metrics").click({ timeout: 5_000 });
   await expect(failed(page)).toBeVisible({ timeout: 5000 });
   await expect(failed(page)).toBeFocused({ timeout: 5000 });
   expect(documents).toEqual([]);
@@ -571,4 +571,152 @@ test("signing in straight into a page that did not load focuses its status", asy
   await submitSignIn(page);
   await expect(failed(page)).toBeVisible({ timeout: 5000 });
   await expect(failed(page)).toBeFocused({ timeout: 5000 });
+});
+
+const unitLine = (page) => page.locator("#unit-line");
+const unitNote = (page) => page.locator("#unit-note");
+const legend = (page, name) => page.getByRole("checkbox", { name });
+const fakeNames = (page, metrics, truncated = false) =>
+  page.route("**/api/metrics/names", (route) => route.fulfill({ json: { metrics, truncated } }));
+const fakeQuery = (page) =>
+  page.route("**/api/metrics/query", (route) => {
+    const { start_unix_nano: start, step_nanos: step } = route.request().postDataJSON();
+    const stamps = [0n, 1n, 2n].map((i) => (BigInt(start) + i * BigInt(step)).toString());
+    return route.fulfill({ json: { timestamps_unix_nano: stamps, groups: [{ labels: {}, values: [1, 2, 3] }] } });
+  });
+const descriptor = (name, kind, unit) => ({ name, kind, unit, series: 1 });
+const SEVERAL_UNITS = "is stored with several units: By, KiBy. The chart shows no unit and does not convert values.";
+
+test("a name with one unit labels the axis and values", async ({ page }) => {
+  await signIn(page, CHECKOUT);
+  await expect(unitLine(page)).toHaveText("s");
+  await expect(legend(page, / s$/)).toBeVisible();
+});
+
+test("a name stored with several units says so and shows no unit anywhere", async ({ page }) => {
+  await signIn(page, "/metrics?range=1h&name=checkout.size&by=deployment.environment");
+  await expect(unitNote(page)).toHaveText(`checkout.size ${SEVERAL_UNITS}`);
+  await expect(unitLine(page)).toHaveCount(0);
+  await expect(legend(page, "deployment.environment=production 2050")).toBeVisible();
+  await expect(legend(page, "deployment.environment=staging 2")).toBeVisible();
+
+  await page.getByRole("img", { name: /Chart of checkout\.size/ }).hover({ position: { x: 200, y: 60 } });
+  await expect(page.getByText(/^At \d{2}:\d{2}/)).toBeVisible();
+  await page.getByText("Show data as a table").click();
+  const table = page.getByRole("region", { name: "Data table" });
+  await expect(table.getByRole("cell", { name: "2050" }).first()).toBeVisible();
+  const shown = await page
+    .locator(".legend-row, .readout, .data-table td")
+    .evaluateAll((list) => list.map((element) => element.textContent));
+  expect(shown.length).toBeGreaterThan(3);
+  expect(shown.filter((text) => /By|KiBy/.test(text))).toEqual([]);
+});
+
+test("a name stored as several kinds keeps its unit and says so", async ({ page }) => {
+  await signIn(page, "/metrics?range=1h&name=checkout.mixed&agg=avg");
+  await expect(unitLine(page)).toHaveText("s");
+  await expect(unitNote(page)).toHaveText(
+    "checkout.mixed is stored with several kinds: counter, gauge. Every aggregation is offered, and the server refuses one that does not fit every kind.",
+  );
+});
+
+test("a truncated list's last name with one descriptor shows neither unit nor note", async ({ page }) => {
+  await fakeNames(page, [descriptor("a.first", "gauge", "s"), descriptor("z.last", "gauge", "ms")], true);
+  await fakeQuery(page);
+  await signIn(page, "/metrics?range=1h&name=a.first");
+  await expect(unitLine(page)).toHaveText("s");
+  await expect(legend(page, /^a\.first 3 s$/)).toBeVisible();
+
+  await field(page, "Metric").fill("z.last");
+  await show(page).click();
+  await expect(legend(page, /^z\.last 3$/)).toBeVisible();
+  await expect(unitLine(page)).toHaveCount(0);
+  await expect(unitNote(page)).toHaveCount(0);
+});
+
+test("a truncated list's last name with two descriptors says it has several units", async ({ page }) => {
+  await fakeNames(
+    page,
+    [descriptor("a.first", "gauge", "s"), descriptor("z.last", "gauge", "By"), descriptor("z.last", "gauge", "KiBy")],
+    true,
+  );
+  await fakeQuery(page);
+  await signIn(page, "/metrics?range=1h&name=a.first");
+  await expect(unitLine(page)).toHaveText("s");
+
+  await field(page, "Metric").fill("z.last");
+  await show(page).click();
+  await expect(unitNote(page)).toHaveText(`z.last ${SEVERAL_UNITS}`);
+  await expect(legend(page, /^z\.last 3$/)).toBeVisible();
+  await expect(unitLine(page)).toHaveCount(0);
+});
+
+for (const [again, time, shown] of [
+  ["crosses UTC midnight", "2026-12-11T00:02:00Z", false],
+  ["stays within the same UTC day", "2026-12-10T23:59:30Z", true],
+]) {
+  test(`names that do not cover the chart's UTC days give no unit: the window ${again}`, async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-12-10T23:58:00Z") });
+    await fakeNames(page, [descriptor("e2e.day", "gauge", "s")]);
+    await fakeQuery(page);
+    await signIn(page, "/metrics?range=15m");
+    await expect(page.getByText("1 metric in this time range")).toBeVisible();
+    await field(page, "Metric").fill("e2e.day");
+    await page.clock.setSystemTime(new Date(time));
+    await show(page).click();
+    await expect(legend(page, /^e2e\.day 3/)).toBeVisible();
+    await expect(unitLine(page)).toHaveCount(shown ? 1 : 0);
+    if (shown) await expect(unitLine(page)).toHaveText("s");
+    await expect(unitNote(page)).toHaveCount(0);
+  });
+}
+
+test("charting causes no CSP violation", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.violations = [];
+    document.addEventListener("securitypolicyviolation", (event) => window.violations.push(event.effectiveDirective));
+  });
+  await signIn(page, "/metrics?range=1h&name=queue.depth&by=queue");
+  const chart = page.getByRole("img", { name: /Chart of queue\.depth/ });
+  await expect(chart).toBeVisible();
+  const box = await page.locator(".chart canvas").first().boundingBox();
+  expect(box.width).toBeGreaterThan(0);
+  expect(box.height).toBeGreaterThan(0);
+
+  await expect(page.getByText("Latest values")).toBeVisible();
+  await chart.hover({ position: { x: 200, y: 60 } });
+  await expect(page.getByText(/^At \d{2}:\d{2}/)).toBeVisible();
+  const toggle = page.getByText("Show data as a table");
+  await toggle.click();
+  await expect(page.getByRole("region", { name: "Data table" }).getByRole("table")).toBeVisible();
+  await toggle.click();
+  await expect(page.getByRole("region", { name: "Data table" }).getByRole("table")).toHaveCount(0);
+  expect(await page.evaluate(() => window.violations)).toEqual([]);
+});
+
+test("chart code loads only with the Metrics page", async ({ page }) => {
+  const bodies = [];
+  page.on("response", (response) => {
+    if (/javascript|css/.test(response.headers()["content-type"] ?? "")) {
+      bodies.push(response.text().then((body) => ({ type: response.headers()["content-type"], body })));
+    }
+  });
+  const holding = async (marker, type) => (await Promise.all(bodies)).filter((item) => item.type.includes(type) && item.body.includes(marker));
+  await signIn(page, "/");
+  await expect(status(page)).toContainText("Showing", { timeout: 5000 });
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
+  const first = (await Promise.all(bodies)).length;
+  expect(first).toBeGreaterThan(0);
+  expect(await holding("Show chart", "javascript")).toEqual([]);
+  expect(await holding("uplot", "javascript")).toEqual([]);
+  expect(await holding("legend-row", "css")).toEqual([]);
+
+  await link(page, "Metrics").click({ timeout: 5000 });
+  await field(page, "Metric").fill("checkout.latency");
+  await show(page).click();
+  await expect(legend(page, / s$/)).toBeVisible();
+  await page.waitForLoadState("networkidle", { timeout: 5000 });
+  expect(await holding("Show chart", "javascript")).toHaveLength(1);
+  expect(await holding("uplot", "javascript")).toHaveLength(1);
+  expect(await holding("legend-row", "css")).toHaveLength(1);
 });

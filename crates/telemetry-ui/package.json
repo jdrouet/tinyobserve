@@ -9,6 +9,7 @@
     "@sveltejs/kit": "3.5.0",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "svelte": "5.60.2",
+    "uplot": "1.6.32",
     "vite": "8.4.1"
   }
 }

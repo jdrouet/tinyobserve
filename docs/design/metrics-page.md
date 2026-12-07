@@ -155,7 +155,7 @@ The names response can hold several entries for one name. The page reads the ent
 | Entries for the name | Unit shown | Aggregations | Note |
 |---|---|---|---|
 | none (typed name not listed, names failed) | none | all ten, default Average (today) | none |
-| list `truncated` and the name is its last name (the cap cuts in name order, so only that name can be partial) | none | all ten, default Average | none |
+| list `truncated`, the name is its last name and only one entry of it is listed (the cap cuts in name order, so only that name can be partial; two or more entries already show several units or kinds, so the rows below apply) | none | all ten, default Average | none |
 | one unit, one kind | the unit, as today | by kind | none |
 | several units | none, anywhere: unit line, legend, readout, table, no `/s` suffix for rate | all ten if kinds differ, else by kind | units note |
 | one unit, several kinds | the unit | all ten, default Average | kinds note |
@@ -182,7 +182,7 @@ Copy:
 `src/routes/+error.svelte` (rendered inside the shell when the Metrics route chunk, or any route chunk, fails to load):
 
 ```html
-<div class="page-head"><h1 tabindex="-1">Metrics</h1></div>
+<div class="page-head"><h1>Metrics</h1></div>
 <div class="panel"><p class="status" role="status" tabindex="-1">The Metrics page did not load. Reload the page, then try again.</p></div>
 ```
 
