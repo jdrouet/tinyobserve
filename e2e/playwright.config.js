@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 // Browser specs that pass against the Svelte UI (#87); each page story adds its spec.
-const ported = ["app.spec.js", "pages.spec.js", "logs-page.spec.js", "logs.spec.js", "metrics-page.spec.js"];
+const ported = ["app.spec.js", "pages.spec.js", "logs-page.spec.js", "logs.spec.js", "metrics-page.spec.js", "metrics.spec.js"];
 
 export default defineConfig({
   testDir: "tests",
