@@ -1,10 +1,11 @@
 <script>
   import { onDestroy, tick, untrack } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
-  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
+  import { beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import LogDetail from "../lib/LogDetail.svelte";
   import { nav, request, takeResume } from "../lib/session.svelte.js";
+  import { entry, isObsolete, replaceUrl } from "../lib/url.js";
   import {
     DEFAULTS,
     NETWORK_ERROR,
@@ -54,7 +55,6 @@
   let controller;
   let accepted = null;
   let written;
-  let leaving = false;
 
   onDestroy(() => controller?.abort());
 
@@ -62,17 +62,17 @@
     nav.range = rangeParams(form).toString();
   });
 
-  // A search must not call goto while the user is leaving for another page.
-  // The Logs link to the URL already shown changes nothing the effect sees, so it loads here.
-  beforeNavigate(({ to, type }) => {
+  // A link, Back or Forward aborts the search in flight. One to the URL already shown changes nothing
+  // the effect sees, so it reloads here.
+  beforeNavigate((navigation) => {
+    const { to, type } = navigation;
     if (!to) return;
-    if (to.route.id !== page.route.id) {
-      leaving = true;
+    if (to.route.id !== page.route.id) controller?.abort();
+    else if (type !== "goto") {
       controller?.abort();
-    } else if (type === "link" && to.url.search === written) load(written);
+      if (to.url.search === written) load(written, navigation);
+    }
   });
-
-  afterNavigate(() => (leaving = false));
 
   // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
   $effect(() => {
@@ -81,11 +81,11 @@
     untrack(() => load(search));
   });
 
-  function load(search) {
+  function load(search, navigation) {
     written = search;
     form = takeResume() ?? readUrl(search);
     phoneOpen = activeCount(form) > 0;
-    begin(form);
+    begin(form, navigation);
   }
 
   function toRow(log) {
@@ -117,12 +117,12 @@
     document.getElementById(Object.keys(found)[0])?.focus();
   }
 
-  function begin(filters) {
+  function begin(filters, navigation) {
     const sent = $state.snapshot(filters);
     const found = check(sent, Date.now());
     if (found.errors) return reject(found.errors);
     errors = {};
-    return run(false, found.body, found.window, sent);
+    return run(false, found.body, found.window, sent, navigation);
   }
 
   function loadOlder() {
@@ -145,9 +145,10 @@
     opener?.focus();
   }
 
-  async function run(more, body, window, sent) {
+  async function run(more, body, window, sent, navigation) {
     controller?.abort();
     const mine = (controller = new AbortController());
+    const from = entry(navigation);
     loading = true;
     if (more) {
       moreError = "";
@@ -159,19 +160,14 @@
       status = "Searching…";
     }
     try {
-      const result = await request("/api/logs/search", encode(body), mine.signal, () =>
-        $state.snapshot(form),
-      );
-      if (!result) return;
+      const result = await request("/api/logs/search", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
+      if (!result || mine.signal.aborted) return;
       if (result.data) reviveLogs(result.data);
       if (result.error) return showError(failure(result.error), more);
       if (!more) {
         accepted = { body, window };
-        const params = "?" + snapshot(sent);
-        if (!leaving) {
-          written = new URL(params, location.href).search;
-          goto(params, { shallow: true, replace: true });
-        }
+        const s = replaceUrl("?" + snapshot(sent), from);
+        if (s !== undefined) written = s;
       }
       render(result.data, body, more);
     } catch {

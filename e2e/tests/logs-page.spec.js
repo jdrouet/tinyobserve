@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { cannedReplies, parkNextText, traceNavigation } from "./park.js";
 import { signIn, submitSignIn } from "./sign-in.js";
 
 const isSearch = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/logs/search";
@@ -739,4 +740,342 @@ test("5,000 rows stop the paging with a note", async ({ page }) => {
   await expect(status(page)).toContainText("Showing 5000 logs");
   await expect(page.getByText("5,000 logs loaded. Narrow the time range or filters to see older ones.")).toBeVisible();
   await expect(older(page)).toHaveCount(0);
+});
+
+const E1 = "/?text=card expired";
+const pages = (page, name) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true });
+const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+const waitFor = (page, fn) => page.waitForFunction(fn, undefined, { timeout: 5000, polling: 50 });
+const release = (page) => page.evaluate(() => window.release()).catch(() => {});
+const writes = (order, text) => order.filter((entry) => entry.startsWith("replace:") && entry.includes(text));
+const traced = (page) => page.evaluate(() => window.order);
+const mark = (page, hook) =>
+  page.evaluate((hook) => {
+    window.order = [];
+    window[hook] = window.release;
+  }, hook);
+
+async function parkSearch(page, text) {
+  await page.evaluate(() => window.arm());
+  await field(page, "Message contains").fill(text);
+  await search(page).click();
+  await waitFor(page, () => window.parked.length === 1);
+}
+
+async function openE1(page, parked = "/api/logs/search") {
+  await traceNavigation(page);
+  await parkNextText(page, parked);
+  await signIn(page, E1);
+  await expect(status(page)).toContainText("Showing 2 logs");
+  await page.waitForLoadState("networkidle");
+  return page.url();
+}
+
+async function backFromStaleSearch(page, { identical }) {
+  let hold = false;
+  let open;
+  const gate = new Promise((go) => (open = go));
+  await page.route("**/api/logs/search", async (route) => {
+    if (hold && route.request().postDataJSON().text === "card expired") await gate;
+    await route.continue().catch(() => {});
+  });
+  const e1 = await openE1(page);
+  try {
+    await pages(page, "Logs").click();
+    await expect(status(page)).toContainText("Showing 100 logs");
+    if (identical) {
+      await field(page, "Message contains").fill("card expired");
+      await search(page).click();
+      await expect(status(page)).toContainText("Showing 2 logs");
+      await page.waitForLoadState("networkidle");
+      expect(page.url()).toBe(e1);
+    }
+    await parkSearch(page, "payment declined");
+    hold = !identical;
+    await mark(page, "onPop");
+    await page.goBack();
+    await waitFor(page, () => window.order.includes("kit-state"));
+    await page.evaluate(() => Promise.allSettled(window.parked));
+    await frames(page);
+    const order = await traced(page);
+    expect(writes(order, "payment"), `order ${JSON.stringify(order)}`).toEqual([]);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs"))).toBe(false);
+    expect(order).toContain("kit-state");
+    if (identical) expect(page.url()).toBe(e1);
+    else {
+      open();
+      await expect(status(page)).toContainText("Showing 2 logs");
+    }
+  } finally {
+    open();
+    await release(page);
+  }
+}
+
+test("a search reply that lands as Back starts does not cancel it or show", async ({ page }) => {
+  await backFromStaleSearch(page, { identical: false });
+});
+
+test("a search reply that lands as Back starts to an identical URL does not overwrite it", async ({ page }) => {
+  await backFromStaleSearch(page, { identical: true });
+});
+
+test("a search reply that lands while a Logs link waits to start changes nothing", async ({ page }) => {
+  const e1 = await openE1(page);
+  try {
+    await parkSearch(page, "payment declined");
+    await mark(page, "onClick");
+    await pages(page, "Logs").click();
+    await waitFor(page, () => window.order.includes("push:"));
+    await frames(page);
+    const order = await traced(page);
+    expect(writes(order, "payment"), `order ${JSON.stringify(order)}`).toEqual([]);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs"))).toBe(false);
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await page.goBack();
+    await frames(page);
+    expect(page.url()).toBe(e1);
+  } finally {
+    await release(page);
+  }
+});
+
+test("a Load older reply that lands while a Logs link waits to start adds no rows", async ({ page }) => {
+  await traceNavigation(page);
+  await parkNextText(page, "/api/logs/search");
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  try {
+    await page.evaluate(() => window.arm());
+    await older(page).dispatchEvent("click");
+    await waitFor(page, () => window.parked.length === 1);
+    await mark(page, "onClick");
+    await pages(page, "Logs").click();
+    await waitFor(page, () => window.order.includes("push:"));
+    await frames(page);
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 150 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+  } finally {
+    await release(page);
+  }
+});
+
+test("a chart reply that lands as Back to Logs starts does not overwrite the Logs entry", async ({ page }) => {
+  const e1 = await openE1(page, "/api/metrics/query");
+  try {
+    const entries = await page.evaluate(() => history.length);
+    await pages(page, "Metrics").click();
+    await expect(page.getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible();
+    await field(page, "Metric").fill("queue.depth");
+    await page.getByRole("button", { name: "Show chart" }).click();
+    await expect(status(page).first()).toContainText("1 line");
+    expect(await page.evaluate(() => history.length)).toBe(entries + 1);
+    await page.evaluate(() => window.arm());
+    await field(page, "Group by").fill("http.route");
+    await page.getByRole("button", { name: "Show chart" }).click();
+    await waitFor(page, () => window.parked.length === 1);
+    await mark(page, "onPop");
+    await page.goBack();
+    await waitFor(page, () => window.order.includes("kit-state"));
+    await page.evaluate(() => Promise.allSettled(window.parked));
+    await frames(page);
+    const order = await traced(page);
+    expect(writes(order, "http.route"), `order ${JSON.stringify(order)}`).toEqual([]);
+    await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible();
+    expect(page.url()).toBe(e1);
+  } finally {
+    await release(page);
+  }
+});
+
+test("the Logs link to the URL already shown reloads, even when its reply lands before the navigation ends", async ({ page }) => {
+  await traceNavigation(page);
+  await cannedReplies(page);
+  await parkNextText(page, "/api/logs/search");
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+  await signIn(page, "/");
+  await expect(failed(page)).toBeVisible();
+  const before = await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex]);
+  try {
+    await parkSearch(page, "payment declined");
+    await mark(page, "onClick");
+    await page.evaluate(() => (window.canned["/api/logs/search"] = JSON.stringify({ logs: [], next_cursor: null })));
+    await pages(page, "Logs").click();
+    await expect(status(page)).toContainText("No logs found.");
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    expect(writes(order, "payment")).toEqual([]);
+    expect(await page.evaluate(() => [history.length, history.state["sveltekit:metadata"].historyIndex])).toEqual(before);
+  } finally {
+    await release(page);
+  }
+});
+
+test("a search that starts while a Logs link waits to start is dropped", async ({ page }) => {
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 1000);
+  await traceNavigation(page);
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    const held = (window.held = []);
+    window.fetch = function (input) {
+      const reply = send.apply(this, arguments);
+      if (!window.hold || !String(input).endsWith("/api/logs/search")) return reply;
+      return reply.then((response) => new Promise((go) => held.push(() => go(response))));
+    };
+  });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  try {
+    await page.evaluate(() => (window.order = []));
+    await pages(page, "Logs").click();
+    await page.evaluate(() => (window.hold = true));
+    await field(page, "Message contains").fill("payment declined");
+    await search(page).click();
+    await waitFor(page, () => window.held.length === 1);
+    await page.evaluate(() => window.held.forEach((go) => go()));
+    await expect(search(page)).not.toHaveAttribute("aria-busy", "true", { timeout: 5000 });
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    await page.evaluate(() => (window.hold = false));
+    await page.clock.runFor(100);
+    await expect(status(page)).toContainText("Showing 100 logs");
+  } finally {
+    await page.evaluate(() => window.held.forEach((go) => go())).catch(() => {});
+  }
+});
+
+test("a fresh search after Back from Traces updates the URL", async ({ page }) => {
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 1000);
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await pages(page, "Traces").click();
+  await page.clock.runFor(100);
+  await expect(page.getByRole("heading", { level: 1, name: "Traces", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await field(page, "Message contains").fill("card expired");
+  await search(page).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("text"), { timeout: 5000 }).toBe("card expired");
+});
+
+test("a Logs link aborts the pending search before it commits", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    const push = history.pushState;
+    let held;
+    window.pushed = [];
+    window.fetch = function (input, init) {
+      if (typeof init?.body === "string" && init.body.includes("payment declined")) held = init.signal;
+      return send.apply(this, arguments);
+    };
+    history.pushState = function (state, title, url) {
+      if (url !== undefined && new URL(String(url), location.href).search === "") window.pushed.push(held.aborted);
+      return push.apply(this, arguments);
+    };
+  });
+  await openE1(page);
+  try {
+    await parkSearch(page, "payment declined");
+    await pages(page, "Logs").click();
+    await waitFor(page, () => window.pushed.length === 1);
+    expect(await page.evaluate(() => window.pushed)).toEqual([true]);
+    await release(page);
+    await expect(status(page)).toContainText("Showing 100 logs");
+  } finally {
+    await release(page);
+  }
+});
+
+test("Back to the URL already shown aborts and reloads a search that was in flight", async ({ page }) => {
+  let open;
+  const gate = new Promise((go) => (open = go));
+  await page.route("**/api/logs/search", async (route) => {
+    if (route.request().postDataJSON().text === "payment declined") await gate;
+    await route.continue().catch(() => {});
+  });
+  const e1 = await openE1(page);
+  try {
+    await pages(page, "Logs").click();
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await field(page, "Message contains").fill("card expired");
+    await search(page).click();
+    await expect(status(page)).toContainText("Showing 2 logs");
+    await page.waitForLoadState("networkidle");
+    expect(page.url()).toBe(e1);
+    await field(page, "Message contains").fill("payment declined");
+    const stale = page.waitForRequest((request) => isSearch(request) && request.postDataJSON().text === "payment declined", { timeout: 5000 });
+    await search(page).click();
+    await stale;
+    const reload = page.waitForRequest((request) => isSearch(request) && request.postDataJSON().text === "card expired", { timeout: 5000 });
+    await mark(page, "onPop");
+    await page.goBack();
+    await reload;
+    await expect(status(page)).toContainText("Showing 2 logs");
+    open();
+    await frames(page);
+    const order = await traced(page);
+    expect(order.some((entry) => entry.startsWith("status:Showing 6 logs")), `order ${JSON.stringify(order)}`).toBe(false);
+    expect(page.url()).toBe(e1);
+  } finally {
+    open();
+  }
+});
+
+test("a search reply read after its request was aborted changes nothing", async ({ page }) => {
+  await page.addInitScript(() => {
+    const controllers = new Map();
+    const Controller = AbortController;
+    window.AbortController = class extends Controller {
+      constructor() {
+        super();
+        controllers.set(this.signal, this);
+      }
+    };
+    const send = window.fetch;
+    const read = Response.prototype.text;
+    let signal;
+    let reply;
+    window.fired = false;
+    window.fetch = function (input, init) {
+      const sent = send.apply(this, arguments);
+      if (!window.armText || typeof init?.body !== "string" || !init.body.includes(window.armText)) return sent;
+      signal = init.signal;
+      return sent.then((response) => (reply = response));
+    };
+    // Aborts two microtasks after the body is read: after request() last checked, before the page resumes.
+    Response.prototype.text = function () {
+      const body = read.call(this);
+      if (this !== reply) return body;
+      return body.then((value) => {
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            window.fired = true;
+            controllers.get(signal).abort();
+          }),
+        );
+        return value;
+      });
+    };
+  });
+  await traceNavigation(page);
+  await signIn(page, E1);
+  await expect(status(page)).toContainText("Showing 2 logs");
+  await page.waitForLoadState("networkidle");
+  const url = page.url();
+  const rows = await page.locator(".log-row").count();
+  const seen = (await traced(page)).length;
+  await page.evaluate(() => (window.armText = "payment declined"));
+  await field(page, "Message contains").fill("payment declined");
+  await search(page).click();
+  await waitFor(page, () => window.fired);
+  await frames(page);
+  const order = (await traced(page)).slice(seen);
+  expect(order.filter((entry) => entry.startsWith("status:")), `order ${JSON.stringify(order)}`).toEqual(["status:Searching…"]);
+  expect(writes(order, "payment")).toEqual([]);
+  expect(await page.locator(".log-row").count()).toBe(rows);
+  expect(page.url()).toBe(url);
 });
