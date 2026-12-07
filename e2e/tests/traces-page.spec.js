@@ -883,12 +883,12 @@ test("Back after opening a result keeps the paged list", async ({ page }) => {
   const opened = await entries(page);
   const sent = posts.length;
   const returned = async () => {
-    await expect(target).toBeFocused();
-    expect(await entries(page)).toEqual([opened[0] + 1, opened[1]]);
     await expect(page.locator("a.trace-row")).toHaveCount(70);
+    expect(await entries(page)).toEqual([opened[0] + 1, opened[1]]);
     expect(posts).toHaveLength(sent);
     expect(pathOf(page)).toBe(written);
     near(await page.evaluate(() => scrollY), scrolled, 1);
+    await expect(target).toBeFocused();
   };
 
   await target.click();
