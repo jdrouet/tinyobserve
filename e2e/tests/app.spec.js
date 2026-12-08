@@ -248,7 +248,7 @@ test("The shell fits a 320 px screen with 32 px tabs and 28 px controls", async 
   );
   expect(overflow).toBeLessThanOrEqual(0);
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
-  await expect(links).toHaveCount(4);
+  await expect(links).toHaveCount(5);
   const boxes = [];
   for (const link of await links.all()) {
     await expect(link).toBeVisible();
@@ -264,6 +264,25 @@ test("The shell fits a 320 px screen with 32 px tabs and 28 px controls", async 
   );
   await page.goto("/dashboards?name=checkout");
   await expect(page.getByRole("heading", { level: 1, name: "x".repeat(200) })).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+  ).toBeLessThanOrEqual(0);
+
+  await page.goto("/dashboards");
+  await expect(links.nth(3)).toHaveAttribute("aria-current", "page");
+  const row = await links.evaluateAll((all) => all.map((a) => a.getBoundingClientRect().y));
+  expect(row).toHaveLength(5);
+  expect(new Set(row).size).toBe(1);
+  expect(await links.evaluateAll((all) => all.every((a) => a.scrollWidth <= a.clientWidth))).toBe(true);
+
+  await page.setViewportSize({ width: 200, height: 640 });
+  const wrapped = await links.evaluateAll((all) =>
+    all.map((a) => {
+      const { left, right } = a.getBoundingClientRect();
+      return { inside: left >= 0 && right <= innerWidth, fits: a.scrollWidth <= a.clientWidth };
+    }),
+  );
+  expect(wrapped.every(({ inside, fits }) => inside && fits)).toBe(true);
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
   ).toBeLessThanOrEqual(0);
@@ -328,9 +347,9 @@ test("The wide shell is a 200 px sidebar beside a 44 px toolbar panel, with no m
   const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
   const boxes = [];
   for (const link of await links.all()) boxes.push(await link.boundingBox());
-  expect(boxes).toHaveLength(4);
+  expect(boxes).toHaveLength(5);
   expect(new Set(boxes.map((box) => box.x)).size).toBe(1);
-  expect(new Set(boxes.map((box) => box.y)).size).toBe(4);
+  expect(new Set(boxes.map((box) => box.y)).size).toBe(5);
   for (const box of boxes) near(box.height, 28);
   const signOut = await page.getByRole("button", { name: "Sign out" }).boundingBox();
   near(signOut.height, 28);
@@ -433,7 +452,7 @@ test.describe("coarse pointer", () => {
     const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
     const boxes = [];
     for (const link of await links.all()) boxes.push(await link.boundingBox());
-    expect(boxes).toHaveLength(4);
+    expect(boxes).toHaveLength(5);
     expect(new Set(boxes.map((box) => box.y)).size).toBe(1);
     for (const box of boxes) near(box.height, 44);
     near((await page.getByRole("button", { name: "Sign out" }).boundingBox()).height, 44);
@@ -448,7 +467,10 @@ test("nav links are bare on a page that sets no range", async ({ page }) => {
   await nav.getByRole("link", { name: "Dashboards" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Dashboards", exact: true })).toBeVisible();
   const hrefs = await nav.getByRole("link").evaluateAll((links) => links.map((a) => a.getAttribute("href")));
-  expect(hrefs).toEqual(["/", "/metrics", "/traces", "/dashboards"]);
+  expect(hrefs).toEqual(["/", "/metrics", "/traces", "/dashboards", "/alerts"]);
+  await nav.getByRole("link", { name: "Logs" }).click();
+  await page.getByLabel("Time range").selectOption("6h");
+  await expect(nav.getByRole("link", { name: "Alerts" })).toHaveAttribute("href", "/alerts");
 });
 
 test("the range fields have one rule set", async ({ page }) => {

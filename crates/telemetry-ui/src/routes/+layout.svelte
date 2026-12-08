@@ -13,6 +13,7 @@
     ["/metrics", "Metrics"],
     ["/traces", "Traces"],
     ["/dashboards", "Dashboards"],
+    ["/alerts", "Alerts"],
   ];
   const FAILURES = {
     network: ["Can't reach tinyobserve", "Check your connection, then try again."],
@@ -126,7 +127,7 @@
       {#each pages as [href, label]}
         {@const here = page.url.pathname === href || (href === "/traces" && page.url.pathname.startsWith("/traces/"))}
         <a
-          href={nav.range && !here && href !== "/dashboards" ? `${href}?${nav.range}` : href}
+          href={nav.range && !here && href !== "/dashboards" && href !== "/alerts" ? `${href}?${nav.range}` : href}
           aria-current={here ? "page" : undefined}>{label}</a
         >
       {/each}

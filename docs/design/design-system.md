@@ -14,7 +14,7 @@ The visual system of the SvelteKit web UI (ADR 0033, #87, #461). Every page uses
 
 The category-standard observability console, played straight: a dark slate sidebar, a light work area of white panels, dense rows, and one indigo accent. The density and finish bar is a commercial log explorer: maximum rows per screen, nothing roomy. tinyobserve has no product-specific motif, no vendor branding, no logo and no copied layout: convention is the commitment.
 
-- Sidebar: slate `#1e1f26` in both themes, 200 px wide. It holds the wordmark, the four pages and Sign out at the bottom. On phones it becomes a top bar plus a row of tabs.
+- Sidebar: slate `#1e1f26` in both themes, 200 px wide. It holds the wordmark, the five pages and Sign out at the bottom. On phones it becomes a top bar plus a row of tabs.
 - Work area: ground `#f7f8fa` light, `#14151a` dark. Content sits in panels: white light, `#1c1d24` dark, 6 px radius, a hairline border and a 1 px soft shadow. Panels are separated by 8 px gaps.
 - Type: 13 px system UI, 12 px tabular monospace for times and values, 11 px uppercase column labels.
 - Density: 24 px rows, 28 px controls, 44 px for both with a coarse pointer.
@@ -333,6 +333,7 @@ The root layout renders the shell around every signed-in page. Before sign-in th
   <nav class="shell-nav" aria-label="Pages">
     <a href="/" aria-current="page">Logs</a> <a href="/metrics">Metrics</a>
     <a href="/traces">Traces</a> <a href="/dashboards">Dashboards</a>
+    <a href="/alerts">Alerts</a>
   </nav>
   <button type="button" class="button-chrome">Sign out</button>
 </header>
@@ -366,7 +367,7 @@ x: 0        200 212                                                      W-12  W
 - Sidebar (`.shell-header`): `position: fixed`, `inset-block: 0`, `inset-inline-start: 0`, width `--sidebar-w`, `--color-chrome`, `display: flex; flex-direction: column`, padding `--space-3` block and `--space-2` inline, `overflow-y: auto`. No border: the slate against the ground is the edge in both themes.
 - Wordmark: height `--toolbar-h`, inline padding `--space-3`, centered vertically, "tinyobserve" in `--text-md` `--weight-bold` `--color-chrome-text`. Its box lines up with the toolbar panel (both start at y 12 and are 44 px tall).
 - Nav: a column, gap `--space-1`, margin-block-start `--space-2`. Each link: full sidebar inner width (184 px), height `--control-h`, inline padding `--space-3`, `--radius`, `--text-md`, `--weight-medium`, `--color-chrome-muted`, no underline. Hover: `--color-chrome-hover` background, `--color-chrome-text`. Current (`aria-current="page"`): `--color-accent` background, `--color-on-accent` text, `--weight-bold`. Focus: the ring outside the link (2 px offset), on the slate.
-- Nav hrefs (#463): a link to another page carries the current page's time range query (`range`, plus `from` and `to` for Custom); the current page's link and Dashboards stay bare. `aria-current` compares the path only.
+- Nav hrefs (#463): a link to another page carries the current page's time range query (`range`, plus `from` and `to` for Custom); the current page's link, Dashboards and Alerts stay bare. `aria-current` compares the path only.
 - No stale range (#464): the links carry the range of the page on screen only. Logs, Metrics and Traces publish their range while they are shown and clear it when they go away, so on the Dashboards list, the error page or any page that sets no range, every nav link is bare. The trace ID and `span` of an open trace (`/traces/<id>`) are never carried.
 - Sign out: the sidebar button, styled exactly as a nav item at rest and on hover, left-aligned text, at the bottom (`margin-block-start: auto`), full inner width.
 - Work area: `body` has `padding-inline-start: var(--sidebar-w)`. `<main class="page">` is a flex column, `min-height: 100dvh`, padding `--space-3`, gap `--space-2`. The work area scrolls with the document, so navigation resets scroll as SvelteKit expects. A page that needs panels with their own scroll (Logs, #462) gives its own wrapper a height; see Page panels.
@@ -378,7 +379,7 @@ x: 0        200 212                                                      W-12  W
 +------------------------------------+
 | tinyobserve              Sign out  |  44 top bar, --color-chrome
 +--------+--------+--------+---------+
-|  Logs  | Metrics| Traces |Dashboards  32 tabs (44 coarse), 4 equal cells
+|  Logs  | Metrics| Traces |Dashboards| Alerts  32 tabs (44 coarse), 5 equal shares
 |########|        |        |         |  current cell: accent fill
 +--------+--------+--------+---------+
 | 8                                  |
@@ -391,8 +392,8 @@ x: 0        200 212                                                      W-12  W
 
 - The header is in normal flow (not fixed or sticky). Grid areas `"wordmark signout" "nav nav"`, columns `1fr auto`, `--color-chrome`.
 - Top bar: height `--toolbar-h` (44 px). Wordmark with inline padding `--space-3`. Sign out on the right, height `--control-h`, inline margin-end `--space-2`, styled as a nav item. With a coarse pointer it is 44 px and fills the bar.
-- No menu button. The contract's phone sketch names a menu, but the four pages fit one tab row at 320 px and Sign out fits in the top bar, so a menu would hide one item behind an extra tap. The tab row is the menu.
-- Tabs: `display: grid; grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr))`, 1 px `--color-chrome-hover` top border. Each link fills its cell: centered text, height `--tab-h`, `--text-sm`, `--weight-medium`, inline padding `--space-1`, `--color-chrome-muted`. Hover: `--color-chrome-hover`, `--color-chrome-text`. Current: `--color-accent` fill, `--color-on-accent`, `--weight-bold`, the same cue as the desktop sidebar. Focus ring inside the cell. At 320 px the cells are 80 px and "Dashboards" in bold 12 px fits; at 390 px they are 97.5 px. A larger text size wraps the cells to two rows instead of overflowing.
+- No menu button. The contract's phone sketch names a menu, but the five pages fit one tab row at 320 px and Sign out fits in the top bar, so a menu would hide one item behind an extra tap. The tab row is the menu.
+- Tabs: `display: flex; flex-wrap: wrap` with `flex: 1 0 0` on each link, so every tab has an equal share and never less than its own text, 1 px `--color-chrome-hover` top border. Each link fills its cell: centered text, height `--tab-h`, `--text-sm`, `--weight-medium`, inline padding `--space-1`, `--color-chrome-muted`. Hover: `--color-chrome-hover`, `--color-chrome-text`. Current: `--color-accent` fill, `--color-on-accent`, `--weight-bold`, the same cue as the desktop sidebar. Focus ring inside the cell. At 320 px the five tabs share one row and "Dashboards" in bold 12 px fits. From 60rem the sidebar sets `flex-wrap: nowrap` and `flex: none`. A larger text size wraps the cells to two rows instead of overflowing.
 - Work area: `<main class="page">` is a flex column with padding `--space-2`, gap `--space-2`, normal document scroll, no fixed height. At 320 px panels are 304 px wide; at 390 px, 374 px.
 
 ### Toolbar

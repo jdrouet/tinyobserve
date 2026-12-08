@@ -6,6 +6,7 @@ const pages = [
   ["/metrics", "Metrics"],
   ["/traces", "Traces"],
   ["/dashboards", "Dashboards"],
+  ["/alerts", "Alerts"],
   ["/dashboards?name=checkout", "Checkout"],
 ];
 

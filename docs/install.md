@@ -783,7 +783,7 @@ Existing fields never change name, meaning or order. New fields may be added, so
 
 #### List the Alert states
 
-`POST /api/alerts` lists every Monitor with its Alerts. It takes the API token, as a Bearer header or the UI session cookie, and a JSON content type. The body is ignored.
+`POST /api/alerts` lists every Monitor with its Alerts. It takes the API token, as a Bearer header or the UI session cookie, and a JSON content type. The body is ignored. The UI's Alerts page (`/alerts`) shows this list.
 
 ```sh
 curl -s -X POST http://127.0.0.1:8080/api/alerts \
