@@ -3,6 +3,7 @@
 Amended by ADR 0035: the build removes the inline style of `#svelte-announcer`, so the CSP blocks nothing; the global stylesheet hides it.
 Amended by ADR 0036: the app is also served at `/traces/<one segment>`.
 Amended by ADR 0037: the source rule also forbids the `style:` directive.
+Amended by ADR 0038: the UI build uses short scope classes and removes unused uPlot statics and bundles the shared first-load modules into one chunk to stay under the budget.
 Note: the switch to main removed the `ported` list (#466). Every browser spec runs in Chromium and Firefox, so point 9 describes the `ui/svelte` branch only.
 
 Issues #460 and #87. The UI was hand-written HTML, CSS and JavaScript with no build step, under a 60 KiB budget for the always-loaded files that is nearly full. Each new page needs its own hand-rolled routing, state and rendering. The UI is rebuilt as a SvelteKit app, one page per story, and the binary still embeds every file and loads nothing from another host.

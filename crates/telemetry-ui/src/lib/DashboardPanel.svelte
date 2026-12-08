@@ -1,6 +1,7 @@
 <script>
   import { MediaQuery } from "svelte/reactivity";
   import Chart from "./Chart.svelte";
+  import Pairs from "./Pairs.svelte";
   import { LEVELS, TEXT, heading } from "./dashboards.js";
   import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
 
@@ -73,25 +74,7 @@
                 <pre>{log.body === null ? "(no message)" : pretty(log.body)}</pre>
                 {#each logGroups(log) as [title, pairs]}
                   <h3>{title}</h3>
-                  {#if pairs.length}
-                    <dl>
-                      {#each pairs as [key, value, builtIn]}
-                        <dt>{key}</dt>
-                        <dd>
-                          {#if value !== null && typeof value === "object"}
-                            <pre>{pretty(value)}</pre>
-                          {:else}
-                            {String(value)}
-                            {#if builtIn && traceHref(log, card.view.range)}
-                              <a href={traceHref(log, card.view.range)}>Open trace</a>
-                            {/if}
-                          {/if}
-                        </dd>
-                      {/each}
-                    </dl>
-                  {:else}
-                    <p class="muted">None</p>
-                  {/if}
+                  <Pairs list={pairs} href={traceHref(log, card.view.range)} />
                 {/each}
               </div>
             </details>
@@ -242,25 +225,11 @@
     overflow-wrap: anywhere;
   }
 
-  dl {
-    display: grid;
-    grid-template-columns: minmax(6rem, 40%) 1fr;
-    column-gap: var(--space-2);
-    margin: 0;
-  }
-
-  dt,
-  dd {
-    min-width: 0;
-    min-height: var(--row-h);
-    margin: 0;
-    border-bottom: var(--border-width) solid var(--color-divider);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
+  .detail :global(dt) {
     overflow-wrap: anywhere;
   }
 
-  dt {
-    color: var(--color-text-muted);
+  .detail :global(dd > pre) {
+    margin: var(--space-2) 0;
   }
 </style>

@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { relative } from "node:path";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
@@ -24,7 +25,11 @@ const announcerWithoutStyle = {
   },
 };
 
+const KIT_CLIENT = "/@sveltejs/kit/src/runtime/client/";
+const KIT_CLIENT_RE = KIT_CLIENT.replace(/[/.]/g, "\\$&");
+
 // Lists each client JS chunk with its module ids and CSS, outside build/, for first-load.js to prove the Metrics, Traces and Dashboards code stays out of the first load.
+// Also fails the build if start.js imports more than the payload and preload chunks (ADR 0038).
 const clientChunks = {
   name: "client-chunks",
   apply: "build",
@@ -33,13 +38,74 @@ const clientChunks = {
     const chunks = Object.values(bundle)
       .filter((item) => item.type === "chunk")
       .map((chunk) => ({ file: chunk.fileName, modules: chunk.moduleIds, css: [...(chunk.viteMetadata?.importedCss ?? [])] }));
+    const start = Object.values(bundle).find((c) => c.type === "chunk" && c.facadeModuleId?.endsWith(`${KIT_CLIENT}entry.js`));
+    if (!start) throw new Error("start.js must import only the payload and preload chunks: start chunk not found");
+    const allowed = new RegExp(`${KIT_CLIENT_RE}payload\\.js$|vite\\/preload-helper\\.js$`);
+    for (const file of start.imports) {
+      const { moduleIds } = bundle[file];
+      if (!moduleIds.every((id) => allowed.test(id)))
+        throw new Error(`start.js must import only the payload and preload chunks: ${file} holds ${moduleIds.join(", ")}`);
+    }
     mkdirSync(".svelte-kit/output", { recursive: true });
     writeFileSync(".svelte-kit/output/client-chunks.json", JSON.stringify(chunks));
   },
 };
 
+// Short scope classes (ADR 0038), hashed from the source path so an id changes only when a styled file is added or renamed.
+const scopes = new Map();
+const cssHash = ({ hash, filename }) => {
+  const id = `_${hash(relative(import.meta.dirname, filename)).slice(-2)}`;
+  if ((scopes.get(id) ?? filename) !== filename) throw new Error(`two components share the CSS scope ${id}: lengthen it`);
+  scopes.set(id, filename);
+  return id;
+};
+
+// Drops uPlot statics the app never calls so they are tree-shaken (ADR 0038). Fails the build if uPlot changes them.
+const UPLOT_UNUSED = ["uPlot.join = join;", "(paths.stepped = stepped);", "(paths.bars    = bars);", "(paths.spline  = monotoneCubic);"];
+let uplotDone = false;
+const uplotTrimmed = {
+  name: "uplot-trimmed",
+  apply: "build",
+  applyToEnvironment: (environment) => environment.name === "client",
+  buildStart() {
+    uplotDone = false;
+  },
+  transform(code, id) {
+    if (!id.endsWith("/node_modules/uplot/dist/uPlot.esm.js")) return;
+    for (const line of UPLOT_UNUSED) if (code.split(line).length !== 2) throw new Error(`uPlot: ${line} not found once`);
+    uplotDone = true;
+    return UPLOT_UNUSED.reduce((out, line) => out.replace(line, ""), code);
+  },
+  buildEnd() {
+    if (!uplotDone) throw new Error("uPlot was not trimmed");
+  },
+};
+
 export default defineConfig({
-  plugins: [announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }) })],
+  plugins: [uplotTrimmed, announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }), compilerOptions: { discloseVersion: false, cssHash } })],
   // The CSP allows no data: URLs, so no asset may be inlined.
   build: { assetsInlineLimit: 0 },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            // svelte and clsx go in whole, app modules only if on the first load. Never route pages or lazy-only code: e2e finds chunks by
+            // their text, and the OWNED check catches only the modules it lists (ADR 0038). start.js must import only the payload and
+            // preload chunks: Kit reads the payload when its runtime evaluates.
+            codeSplitting: {
+              groups: [
+                { name: "payload", test: new RegExp(`${KIT_CLIENT_RE}payload\\.js$`), priority: 2 },
+                {
+                  name: "shared",
+                  priority: 1,
+                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte|Pairs\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
 });
