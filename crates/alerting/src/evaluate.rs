@@ -377,9 +377,17 @@ threshold = 0
                 "connectors": [],
             })
         );
-        let bare = entry(2);
-        assert!(bare["query"]["service"].is_null());
-        assert!(bare["query"]["min_severity"].is_null());
-        assert!(bare["query"]["text"].is_null());
+        assert_eq!(
+            entry(2)["query"],
+            serde_json::json!({
+                "signal": "logs",
+                "service": null,
+                "min_severity": null,
+                "attributes": {},
+                "text": null,
+                "by": [],
+                "step_secs": 60,
+            })
+        );
     }
 }
