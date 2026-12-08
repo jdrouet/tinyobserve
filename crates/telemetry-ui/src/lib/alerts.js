@@ -13,11 +13,7 @@ function newest(a, b) {
   return x < y ? 1 : x > y ? -1 : 0;
 }
 
-export const sortMonitors = (monitors) =>
-  monitors
-    .map((m, i) => [m, i])
-    .sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j)
-    .map(([m]) => m);
+export const sortMonitors = (monitors) => [...monitors].sort((a, b) => rank(a) - rank(b));
 
 export const openAlerts = (m) =>
   m.alerts.filter((a) => a.state !== "ok").sort((a, b) => (a.state === b.state ? newest(a, b) : a.state === "firing" ? -1 : 1));
