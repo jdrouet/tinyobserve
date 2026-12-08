@@ -1,11 +1,11 @@
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use tinyobserve_telemetry::{AnyValue, LogCountQuery, Query, Severity};
 
-use crate::{MetricMonitorQuery, Monitor, attributes};
+use crate::{MetricMonitorQuery, Monitor, attributes, attributes_out};
 
 /// What a monitor measures on each Step. `signal` picks the variant and defaults to `metrics`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "signal", rename_all = "snake_case")]
 pub enum MonitorQuery {
     /// An aggregated metric.
@@ -41,7 +41,7 @@ impl MonitorQuery {
 }
 
 /// Log query of a monitor: the matching lines of the last complete step are counted.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LogMonitorQuery {
     /// Required `service.name` resource attribute.
@@ -49,7 +49,11 @@ pub struct LogMonitorQuery {
     /// Lowest severity counted; lines without a severity never match.
     pub min_severity: Option<Severity>,
     /// Filters as scalar key-value pairs, kept sorted by key.
-    #[serde(default, deserialize_with = "attributes")]
+    #[serde(
+        default,
+        deserialize_with = "attributes",
+        serialize_with = "attributes_out"
+    )]
     pub attributes: Vec<(String, AnyValue)>,
     /// Case-insensitive substring the string body must contain.
     pub text: Option<String>,
@@ -86,11 +90,16 @@ pub(crate) fn monitors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Monitor>, 
         .enumerate()
         .map(|(i, mut entry)| {
             let has_no_data = entry.contains_key("no_data");
+            let mut is_logs = false;
             if let Some(serde_json::Value::Object(query)) = entry.get_mut("query") {
-                if has_no_data && query.get("signal").is_some_and(|s| s == "logs") {
+                is_logs = query.get("signal").is_some_and(|s| s == "logs");
+                if has_no_data && is_logs {
                     return Err(D::Error::custom(format!("alerting.monitors[{i}].no_data does not apply to log Monitors, which count 0 when no line matches: remove it")));
                 }
                 query.entry("signal").or_insert_with(|| "metrics".into());
+            }
+            if is_logs {
+                entry.insert("no_data".into(), false.into());
             }
             Monitor::deserialize(serde_json::Value::Object(entry))
                 .map_err(|e| D::Error::custom(format!("alerting.monitors[{i}] {e}")))
@@ -285,6 +294,11 @@ threshold = 1.5
             );
         }
         assert!(refusal(&LOGS.replace("\"error\"", "\"loud\"")).contains("loud"));
+    }
+
+    #[test]
+    fn a_log_monitor_holds_no_data_false() {
+        assert!(!logs().monitors[0].no_data);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tinyobserve_telemetry::{Aggregation, AnyValue, MAX_RANGE_NANOS, MetricQuery, Scalar};
 
 mod evaluate;
@@ -34,7 +34,7 @@ pub struct Config {
 }
 
 /// An alert rule: a metric or log query, a condition on its value and who to notify.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Monitor {
     /// Unique name; identifies the monitor and its alerts.
@@ -48,8 +48,8 @@ pub struct Monitor {
     /// Consecutive evaluations the condition must hold before firing, at least 1. Set as `for`.
     #[serde(rename = "for", default = "one")]
     pub for_evaluations: u32,
-    /// Whether a group without data moves to `no_data`. A log monitor refuses it at load: a group
-    /// without matching lines counts 0.
+    /// Whether a group without data moves to `no_data`. A log monitor refuses it at load and holds
+    /// `false`: a group without matching lines counts 0.
     #[serde(default = "yes")]
     pub no_data: bool,
     /// Names of the connectors notified on a state change.
@@ -66,13 +66,17 @@ fn yes() -> bool {
 }
 
 /// Metric query of a monitor, run over the last complete step.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricMonitorQuery {
     /// Metric name.
     pub metric: String,
     /// Filters as scalar key-value pairs, kept sorted by key.
-    #[serde(default, deserialize_with = "attributes")]
+    #[serde(
+        default,
+        deserialize_with = "attributes",
+        serialize_with = "attributes_out"
+    )]
     pub attributes: Vec<(String, AnyValue)>,
     /// Attribute keys that split the metric into groups, each with its own alert.
     #[serde(default)]
@@ -100,6 +104,23 @@ fn attributes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, AnyValue)>
         .collect())
 }
 
+// Config only holds scalar filters, so other variants are skipped.
+fn attributes_out<S: Serializer>(
+    attributes: &[(String, AnyValue)],
+    out: S,
+) -> Result<S::Ok, S::Error> {
+    out.collect_map(attributes.iter().filter_map(|(key, value)| {
+        let value = match value {
+            AnyValue::Bool(v) => serde_json::Value::from(*v),
+            AnyValue::Int(v) => serde_json::Value::from(*v),
+            AnyValue::Double(v) => serde_json::Value::from(*v),
+            AnyValue::String(v) => serde_json::Value::from(v.as_str()),
+            _ => return None,
+        };
+        Some((key, value))
+    }))
+}
+
 impl MetricMonitorQuery {
     /// Builds the telemetry query for `[start_unix_nano, end_unix_nano)`, with `step_secs` converted to nanoseconds.
     #[must_use]
@@ -117,7 +138,7 @@ impl MetricMonitorQuery {
 }
 
 /// How an aggregated value is compared to the threshold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Comparison {
     /// Greater than.
     #[serde(rename = ">")]
@@ -134,7 +155,7 @@ pub enum Comparison {
 }
 
 /// Threshold test on an aggregated value.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Condition {
     /// Operator applied as `value <op> threshold`.
