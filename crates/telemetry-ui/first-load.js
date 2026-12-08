@@ -23,6 +23,7 @@ writeFileSync("build/first-load.txt", list.join("\n") + "\n");
 const OWNED = {
   Metrics: [/\/src\/routes\/metrics\//, /\/src\/lib\/Chart\.svelte/, /\/src\/lib\/metrics\.js/, /\/node_modules\/uplot\//],
   Traces: [/\/src\/routes\/traces\//, /\/src\/lib\/traces\.js/, /\/src\/lib\/Waterfall\.svelte/, /\/src\/lib\/SpanDetail\.svelte/],
+  Alerts: [/\/src\/routes\/alerts\//, /\/src\/lib\/alerts\.js/],
   Dashboards: [/\/src\/routes\/dashboards\//, /\/src\/lib\/DashboardPanel\.svelte/, /\/src\/lib\/dashboards\.js/],
 };
 const chunks = JSON.parse(readFileSync(".svelte-kit/output/client-chunks.json", "utf8"));

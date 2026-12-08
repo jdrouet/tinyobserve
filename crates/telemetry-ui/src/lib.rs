@@ -22,7 +22,7 @@ pub fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
 
 fn lookup(files: &'static Files, path: &str) -> Option<(&'static [u8], &'static str)> {
     match path {
-        "/" | "/metrics" | "/traces" | "/dashboards" => {
+        "/" | "/metrics" | "/traces" | "/dashboards" | "/alerts" => {
             Some((index(files).unwrap_or(PLACEHOLDER), HTML))
         }
         "/index.html" => None,
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn the_ui_routes_serve_the_app_and_files_serve_their_bytes() {
-        for path in ["/", "/metrics", "/traces", "/dashboards"] {
+        for path in ["/", "/metrics", "/traces", "/dashboards", "/alerts"] {
             assert_eq!(
                 lookup(FIXTURE, path),
                 Some((&b"<html>app</html>"[..], HTML)),
@@ -403,6 +403,7 @@ mod tests {
             "/traces/%G1",
             "/traces/%+1",
             "/dashboards/",
+            "/alerts/",
             "/_app/",
             "/_app/immutable/",
             "/logs",

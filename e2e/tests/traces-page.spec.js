@@ -1265,9 +1265,9 @@ test("the trace view tab stops come in order, each with a ring, and the tree is 
   const after = await stops(page, "Tab", 4);
   expect(named(after)).toEqual([row, "Back to the waterfall", A, B]);
   await title.focus();
-  const before = await stops(page, "Shift+Tab", 7);
-  expect(named(before)).toEqual(["Back to results", "Sign out", "Dashboards", "Traces", "Metrics", "Logs", "Skip to content"]);
-  expect(ringed([...after, ...before])).toEqual(Array(11).fill(true));
+  const before = await stops(page, "Shift+Tab", 8);
+  expect(named(before)).toEqual(["Back to results", "Sign out", "Alerts", "Dashboards", "Traces", "Metrics", "Logs", "Skip to content"]);
+  expect(ringed([...after, ...before])).toEqual(Array(12).fill(true));
 });
 
 test("Expand all is a tab stop before the tree when a branch is collapsed", async ({ page }) => {

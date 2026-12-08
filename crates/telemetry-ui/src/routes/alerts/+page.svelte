@@ -1,0 +1,266 @@
+<script>
+  import { onDestroy, onMount } from "svelte";
+  import {
+    compact,
+    condition,
+    counts,
+    groupText,
+    loadAlerts,
+    needAttention,
+    okAlerts,
+    openAlerts,
+    settings,
+    sortMonitors,
+    spoken,
+  } from "../../lib/alerts.js";
+  import { NETWORK_ERROR, TZ, exactKeys, failure, local, millis } from "../../lib/logs.js";
+
+  const STATES = {
+    firing: ["error", "FIRING"],
+    no_data: ["warn", "NO DATA"],
+    ok: ["ok", "OK"],
+  };
+
+  let monitors = $state.raw();
+  let checkedAt = $state(0);
+  let status = $state("");
+  let failed = $state("");
+  let busy = $state(false);
+  let controller;
+
+  onMount(load);
+  onDestroy(() => controller?.abort());
+
+  function summary(list) {
+    const n = needAttention(list);
+    const need = n === 0 ? "No Alert needs attention" : n === 1 ? "1 Alert needs attention" : `${n} Alerts need attention`;
+    return `Checked at ${local(checkedAt).slice(11)}. ${need}. Times are in ${TZ}.`;
+  }
+
+  async function load() {
+    if (busy) return;
+    busy = true;
+    const prev = status;
+    status = "Loading…";
+    const mine = (controller = new AbortController());
+    let result;
+    try {
+      result = await loadAlerts(mine.signal);
+    } catch {
+      if (!mine.signal.aborted) {
+        failed = NETWORK_ERROR;
+        status = prev;
+        busy = false;
+      }
+      return;
+    }
+    if (!result) return;
+    if (result.error) {
+      failed = failure(result.error, "alert listing");
+      status = prev;
+    } else {
+      for (const m of result.data.monitors) exactKeys(m.query.attributes);
+      monitors = sortMonitors(result.data.monitors);
+      checkedAt = Date.now();
+      failed = "";
+      status = summary(monitors);
+    }
+    busy = false;
+  }
+</script>
+
+<svelte:head><title>Alerts · tinyobserve</title></svelte:head>
+
+{#snippet row(a)}
+  {@const [tone, word] = STATES[a.state]}
+  {@const since = millis(a.since_unix_nano)}
+  <li>
+    <div class="alert-row">
+      <span class="sev sev-{tone} state">{word}</span>
+      <span class="group">{groupText(a.group)}</span>
+      <span class="for"
+        ><span aria-hidden="true">{compact(checkedAt - since)}</span><span class="visually-hidden"
+          >{spoken(checkedAt - since)}</span
+        ></span
+      >
+      <time class="since" datetime={new Date(since).toISOString()}>{local(since).replace("T", " ")}</time>
+      {#if a.notification_failed}
+        <span class="sev sev-warn note">Notification failed</span>
+      {/if}
+    </div>
+  </li>
+{/snippet}
+
+<div class="page-head">
+  <h1 tabindex="-1">Alerts</h1>
+  <button type="button" class="button" aria-busy={busy ? "true" : undefined} onclick={load}>
+    {busy ? "Refreshing…" : "Refresh"}
+  </button>
+</div>
+
+<p class="status" role="status">{status}</p>
+
+{#if failed}
+  <div class="error-panel" role="alert">
+    <h2>Error: Alerts could not be loaded.</h2>
+    <p>{failed}</p>
+    <button type="button" class="button" onclick={load}>Try again</button>
+  </div>
+{/if}
+
+{#if monitors}
+  <div class="monitors" class:stale={busy || !!failed} aria-busy={busy ? "true" : undefined}>
+    {#each monitors as m, i}
+      {@const open = openAlerts(m)}
+      {@const ok = okAlerts(m)}
+      <section class="panel" aria-labelledby="monitor-{i}">
+        <div class="head">
+          <h2 id="monitor-{i}">{m.name}</h2>
+          <span class="condition">{condition(m)}</span>
+          <span class="counts">{counts(m)}</span>
+        </div>
+        <p class="muted settings">{settings(m)}</p>
+        {#if !m.alerts.length}
+          <p class="muted">No Alert yet. The first check has not run.</p>
+        {/if}
+        {#if open.length}
+          <ol>
+            {#each open as a}
+              {@render row(a)}
+            {/each}
+          </ol>
+        {/if}
+        {#if ok.length}
+          <details>
+            <summary>{ok.length} OK</summary>
+            <ol>
+              {#each ok as a}
+                {@render row(a)}
+              {/each}
+            </ol>
+          </details>
+        {/if}
+      </section>
+    {:else}
+      <div class="notice">
+        No Monitors are configured. Monitors are defined in the [alerting] section of the config file.
+      </div>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .monitors {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .stale {
+    opacity: var(--opacity-stale);
+  }
+
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-3);
+    row-gap: var(--space-1);
+  }
+
+  .head h2 {
+    font-size: var(--text-md);
+    font-weight: var(--weight-bold);
+  }
+
+  .condition {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .counts {
+    margin-inline-start: auto;
+    font-size: var(--text-sm);
+  }
+
+  .panel > p {
+    margin: var(--space-1) 0 0;
+    font-size: var(--text-sm);
+  }
+
+  ol {
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  details {
+    margin-block-start: var(--space-2);
+  }
+
+  summary {
+    display: flex;
+    align-items: center;
+    min-height: var(--row-h);
+    cursor: pointer;
+    font-size: var(--text-sm);
+  }
+
+  li {
+    border-bottom: var(--border-width) solid var(--color-divider);
+  }
+
+  .alert-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      "state for since"
+      "group group group";
+    column-gap: var(--space-2);
+    align-items: center;
+    min-height: var(--row-h);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .group,
+  .for,
+  .since {
+    font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
+  }
+
+  .state {
+    grid-area: state;
+  }
+
+  .group {
+    grid-area: group;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .for {
+    grid-area: for;
+    text-align: right;
+  }
+
+  .since {
+    grid-area: since;
+  }
+
+  .note {
+    grid-column: 1 / -1;
+  }
+
+  @media (min-width: 60rem) {
+    .alert-row {
+      grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch;
+      grid-template-areas: "state group for since";
+      padding-block: 0;
+    }
+
+    .group {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+</style>

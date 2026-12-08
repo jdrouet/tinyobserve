@@ -1,5 +1,7 @@
 # Sign-in and app shell
 
+Note: #502 adds Alerts as the fifth nav entry; the phone tabs are a wrapping flex row (design-system.md, App shell).
+
 Note: round 3 (2026-12-06) moved the views onto the observability console direction the PO chose on #461 (200 px slate sidebar, 44 px toolbar panel, white panels on a light ground, 360 px sign-in panel). The flow, states, keyboard order, copy and the session check are unchanged.
 
 Design spec for story #461, "Give the new UI its own look and a working sign-in" (#87). It uses the tokens, components and shell of `design-system.md`. It replaces the "Sign-in" section of `logs-page.md`. Session start follows the PO decision on #215 (option B): the app asks `GET /api/session` first and requests no data before it knows the answer.
@@ -136,7 +138,7 @@ x: 0        200 212                                                  1268 1280
 - The empty page text is temporary and never reaches main: the switch to main happens only at parity (#87 decision 7).
 - Document title: "<Page> · tinyobserve".
 
-Phone (320 x 640): top bar y 0 to 44 (wordmark, Sign out 28 px on the right); tabs y 45 to 77, four 80 x 32 cells (97.5 px each at 390); toolbar panel x 8, y 85, 304 x 44 (374 at 390); empty page panel from y 137, 304 px wide. Details: `design-system.md`, App shell, Phone.
+Phone (320 x 640): top bar y 0 to 44 (wordmark, Sign out 28 px on the right); tabs y 45 to 77, five tabs of equal share, never under their text width, 32 px tall; toolbar panel x 8, y 85, 304 x 44 (374 at 390); empty page panel from y 137, 304 px wide. Details: `design-system.md`, App shell, Phone.
 
 ### Sidebar item states
 
@@ -264,7 +266,7 @@ Look (round 3). CSS px from `getBoundingClientRect` or `getComputedStyle`, 0.5 p
 13. Desktop 1280 x 800, signed in: `<header>` at x 0, 200 x 800. `<main id="content">` starts at x 200 and is 800 px tall. The four nav links share x 8, are 184 x 28, and have four different y values. Sign out is 28 px tall and its bottom edge is 12 px above the viewport bottom. The current link has `font-weight` 600, background `rgb(79, 95, 232)` and color `rgb(255, 255, 255)`; another link has a transparent background.
 14. Desktop, signed in: the toolbar (`.page-head`) is at x 212, y 12, 1056 x 44, has a 6 px border radius and a non-`none` `box-shadow`; its `<h1>` computes `font-size: 15px`, `font-weight: 600`; `body` computes `font-size: 13px`. The empty page panel (`.panel.empty`) starts at y 64. At 1440 x 900 the toolbar is 1216 px wide.
 15. Desktop sign-in view: the panel is 360 px wide, its horizontal centre is x 740 (centre of x 200 to 1280) and its vertical centre is y 400. The token input and Sign in are 28 px tall. The `<header>` holds no link and no button.
-16. Phone 320 x 640, signed in: no horizontal scroll. The `<header>`'s first row is 44 px tall. The four nav links are visible, share one y, are 80 x 32. Sign out is 28 px tall. The toolbar is at x 8 and 304 px wide. A 200-character Dashboard title wraps in the toolbar with no horizontal scroll.
+16. Phone 320 x 640, signed in: no horizontal scroll. The `<header>`'s first row is 44 px tall. The five nav links are visible, share one y, have an equal share of the width (never under their text width) and are 32 px tall. Sign out is 28 px tall. The toolbar is at x 8 and 304 px wide. A 200-character Dashboard title wraps in the toolbar with no horizontal scroll.
 17. Phone 390 x 844: tabs are 97.5 px wide, the toolbar 374 px wide, no horizontal scroll. Sign-in panel 360 px wide.
 18. Phone 320, sign-in view: the panel is 304 px wide at x 8, 24 px below the top bar.
 19. 200% zoom on a 1280 px window (640 CSS px): the phone layout (tabs, no sidebar), no horizontal scroll.

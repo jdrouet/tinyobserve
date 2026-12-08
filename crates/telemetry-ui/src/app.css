@@ -509,13 +509,14 @@ textarea[aria-invalid="true"] {
 
 .shell-nav {
   grid-area: nav;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   border-top: var(--border-width) solid var(--color-chrome-hover);
 }
 
 .shell-nav a {
   display: flex;
+  flex: 1 0 0;
   align-items: center;
   justify-content: center;
   height: var(--tab-h);
@@ -665,12 +666,14 @@ main:not(.page) {
     display: flex;
     flex: none;
     flex-direction: column;
+    flex-wrap: nowrap;
     gap: var(--space-1);
     margin-block-start: var(--space-2);
     border-top: 0;
   }
 
   .shell-nav a {
+    flex: none;
     justify-content: flex-start;
     height: var(--control-h);
     padding-inline: var(--space-3);
