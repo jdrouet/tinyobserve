@@ -599,15 +599,20 @@ test("Alert rows reflow without sideways scroll at 160 px", async ({ page }) => 
   await signIn(page, "/alerts");
   await block(page, "r-quiet").locator("summary").click();
   await expect(page.locator("section.panel li > a")).toHaveCount(3);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(160);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+  ).toBeLessThanOrEqual(0);
 
   for (const r of rows) {
     const link = block(page, r.name).locator("li > a");
+    const cells = [link.locator(".state"), link.locator(".group"), link.locator(".for > [aria-hidden]"), link.locator("time")];
     await expect(link.locator(".state")).toHaveText(r.word);
     await expect(link.locator(".group")).toHaveText(r.text);
     await expect(link.locator(".for > [aria-hidden]")).toHaveText(r.compact);
     await expect(link.locator("time")).toHaveText(await localText(page, now - r.ms));
     await expect(link.locator(".note")).toHaveCount(r.failed ? 1 : 0);
+    if (r.failed) cells.push(link.locator(".note"));
+    for (const cell of cells) await expect(cell).toBeVisible();
 
     const outside = await link.evaluate((row) => {
       const within = (rect, box) =>

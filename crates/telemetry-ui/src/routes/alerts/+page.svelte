@@ -288,6 +288,10 @@
       text-align: start;
     }
 
+    .target {
+      justify-self: start;
+    }
+
     .note {
       white-space: normal;
     }
