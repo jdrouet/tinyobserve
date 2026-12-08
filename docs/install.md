@@ -796,6 +796,19 @@ curl -s -X POST http://127.0.0.1:8080/api/alerts \
   "monitors": [
     {
       "name": "hot",
+      "query": {
+        "signal": "metrics",
+        "metric": "temp",
+        "attributes": {},
+        "by": ["host"],
+        "aggregation": "max",
+        "step_secs": 60
+      },
+      "condition": {"comparison": ">", "threshold": 90.0},
+      "interval_secs": 60,
+      "for": 1,
+      "no_data": true,
+      "connectors": ["phone"],
       "alerts": [
         {
           "group": "{\"host\":{\"s\":\"a\"}}",
@@ -805,10 +818,29 @@ curl -s -X POST http://127.0.0.1:8080/api/alerts \
         }
       ]
     },
-    {"name": "cold", "alerts": []}
+    {
+      "name": "errors",
+      "query": {
+        "signal": "logs",
+        "service": "api",
+        "min_severity": "error",
+        "attributes": {"status": 500},
+        "text": null,
+        "by": [],
+        "step_secs": 60
+      },
+      "condition": {"comparison": ">=", "threshold": 5.0},
+      "interval_secs": 60,
+      "for": 1,
+      "no_data": false,
+      "connectors": [],
+      "alerts": []
+    }
   ]
 }
 ```
+
+Each Monitor carries its settings as configured, with the key names of "Monitors and Connectors". An optional filter that the Monitor does not set is `null`, and `attributes` is an object. `connectors` lists names only, never the settings or the token of a Connector. A log Monitor always shows `no_data` as `false`. `threshold` is a JSON number, so `threshold = 90` is listed as `90.0`.
 
 `state` is `ok`, `firing` or `no_data`. Monitors appear in config order, and the Alerts of a Monitor are sorted by `group`. A Monitor that has no Alert yet has an empty list. The Alerts of a Monitor that is no longer in the config are hidden. After a reload the list follows the new config at once, and the evaluator catches up at its next tick.
 
