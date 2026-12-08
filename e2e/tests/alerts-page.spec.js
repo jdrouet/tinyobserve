@@ -474,26 +474,35 @@ test("Searching Logs does not refetch the Alert count", async ({ page }) => {
   page.on("request", (request) => isAlerts(request) && calls++);
   for (const text of ["first", "second"]) {
     await page.getByLabel("Message contains", { exact: true }).fill(text);
-    const searched = page.waitForRequest((r) => r.url().endsWith("/api/logs/search"));
+    const searched = page.waitForResponse((r) => r.url().endsWith("/api/logs/search"));
     await page.getByRole("button", { name: "Search", exact: true }).click();
     await searched;
-    await page.waitForLoadState("networkidle");
+    await expect(page).toHaveURL(new RegExp(`text=${text}`));
   }
   expect(calls).toBe(0);
 });
 
-for (const [label, answer] of [
-  ["a 500", (route) => route.fulfill({ status: 500, body: JSON.stringify({ error: "boom" }), contentType: "application/json" })],
-  ["a 401", (route) => route.fulfill({ status: 401, body: JSON.stringify({ error: "no" }), contentType: "application/json" })],
-  ["an aborted request", (route) => route.abort()],
+const alertsReply = (page) => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/alerts");
+const alertsFailure = (page) => page.waitForEvent("requestfailed", (r) => new URL(r.url()).pathname === "/api/alerts");
+
+for (const [label, status, wait] of [
+  ["a 500", 500, alertsReply],
+  ["a 401", 401, alertsReply],
+  ["an aborted request", 0, alertsFailure],
 ]) {
-  test(`The Alerts link shows no count when the request is ${label}`, async ({ page }) => {
-    await page.route("**/api/alerts", answer);
+  test(`The Alerts link drops its count when the next request is ${label}`, async ({ page }) => {
+    let answer = (route) => route.fulfill({ body: withStates(["firing"]), contentType: "application/json" });
+    await page.route("**/api/alerts", (route) => answer(route));
     await signIn(page, "/");
-    await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeVisible();
-    await expect(navLink(page)).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await expect(badge(page)).toHaveText("1");
+
+    answer = (route) =>
+      status ? route.fulfill({ status, body: JSON.stringify({ error: "no" }), contentType: "application/json" }) : route.abort();
+    const done = wait(page);
+    await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+    await done;
     await expect(badge(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1, name: "Metrics" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
   });
 }
@@ -508,14 +517,13 @@ test("On the Alerts page the count comes from its own request, once per load and
   await signIn(page, "/alerts");
   await expect(badge(page)).toHaveText("2");
   await expect(page.getByRole("status")).toContainText("2 Alerts need attention");
-  await page.waitForLoadState("networkidle");
   expect(calls).toBe(1);
 
   body = withStates(["ok"]);
   await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("status")).toContainText("No Alert needs attention");
   await expect(badge(page)).toHaveCount(0);
   await expect(navLink(page)).toHaveAccessibleName("Alerts", { exact: true });
-  await page.waitForLoadState("networkidle");
   expect(calls).toBe(2);
 });
 
