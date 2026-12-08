@@ -34,6 +34,7 @@
   let errors = $state({});
   let names = $state.raw({ metrics: [], truncated: false, failed: false, loading: true, start: "", end: "" });
   let notice = $state("");
+  let missing = $state(null);
   let empty = $state("");
   let failed = $state("");
   let status = $state("");
@@ -96,7 +97,10 @@
   const active = $derived(activeCount(form));
 
   $effect(() => {
-    if (!aggregations.includes(form.agg)) form.agg = aggregations[0];
+    if (!aggregations.includes(form.agg)) {
+      if (missing !== null && form.agg) missing = [missing, `Aggregation ${AGG[form.agg]}`].filter(Boolean).join("; ");
+      form.agg = aggregations[0];
+    }
   });
 
   onDestroy(() => (controller?.abort(), chartController?.abort(), tagsController?.abort()));
@@ -133,6 +137,7 @@
 
   function load(search, navigation) {
     written = search;
+    missing = new URLSearchParams(search).get("missing");
     form = takeResume() ?? readMetricsUrl(search);
     moreOpen = activeCount(form) > 0;
     errors = {};
@@ -251,6 +256,7 @@
     const rows = form.attributes.split("\n").filter((row) => row.trim() && !Object.hasOwn(parseAttrs(row).attrs ?? {}, key));
     if (parseAttrs(form.attributes).attrs?.[key] !== parseAttrs(line).attrs[key]) rows.push(line);
     form.attributes = rows.join("\n");
+    missing = null;
     moreOpen = true;
     token = undefined;
     start(false);
@@ -299,11 +305,13 @@
   }
 
   function ask() {
+    missing = null;
     token = undefined;
     start();
   }
 
   function edited({ target }) {
+    missing = null;
     token = undefined;
     for (const id of target.id === "name" || target.id === "quantile" ? [target.id, "agg"] : [target.id]) {
       delete errors[id];
@@ -492,6 +500,9 @@
 
 <section class="panel chart-panel" aria-label="Chart">
   <p class="status" role="status">{status}</p>
+  {#if missing}
+    <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
+  {/if}
   {#if view?.line}
     <p class="hint" id="unit-line">{view.line}</p>
   {/if}

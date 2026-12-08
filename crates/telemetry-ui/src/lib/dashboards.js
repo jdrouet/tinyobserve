@@ -36,7 +36,7 @@ export function dashboardParams({ name, form, index }, variable) {
   return params;
 }
 
-const attrLine = (key, v) => `${keyText(key)}=${typeof v === "string" ? (typed(v) !== v || v.trim() !== v ? `"${v}"` : v) : scalarText(v)}`;
+export const attrLine = (key, v) => `${keyText(key)}=${typeof v === "string" ? (typed(v) !== v || v.trim() !== v ? `"${v}"` : v) : scalarText(v)}`;
 
 export function logsHref(form, q) {
   const params = snapshot({ ...form, service: q.service ?? "", severity: q.min_severity ?? "", text: q.text ?? "", attributes: "" });
