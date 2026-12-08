@@ -1,5 +1,5 @@
 import { attrLine, logsHref } from "./dashboards.js";
-import { DEFAULTS, exact, local, millis, parseExact, snapshot } from "./logs.js";
+import { DEFAULTS, exact, local, millis, parseAttrs, parseExact, snapshot } from "./logs.js";
 import { STEP_OPTIONS, buildQuery } from "./metrics.js";
 import { request } from "./session.svelte.js";
 
@@ -91,7 +91,8 @@ export function alertHref(m, a, now) {
     else attributes[key] = v;
   }
   for (const [key, v] of Object.entries(attributes)) {
-    if (key.includes("\n") || (typeof v === "string" && v.includes("\n"))) {
+    const line = attrLine(key, v);
+    if (line.includes("\n") || parseAttrs(line).attrs?.[key] !== v) {
       items.push(`${key}=${v}`);
       delete attributes[key];
     }
@@ -123,11 +124,13 @@ export function alertHref(m, a, now) {
       built = buildQuery(form, now);
     }
     if (built.errors) {
-      for (const key of Object.keys(built.errors)) items.push(key === "name" ? `Metric "${q.metric}"` : key);
+      const label = (key) => (key === "name" ? `Metric "${q.metric}"` : key === "from" || key === "to" ? "Range" : key);
+      items.push(...new Set(Object.keys(built.errors).map(label)));
       const params = snapshot(form);
       params.set("name", form.name);
       params.set("agg", form.agg);
       if (quantile) params.set("quantile", form.quantile);
+      if (form.step !== "0") params.set("step", form.step);
       base = "/metrics?" + params;
     } else {
       base = "/metrics?" + built.params;

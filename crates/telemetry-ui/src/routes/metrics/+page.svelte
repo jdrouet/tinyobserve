@@ -98,7 +98,7 @@
 
   $effect(() => {
     if (!aggregations.includes(form.agg)) {
-      if (missing !== null && form.agg) missing = [missing, `Aggregation ${AGG[form.agg]}`].filter(Boolean).join("; ");
+      if (missing !== null && form.agg) missing = [missing, `Aggregation ${form.agg === "quantile" ? `quantile ${form.quantile}` : (AGG[form.agg] ?? form.agg)}`].filter(Boolean).join("; ");
       form.agg = aggregations[0];
     }
   });

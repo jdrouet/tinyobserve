@@ -446,6 +446,10 @@
     font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
   }
 
+  .rows-panel > .notice {
+    margin-block: var(--space-2) 0;
+  }
+
   .rows-scroll > .notice,
   .rows-scroll > .error-panel {
     margin-block: var(--space-2);

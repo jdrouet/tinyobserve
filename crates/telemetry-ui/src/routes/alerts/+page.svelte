@@ -88,10 +88,10 @@
         ></span
       >
       <time class="since" datetime={new Date(since).toISOString()}>{local(since).replace("T", " ")}</time>
-      <span class="target"><span class="visually-hidden">Open in </span>{m.query.signal === "metrics" ? "Metrics" : "Logs"}</span>
       {#if a.notification_failed}
         <span class="sev sev-warn note">Notification failed</span>
       {/if}
+      <span class="target"><span class="visually-hidden">Open in </span>{m.query.signal === "metrics" ? "Metrics" : "Logs"}</span>
     </a>
   </li>
 {/snippet}
@@ -276,7 +276,7 @@
 
   @media (min-width: 60rem) {
     .alert-row {
-      grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch auto;
+      grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch 8ch;
       grid-template-areas: "state group for since target";
       padding-block: 0;
     }

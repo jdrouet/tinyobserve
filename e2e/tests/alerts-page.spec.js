@@ -344,12 +344,12 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   const m = 60_000;
   const click = now + 5 * m;
   const since = (ms) => String(BigInt(ms) * 1000000n);
-  const alert = (g, state, at) => ({ group: g, state, since_unix_nano: since(at), notification_failed: false });
+  const alert = (g, state, at, failed = false) => ({ group: g, state, since_unix_nano: since(at), notification_failed: failed });
   const body = serve([
     monitor(
       "m-cpu",
       { ...metricQuery("e2e.alert.cpu", ["host", "n", "ratio", "up"], { state: "user" }), aggregation: { quantile: 0.75 }, step_secs: 300 },
-      [alert(group({ host: { s: "123" }, n: { i: "__BIG__" }, ratio: { d: "3ff0000000000000" }, up: { bool: true } }), "firing", now - 12 * m)],
+      [alert(group({ host: { s: "123" }, n: { i: "__BIG__" }, ratio: { d: "3ff0000000000000" }, up: { bool: true } }), "firing", now - 12 * m, true)],
     ),
     monitor(
       "m-logs",
@@ -391,7 +391,8 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
 
   const cpu = block(page, "m-cpu").getByRole("link", { name: /^FIRING host=123.* Open in Metrics$/ });
   await page.clock.setFixedTime(click);
-  await cpu.click();
+  await cpu.focus();
+  await page.keyboard.press("Enter");
   await expect(field(page, "name")).toHaveValue("e2e.alert.cpu");
   await expect(field(page, "agg")).toHaveValue("quantile");
   await expect(field(page, "quantile")).toHaveValue("0.75");
