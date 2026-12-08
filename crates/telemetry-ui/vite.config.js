@@ -41,7 +41,8 @@ const clientChunks = {
 // Short scope classes (ADR 0038), hashed from the source path so an id changes only when a styled file is added or renamed.
 const scopes = new Map();
 const cssHash = ({ hash, filename }) => {
-  const id = `_${hash(filename.slice(filename.lastIndexOf("src/"))).slice(-2)}`;
+  const at = filename.lastIndexOf("src/");
+  const id = `_${hash(at < 0 ? filename : filename.slice(at)).slice(-2)}`;
   if ((scopes.get(id) ?? filename) !== filename) throw new Error(`two components share the CSS scope ${id}: lengthen it`);
   scopes.set(id, filename);
   return id;
@@ -72,4 +73,24 @@ export default defineConfig({
   plugins: [uplotTrimmed, announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }), compilerOptions: { discloseVersion: false, cssHash } })],
   // The CSP allows no data: URLs, so no asset may be inlined.
   build: { assetsInlineLimit: 0 },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            // Only modules on the first load go in, never route pages or code for lazy pages: the e2e tests find chunks by their text
+            // and the OWNED check in first-load.js rejects lazy code on the first load (ADR 0038).
+            codeSplitting: {
+              groups: [
+                {
+                  name: "shared",
+                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte)|\/src\/routes\/\+(layout|error)\.svelte|preload-helper/,
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  },
 });
