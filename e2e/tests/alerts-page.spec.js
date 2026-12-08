@@ -15,6 +15,11 @@ const localText = (page, ms) =>
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   }, ms);
 
+const localIso = async (page, ms) => (await localText(page, ms)).replace(" ", "T");
+const param = (page, key) => new URL(page.url()).searchParams.get(key);
+const field = (page, id) => page.locator("#" + id);
+const OPENED = "Opened from an Alert. This page cannot show: ";
+
 const metricQuery = (metric, by = [], attributes = {}) => ({
   signal: "metrics",
   metric,
@@ -97,6 +102,25 @@ test("Alerts page lists the seeded Monitors, attention first", async ({ page, re
   await expect(page.getByRole("status")).toHaveText(
     /^Checked at \d\d:\d\d:\d\d\. 2 Alerts need attention\. Times are in .+\.$/,
   );
+
+  const since = new Date(await silent.locator("time").getAttribute("datetime")).getTime();
+  await silent.getByRole("link", { name: /Open in Metrics$/ }).click();
+  await expect(page).toHaveURL(/\/metrics\?/);
+  await expect(field(page, "name")).toHaveValue("e2e.no.such.metric");
+  await expect(field(page, "agg")).toHaveValue("avg");
+  await expect(field(page, "step")).toHaveValue("0");
+  await expect(page.getByText(OPENED + "Step 5 s.")).toBeVisible();
+  await expect.poll(() => param(page, "from")).toBe(await localIso(page, since - 30 * 60_000));
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).toBeVisible();
+
+  await block(page, "e2e-firing").getByRole("link", { name: /Open in Logs$/ }).click();
+  await expect(page).toHaveURL(/service=e2e-no-such-service/);
+  expect(new URL(page.url()).pathname).toBe("/");
+  await expect(field(page, "service")).toHaveValue("e2e-no-such-service");
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
 });
 
 test("Alerts page decodes groups, sorts Alerts and refreshes", async ({ page }) => {
@@ -172,7 +196,7 @@ test("Alerts page decodes groups, sorts Alerts and refreshes", async ({ page }) 
   await expect(open).toHaveCount(3);
   await expect(open.nth(0)).toContainText("host=web-3, region=us");
   await expect(open.nth(0).locator("[aria-hidden]")).toHaveText("12m");
-  await expect(open.nth(0).locator(".visually-hidden")).toHaveText("for 12 minutes");
+  await expect(open.nth(0).locator(".for .visually-hidden")).toHaveText("for 12 minutes");
   await expect(open.nth(0).getByText("Notification failed")).toBeVisible();
   await expect(open.nth(1)).toContainText("host=web-2, region=eu");
   await expect(open.nth(1).locator("[aria-hidden]")).toHaveText("3h 5m");
@@ -313,4 +337,91 @@ test("Try again leaves focus alone when the user moved it while the request was 
   await expect(page.getByText("No Monitors are configured.")).toBeVisible();
   await expect(refresh).toBeFocused();
   await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).not.toBeFocused();
+});
+
+test("Alert rows open Metrics and Logs with the Monitor query and the group", async ({ page }) => {
+  const now = Date.now();
+  const m = 60_000;
+  const click = now + 5 * m;
+  const since = (ms) => String(BigInt(ms) * 1000000n);
+  const alert = (g, state, at) => ({ group: g, state, since_unix_nano: since(at), notification_failed: false });
+  const body = serve([
+    monitor(
+      "m-cpu",
+      { ...metricQuery("e2e.alert.cpu", ["host", "n", "ratio", "up"], { state: "user" }), aggregation: { quantile: 0.75 }, step_secs: 300 },
+      [alert(group({ host: { s: "123" }, n: { i: "__BIG__" }, ratio: { d: "3ff0000000000000" }, up: { bool: true } }), "firing", now - 12 * m)],
+    ),
+    monitor(
+      "m-logs",
+      {
+        signal: "logs",
+        service: "api",
+        min_severity: "error",
+        attributes: { "order.id": "__WHERE__" },
+        text: "timeout",
+        by: ["pod", "service.name"],
+        step_secs: 60,
+      },
+      [
+        alert(group({ pod: null, "service.name": { s: "api" } }), "firing", now - 12 * m),
+        alert(JSON.stringify({ pod: { s: "p-1" }, "service.name": { s: "api" } }), "ok", now - 40 * 24 * 60 * m),
+      ],
+      { condition: { comparison: ">=", threshold: 1 } },
+    ),
+    monitor("m-count", { ...metricQuery("e2e.alert.count"), aggregation: "sum" }, [alert("{}", "firing", now - 2 * m)]),
+  ]);
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.route("**/api/metrics/names", (route) =>
+    route.fulfill({
+      json: { metrics: [{ name: "e2e.alert.count", kind: "counter", unit: "1", series: 1 }], truncated: false },
+    }),
+  );
+  await page.route("**/api/metrics/query", (route) => route.fulfill({ json: { timestamps_unix_nano: [], groups: [] } }));
+  await page.route("**/api/metrics/tags", (route) => route.fulfill({ json: { series: 0, tags: [] } }));
+  await page.route("**/api/logs/search", (route) => route.fulfill({ json: { logs: [], next_cursor: null } }));
+  await page.clock.setFixedTime(now);
+  await signIn(page, "/alerts");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(["m-cpu", "m-logs", "m-count"]);
+
+  const back = async () => {
+    await page.goBack();
+    await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).toBeVisible();
+  };
+  const notice = (text) => expect(page.getByText(OPENED + text)).toBeVisible();
+
+  const cpu = block(page, "m-cpu").getByRole("link", { name: /^FIRING host=123.* Open in Metrics$/ });
+  await page.clock.setFixedTime(click);
+  await cpu.click();
+  await expect(field(page, "name")).toHaveValue("e2e.alert.cpu");
+  await expect(field(page, "agg")).toHaveValue("quantile");
+  await expect(field(page, "quantile")).toHaveValue("0.75");
+  await expect(field(page, "step")).toHaveValue("300");
+  await expect(field(page, "attributes")).toHaveValue('state=user\nhost="123"\nn=9007199254740993\nratio=1.0\nup=true');
+  await expect.poll(() => param(page, "from")).toBe(await localIso(page, now - 42 * m));
+  await expect.poll(() => param(page, "to")).toBe(await localIso(page, click));
+  await expect(page.getByText(OPENED)).toHaveCount(0);
+  await back();
+
+  const logs = block(page, "m-logs");
+  await logs.getByRole("link", { name: /^FIRING .* Open in Logs$/ }).click();
+  await expect(field(page, "service")).toHaveValue("api");
+  await expect(field(page, "severity")).toHaveValue("error");
+  await expect(field(page, "text")).toHaveValue("timeout");
+  await expect(field(page, "attributes")).toHaveValue("order.id=9007199254740993\nservice.name=api");
+  await notice("pod=(none).");
+  await back();
+
+  await logs.locator("summary").click();
+  const later = now + 10 * m;
+  await page.clock.setFixedTime(later);
+  await logs.locator("details").getByRole("link", { name: /Open in Logs$/ }).click();
+  const floor = await localIso(page, later - 31 * 24 * 60 * m);
+  await expect.poll(() => param(page, "from")).toBe(floor);
+  await notice(`data before ${floor.replace("T", " ")}.`);
+  await back();
+
+  await page.clock.setFixedTime(click);
+  await block(page, "m-count").getByRole("link", { name: /Open in Metrics$/ }).click();
+  await expect(field(page, "agg")).toHaveValue("rate");
+  await notice("Aggregation Sum.");
 });
