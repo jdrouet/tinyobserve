@@ -149,7 +149,7 @@ test("query_metrics", async () => {
 
 test("list_monitors", async () => {
   const { monitors } = await call("list_monitors");
-  expect(monitors.map((monitor) => monitor.name)).toEqual(["e2e-quiet"]);
+  expect(monitors.map((monitor) => monitor.name)).toEqual(["e2e-quiet", "e2e-firing", "e2e-silent", "e2e-pending"]);
   expect(monitors[0]).toEqual({
     name: "e2e-quiet",
     query: {

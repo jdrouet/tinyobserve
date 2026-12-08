@@ -21,3 +21,40 @@ condition = { comparison = ">=", threshold = 1 }
 signal = "logs"
 service = "e2e-no-such-service"
 step_secs = 60
+
+[[alerting.monitors]]
+name = "e2e-firing"
+interval_secs = 60
+condition = { comparison = "<", threshold = 1 }
+
+[alerting.monitors.query]
+signal = "logs"
+service = "e2e-no-such-service"
+step_secs = 60
+
+[[alerting.monitors]]
+name = "e2e-silent"
+interval_secs = 5
+condition = { comparison = ">", threshold = 0 }
+
+[alerting.monitors.query]
+signal = "metrics"
+metric = "e2e.no.such.metric"
+aggregation = "avg"
+step_secs = 5
+
+[[alerting.monitors]]
+name = "e2e-pending"
+interval_secs = 60
+for = 3
+condition = { comparison = ">", threshold = 90 }
+
+[alerting.monitors.query]
+signal = "metrics"
+metric = "e2e.no.such.metric"
+aggregation = "avg"
+by = ["host"]
+step_secs = 60
+
+[alerting.monitors.query.attributes]
+state = "user"

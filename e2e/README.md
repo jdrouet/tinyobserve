@@ -32,7 +32,7 @@ The `collector` service runs a pinned OpenTelemetry Collector (contrib). It read
 tests/mcp.spec.js runs the pinned MCP Inspector CLI from the `playwright` service against /mcp. It checks each tool's input schema and each call's arguments against it with the pinned Ajv (JSON Schema 2020-12), then lists and calls every tool on the seeded data. Each test is named after its tool.
 
 - To bump the Inspector or Ajv, change the exact versions in package.json and regenerate package-lock.json in the Playwright image.
-- config.toml declares one Monitor, `e2e-quiet`, with no Connector, so list_monitors has something to return.
+- config.toml declares four Monitors, none with a Connector, so list_monitors and the Alerts page have every state to show: `e2e-quiet` stays `ok`, `e2e-firing` goes `firing` at its first check, `e2e-silent` goes `no_data` within about 10 s, and `e2e-pending` has no Alert at all. The stack never produces a failed Notification or a grouped Alert, so tests/alerts-page.spec.js mocks those.
 
 ## Seeded tinyobserve on localhost
 
