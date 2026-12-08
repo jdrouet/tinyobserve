@@ -1,4 +1,5 @@
 <script>
+  import Pairs from "./Pairs.svelte";
   import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
 
   let { row, range, onclose } = $props();
@@ -25,25 +26,7 @@
   <pre class="detail-message">{log.body === null ? "(no message)" : pretty(log.body)}</pre>
   {#each groups as [title, pairs]}
     <h3>{title}</h3>
-    {#if pairs.length}
-      <dl>
-        {#each pairs as [key, value, builtIn]}
-          <dt>{key}</dt>
-          <dd>
-            {#if value !== null && typeof value === "object"}
-              <pre>{pretty(value)}</pre>
-            {:else}
-              {String(value)}
-              {#if builtIn && href}
-                <a href={href}>Open trace</a>
-              {/if}
-            {/if}
-          </dd>
-        {/each}
-      </dl>
-    {:else}
-      <p class="none">None</p>
-    {/if}
+    <Pairs list={pairs} {href} />
   {/each}
 </aside>
 
@@ -83,43 +66,12 @@
     font-weight: var(--weight-bold);
   }
 
-  pre {
-    margin: 0;
+  .detail-message {
+    margin: var(--space-2) 0;
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-  }
-
-  .detail-message {
-    margin-block: var(--space-2);
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: minmax(6rem, 40%) 1fr;
-    column-gap: var(--space-2);
-    margin: 0;
-  }
-
-  dt,
-  dd {
-    min-width: 0;
-    min-height: var(--row-h);
-    margin: 0;
-    border-bottom: var(--border-width) solid var(--color-divider);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-  }
-
-  dt {
-    overflow-wrap: break-word;
-    color: var(--color-text-muted);
-  }
-
-  .none {
-    color: var(--color-text-muted);
   }
 
   @media (min-width: 60rem) {

@@ -99,7 +99,7 @@ export default defineConfig({
                 {
                   name: "shared",
                   priority: 1,
-                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
+                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte|Pairs\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
                 },
               ],
             },
