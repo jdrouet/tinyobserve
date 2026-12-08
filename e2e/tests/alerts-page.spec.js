@@ -68,7 +68,7 @@ test("Alerts page lists the seeded Monitors, attention first", async ({ page, re
   await signIn(page, "/alerts");
   await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).toBeVisible();
   await expect(page).toHaveTitle("Alerts · tinyobserve");
-  await expect(page.getByRole("link", { name: "Alerts", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText(["e2e-firing", "e2e-silent", "e2e-quiet", "e2e-pending"]);
 
   const firing = block(page, "e2e-firing");
@@ -425,4 +425,121 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   await block(page, "m-count").getByRole("link", { name: /Open in Metrics$/ }).click();
   await expect(field(page, "agg")).toHaveValue("rate");
   await notice("Aggregation Sum.");
+});
+
+const navLink = (page) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ });
+const badge = (page) => page.locator(".nav-count");
+const isAlerts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/alerts";
+
+// One Monitor whose Alerts take the given states.
+const withStates = (states) =>
+  serve([
+    monitor(
+      "nav-count",
+      metricQuery("m.nav"),
+      states.map((state, i) => ({
+        group: JSON.stringify({ host: { s: `h${i}` } }),
+        state,
+        since_unix_nano: String(BigInt(Date.now() - 60_000) * 1000000n),
+        notification_failed: false,
+      })),
+    ),
+  ]);
+
+test("The Alerts link counts firing and no data Alerts, on each page navigation", async ({ page }) => {
+  let body = withStates(["firing", "firing", "no_data", "ok"]);
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await signIn(page, "/");
+  await expect(badge(page)).toHaveText("3");
+  await expect(navLink(page)).toHaveAccessibleName("Alerts 3 Alerts need attention");
+
+  body = withStates(["firing", "ok"]);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  await expect(navLink(page)).toHaveAccessibleName("Alerts 1 Alert needs attention");
+  await expect(badge(page)).toHaveText("1");
+
+  body = withStates(["ok"]);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Traces" }).click();
+  await expect(navLink(page)).toHaveAccessibleName("Alerts", { exact: true });
+  await expect(badge(page)).toHaveCount(0);
+});
+
+test("Searching Logs does not refetch the Alert count", async ({ page }) => {
+  await page.route("**/api/alerts", (route) =>
+    route.fulfill({ body: withStates(["firing"]), contentType: "application/json" }),
+  );
+  await signIn(page, "/");
+  await expect(badge(page)).toHaveText("1");
+  let calls = 0;
+  page.on("request", (request) => isAlerts(request) && calls++);
+  for (const text of ["first", "second"]) {
+    await page.getByLabel("Message contains", { exact: true }).fill(text);
+    const searched = page.waitForResponse((r) => r.url().endsWith("/api/logs/search"));
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await searched;
+    await expect(page).toHaveURL(new RegExp(`text=${text}`));
+  }
+  expect(calls).toBe(0);
+});
+
+const alertsReply = (page) => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/alerts");
+const alertsFailure = (page) => page.waitForEvent("requestfailed", (r) => new URL(r.url()).pathname === "/api/alerts");
+
+for (const [label, status, wait] of [
+  ["a 500", 500, alertsReply],
+  ["a 401", 401, alertsReply],
+  ["an aborted request", 0, alertsFailure],
+]) {
+  test(`The Alerts link drops its count when the next request is ${label}`, async ({ page }) => {
+    let answer = (route) => route.fulfill({ body: withStates(["firing"]), contentType: "application/json" });
+    await page.route("**/api/alerts", (route) => answer(route));
+    await signIn(page, "/");
+    await expect(badge(page)).toHaveText("1");
+
+    answer = (route) =>
+      status ? route.fulfill({ status, body: JSON.stringify({ error: "no" }), contentType: "application/json" }) : route.abort();
+    const done = wait(page);
+    await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+    await done;
+    await expect(badge(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1, name: "Metrics" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
+  });
+}
+
+test("On the Alerts page the count comes from its own request, once per load and Refresh", async ({ page }) => {
+  let body = withStates(["firing", "no_data", "ok"]);
+  let calls = 0;
+  await page.route("**/api/alerts", (route) => {
+    calls++;
+    return route.fulfill({ body, contentType: "application/json" });
+  });
+  await signIn(page, "/alerts");
+  await expect(badge(page)).toHaveText("2");
+  await expect(page.getByRole("status")).toContainText("2 Alerts need attention");
+  expect(calls).toBe(1);
+
+  body = withStates(["ok"]);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("status")).toContainText("No Alert needs attention");
+  await expect(badge(page)).toHaveCount(0);
+  await expect(navLink(page)).toHaveAccessibleName("Alerts", { exact: true });
+  expect(calls).toBe(2);
+});
+
+test("The Alerts count fits the 320 px nav on one row", async ({ page }) => {
+  await page.route("**/api/alerts", (route) =>
+    route.fulfill({ body: withStates(Array(12).fill("firing")), contentType: "application/json" }),
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  await signIn(page, "/");
+  await expect(badge(page)).toHaveText("12");
+  const links = page.getByRole("navigation", { name: "Pages" }).getByRole("link");
+  await expect(links).toHaveCount(5);
+  const boxes = await Promise.all((await links.all()).map((link) => link.boundingBox()));
+  expect(new Set(boxes.map((box) => box.y)).size).toBe(1);
+  for (const link of await links.all()) {
+    expect(await link.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

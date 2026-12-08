@@ -6,7 +6,13 @@ const ENDED = "Your session has ended. Enter the token again.";
 export const session = $state({ view: "checking", notice: "", failure: "network", generation: 0 });
 
 // The current page's time range as a query string, carried by the links to the other pages.
-export const nav = $state({ range: "" });
+// `attention` is the number of Alerts that need attention, shown on the Alerts link.
+export const nav = $state({ range: "", attention: 0 });
+
+export const needAttention = (monitors) =>
+  monitors.reduce((n, m) => n + m.alerts.filter((a) => a.state !== "ok").length, 0);
+
+export const attentionText = (n) => (n === 1 ? "1 Alert needs attention" : `${n} Alerts need attention`);
 
 // The last page to publish owns the range; a departing page clears it only if it is still the owner.
 let owner;
@@ -158,4 +164,13 @@ export async function request(path, text, signal, expired, isObsolete = () => fa
     if (!stale()) throw e;
     return null;
   }
+}
+
+// Sets the nav count from a plain fetch, so a 401 here never ends the session. Any failure counts 0.
+export async function countAlerts(signal) {
+  const n = await fetch("/api/alerts", { ...json("POST", "{}"), signal })
+    .then((r) => (r.ok ? r.json() : { monitors: [] }))
+    .then((body) => needAttention(body.monitors))
+    .catch(() => 0);
+  if (!signal.aborted) nav.attention = n;
 }

@@ -383,7 +383,8 @@ textarea[aria-invalid="true"] {
   font-weight: var(--weight-bold);
 }
 
-.sev-fatal > span {
+.sev-fatal > span,
+.nav-count {
   padding-inline: var(--space-1);
   border-radius: var(--radius-sm);
   background: var(--color-danger);
@@ -516,6 +517,7 @@ textarea[aria-invalid="true"] {
 
 .shell-nav a {
   display: flex;
+  gap: var(--space-1);
   flex: 1 0 0;
   align-items: center;
   justify-content: center;

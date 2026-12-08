@@ -1256,6 +1256,7 @@ const ringed = (found) => found.map(([, ring]) => ring);
 
 test("the trace view tab stops come in order, each with a ring, and the tree is one stop", async ({ page }) => {
   await serve(page);
+  await page.route("**/api/alerts", (route) => route.fulfill({ json: { monitors: [] } }));
   await signIn(page, `/traces/${A}`);
   const title = page.locator("#trace-title");
   await expect(title).toBeFocused();

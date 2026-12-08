@@ -3,7 +3,7 @@
   import { onMount, tick } from "svelte";
   import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
-  import { check, nav, session, signIn, signOut } from "../lib/session.svelte.js";
+  import { attentionText, check, countAlerts, nav, session, signIn, signOut } from "../lib/session.svelte.js";
   import { followOldLink, navigated } from "../lib/url.js";
 
   let { children } = $props();
@@ -59,6 +59,21 @@
   $effect(() => {
     page.url.pathname;
     alert = "";
+  });
+
+  // Dashboards are told apart by ?name=, so each counts as a page; Logs searches rewrite the URL and do not.
+  const where = $derived(page.url.pathname === "/dashboards" ? page.url.pathname + page.url.search : page.url.pathname);
+
+  // The Alerts page sets the count from its own load.
+  $effect(() => {
+    if (session.view !== "shell") {
+      nav.attention = 0;
+      return;
+    }
+    if (where === "/alerts") return;
+    const controller = new AbortController();
+    countAlerts(controller.signal);
+    return () => controller.abort();
   });
 
   async function fail(message) {
@@ -128,7 +143,9 @@
         {@const here = page.url.pathname === href || (href === "/traces" && page.url.pathname.startsWith("/traces/"))}
         <a
           href={nav.range && !here && href !== "/dashboards" && href !== "/alerts" ? `${href}?${nav.range}` : href}
-          aria-current={here ? "page" : undefined}>{label}</a
+          aria-current={here ? "page" : undefined}
+          >{label}{#if href === "/alerts" && nav.attention}<span class="nav-count" aria-hidden="true">{nav.attention}</span
+            ><span class="visually-hidden"> {attentionText(nav.attention)}</span>{/if}</a
         >
       {/each}
     </nav>
