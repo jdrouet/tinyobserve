@@ -443,7 +443,7 @@ test("An Alert row opened in a new tab or copied from the menu ends its range at
   const hrefTo = async () => new URL(await link.getAttribute("href"), page.url()).searchParams.get("to");
 
   await page.clock.setFixedTime(menu);
-  await link.dispatchEvent("contextmenu", { bubbles: true });
+  await link.evaluate((el) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
   expect(await hrefTo()).toBe(await localIso(page, menu));
 
   await link.hover();
