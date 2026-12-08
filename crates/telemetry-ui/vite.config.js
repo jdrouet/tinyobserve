@@ -34,6 +34,11 @@ const clientChunks = {
     const chunks = Object.values(bundle)
       .filter((item) => item.type === "chunk")
       .map((chunk) => ({ file: chunk.fileName, modules: chunk.moduleIds, css: [...(chunk.viteMetadata?.importedCss ?? [])] }));
+    const start = Object.values(bundle).find((c) => c.type === "chunk" && c.facadeModuleId?.endsWith("/@sveltejs/kit/src/runtime/client/entry.js"));
+    if (!start) throw new Error("start.js must import only the payload and preload chunks: start chunk not found");
+    for (const file of start.imports)
+      if (!bundle[file].moduleIds.every((id) => /\/runtime\/client\/payload\.js$|preload-helper/.test(id)))
+        throw new Error("start.js must import only the payload and preload chunks");
     mkdirSync(".svelte-kit/output", { recursive: true });
     writeFileSync(".svelte-kit/output/client-chunks.json", JSON.stringify(chunks));
   },
@@ -79,12 +84,15 @@ export default defineConfig({
         rolldownOptions: {
           output: {
             // svelte and clsx go in whole, app modules only if on the first load. Never route pages or lazy-only code: e2e finds chunks by
-            // their text, and the OWNED check catches only the modules it lists (ADR 0038).
+            // their text, and the OWNED check catches only the modules it lists (ADR 0038). start.js must import only the payload and
+            // preload chunks: Kit reads the payload when its runtime evaluates.
             codeSplitting: {
               groups: [
+                { name: "payload", test: /\/@sveltejs\/kit\/src\/runtime\/client\/payload\.js$/, priority: 2 },
                 {
                   name: "shared",
-                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte)|\/src\/routes\/\+(layout|error)\.svelte|preload-helper/,
+                  priority: 1,
+                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
                 },
               ],
             },
