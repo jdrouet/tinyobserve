@@ -499,7 +499,7 @@
 {/if}
 
 <section class="panel chart-panel" aria-label="Chart">
-  <p class="status" role="status">{status}</p>
+  <p class="status" role="status" aria-atomic="true">{status}{#if missing && status && !busy}<span class="visually-hidden">{" "}Opened from an Alert. This page cannot show: {missing}.</span>{/if}</p>
   {#if missing}
     <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
   {/if}

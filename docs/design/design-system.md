@@ -577,7 +577,7 @@ The floor for every screen (WCAG 2.2 AA):
 2. Everything works with a keyboard alone, in visual order, with a visible focus ring.
 3. Targets are at least 24 px, and 44 px with a coarse pointer (`--control-h`, `--row-h`, `--tab-h`).
 4. Each view has one `<h1>`. The document `<title>` is "<View> · tinyobserve".
-5. Status changes go to the one `role="status"` region. Failures go to a `role="alert"` region or move focus to the error.
+5. Status changes go to the one `role="status"` region. Failures go to a `role="alert"` region or move focus to the error. A note that qualifies the shown result, such as what a page opened from an Alert cannot show, joins the status line as visually hidden text when the result lands.
 6. Never convey meaning by color alone. Errors start with "Error: ", severities and states have a word next to the dot, the current nav item is bold as well as filled, links are underlined.
 7. No horizontal page scroll at 320 px or at 200% zoom.
 8. Contrast meets the tables above in both themes. 11 px column labels still need 4.5:1: use `--color-text-muted` or stronger.
