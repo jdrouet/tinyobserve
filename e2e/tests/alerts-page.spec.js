@@ -432,7 +432,7 @@ test("An Alert row opened in a new tab or copied from the menu ends its range at
   const m = 60_000;
   const pressed = now + 5 * m;
   const released = pressed + 2 * m;
-  const menu = released + 3 * m;
+  const menu = now + m;
   const since = String(BigInt(now - 12 * m) * 1000000n);
   const body = serve([monitor("m-tab", metricQuery("e2e.alert.tab"), [{ group: "{}", state: "firing", since_unix_nano: since, notification_failed: false }])]);
   await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
@@ -441,6 +441,10 @@ test("An Alert row opened in a new tab or copied from the menu ends its range at
   await expect(page.getByRole("status")).toContainText("Checked at");
   const link = block(page, "m-tab").getByRole("link", { name: /Open in Metrics$/ });
   const hrefTo = async () => new URL(await link.getAttribute("href"), page.url()).searchParams.get("to");
+
+  await page.clock.setFixedTime(menu);
+  await link.dispatchEvent("contextmenu", { bubbles: true });
+  expect(await hrefTo()).toBe(await localIso(page, menu));
 
   await link.hover();
   await page.clock.setFixedTime(pressed);
@@ -464,10 +468,6 @@ test("An Alert row opened in a new tab or copied from the menu ends its range at
     await expect(page).toHaveURL(/\/alerts$/);
     await tab.close();
   }
-
-  await page.clock.setFixedTime(menu);
-  await link.dispatchEvent("contextmenu", { bubbles: true });
-  expect(await hrefTo()).toBe(await localIso(page, menu));
 });
 
 const hosts = (state, names) =>
