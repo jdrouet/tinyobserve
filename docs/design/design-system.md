@@ -238,6 +238,7 @@ No gradients. Depth comes from the ground-to-panel step, the hairline and `--sha
 
 - One layout breakpoint: `60rem` (960 px). Below it is the phone layout (phones, tablets in portrait, and a 1280 px desktop at 200% zoom, which is 640 CSS px). At or above it is the desktop layout with the sidebar. Write CSS mobile first and add desktop rules in `@media (min-width: 60rem)`.
 - A second width, `80rem` (1280 px), applies only to the detail panel of #462: below it the detail panel overlays the row table; at or above it the detail panel is a column.
+- A third width, `20rem` (320 px), applies only to the Alert rows (#512): below it each cell of a row takes its own line, because at 200 % zoom on a phone no two cells fit one line.
 - Density follows the pointer, not the width: `@media (pointer: coarse)` raises `--row-h`, `--control-h` and `--tab-h` to 44 px. A desktop at 200% zoom keeps compact controls; a phone gets touch-size targets. The 24 px WCAG 2.2 minimum (2.5.8) holds everywhere: the smallest target is a 24 px row.
 - The layout works from 320 px wide and at 200% zoom with no horizontal page scroll. Long unbroken text (IDs, URLs, JSON) uses `overflow-wrap: anywhere`. A wide table scrolls inside its own panel, never the page.
 

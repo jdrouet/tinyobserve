@@ -277,6 +277,26 @@
     grid-column: 1 / -1;
   }
 
+  /* At 200 % zoom on a phone no two cells fit one line, so each takes its own. */
+  @media (width < 20rem) {
+    .alert-row {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "state" "for" "since" "group" "target";
+    }
+
+    .for {
+      text-align: start;
+    }
+
+    .target {
+      justify-self: start;
+    }
+
+    .note {
+      white-space: normal;
+    }
+  }
+
   @media (min-width: 60rem) {
     .alert-row {
       grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch 8ch;

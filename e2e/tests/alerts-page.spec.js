@@ -543,3 +543,109 @@ test("The Alerts count fits the 320 px nav on one row", async ({ page }) => {
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("Alert rows reflow without sideways scroll at 160 px", async ({ page }) => {
+  const now = Date.now();
+  const nano = (ms) => String(BigInt(now - ms) * 1000000n);
+  const m = 60_000;
+  const h = 60 * m;
+  const d = 24 * h;
+  const long = "h".repeat(120);
+  const rows = [
+    {
+      name: "r-firing",
+      by: ["host", "region"],
+      g: group({ host: { s: "web-1" }, region: { s: "eu" } }),
+      state: "firing",
+      ms: 3 * h + 5 * m + 10_000,
+      failed: true,
+      word: "FIRING",
+      text: "host=web-1, region=eu",
+      compact: "3h 5m",
+    },
+    {
+      name: "r-silent",
+      by: ["host"],
+      g: group({ host: { s: long } }),
+      state: "no_data",
+      ms: 12 * m + 5000,
+      failed: false,
+      word: "NO DATA",
+      text: `host=${long}`,
+      compact: "12m",
+    },
+    {
+      name: "r-quiet",
+      by: [],
+      g: "{}",
+      state: "ok",
+      ms: 4 * d + h,
+      failed: false,
+      word: "OK",
+      text: "All data",
+      compact: "4d",
+    },
+  ];
+  const body = serve(
+    rows.map((r) =>
+      monitor(r.name, metricQuery("m.reflow", r.by), [
+        { group: r.g, state: r.state, since_unix_nano: nano(r.ms), notification_failed: r.failed },
+      ]),
+    ),
+  );
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.setViewportSize({ width: 160, height: 800 });
+  await page.clock.setFixedTime(now);
+  await signIn(page, "/alerts");
+  await block(page, "r-quiet").locator("summary").click();
+  await expect(page.locator("section.panel li > a")).toHaveCount(3);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+  ).toBeLessThanOrEqual(0);
+
+  for (const r of rows) {
+    const link = block(page, r.name).locator("li > a");
+    const cells = [link.locator(".state"), link.locator(".group"), link.locator(".for > [aria-hidden]"), link.locator("time")];
+    await expect(link.locator(".state")).toHaveText(r.word);
+    await expect(link.locator(".group")).toHaveText(r.text);
+    await expect(link.locator(".for > [aria-hidden]")).toHaveText(r.compact);
+    await expect(link.locator("time")).toHaveText(await localText(page, now - r.ms));
+    await expect(link.locator(".note")).toHaveCount(r.failed ? 1 : 0);
+    if (r.failed) cells.push(link.locator(".note"));
+    for (const cell of cells) await expect(cell).toBeVisible();
+
+    const outside = await link.evaluate((row) => {
+      const within = (rect, box) =>
+        rect.left >= box.left - 0.5 &&
+        rect.right <= box.right + 0.5 &&
+        rect.top >= box.top - 0.5 &&
+        rect.bottom <= box.bottom + 0.5;
+      const box = row.getBoundingClientRect();
+      const bad = [];
+      for (const sel of [".state", ".group", ".for", ".since", ".target", ".note"]) {
+        const cell = row.querySelector(sel);
+        if (!cell) continue;
+        if (!within(cell.getBoundingClientRect(), box) || cell.scrollWidth > cell.clientWidth) bad.push(sel);
+        if (sel === ".target") continue;
+        const range = document.createRange();
+        range.selectNodeContents(sel === ".for" ? cell.querySelector("[aria-hidden]") : cell);
+        if (!within(range.getBoundingClientRect(), box)) bad.push(sel + " text");
+      }
+      return bad;
+    });
+    expect(outside).toEqual([]);
+  }
+
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  await expect(nav.locator(".nav-count")).toHaveText("2");
+  const navOutside = await nav.evaluate((el) => {
+    const width = document.documentElement.clientWidth;
+    return [...el.querySelectorAll("a, .nav-count")]
+      .filter((n) => {
+        const r = n.getBoundingClientRect();
+        return r.left < 0 || r.right > width || n.scrollWidth > n.clientWidth;
+      })
+      .map((n) => n.textContent);
+  });
+  expect(navOutside).toEqual([]);
+});
