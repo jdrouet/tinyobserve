@@ -25,7 +25,11 @@ const announcerWithoutStyle = {
   },
 };
 
+const KIT_CLIENT = "/@sveltejs/kit/src/runtime/client/";
+const KIT_CLIENT_RE = KIT_CLIENT.replace(/[/.]/g, "\\$&");
+
 // Lists each client JS chunk with its module ids and CSS, outside build/, for first-load.js to prove the Metrics, Traces and Dashboards code stays out of the first load.
+// Also fails the build if start.js imports more than the payload and preload chunks (ADR 0038).
 const clientChunks = {
   name: "client-chunks",
   apply: "build",
@@ -34,11 +38,14 @@ const clientChunks = {
     const chunks = Object.values(bundle)
       .filter((item) => item.type === "chunk")
       .map((chunk) => ({ file: chunk.fileName, modules: chunk.moduleIds, css: [...(chunk.viteMetadata?.importedCss ?? [])] }));
-    const start = Object.values(bundle).find((c) => c.type === "chunk" && c.facadeModuleId?.endsWith("/@sveltejs/kit/src/runtime/client/entry.js"));
+    const start = Object.values(bundle).find((c) => c.type === "chunk" && c.facadeModuleId?.endsWith(`${KIT_CLIENT}entry.js`));
     if (!start) throw new Error("start.js must import only the payload and preload chunks: start chunk not found");
-    for (const file of start.imports)
-      if (!bundle[file].moduleIds.every((id) => /\/runtime\/client\/payload\.js$|preload-helper/.test(id)))
-        throw new Error("start.js must import only the payload and preload chunks");
+    const allowed = new RegExp(`${KIT_CLIENT_RE}payload\\.js$|vite/preload-helper`);
+    for (const file of start.imports) {
+      const { moduleIds } = bundle[file];
+      if (!moduleIds.every((id) => allowed.test(id)))
+        throw new Error(`start.js must import only the payload and preload chunks: ${file} holds ${moduleIds.join(", ")}`);
+    }
     mkdirSync(".svelte-kit/output", { recursive: true });
     writeFileSync(".svelte-kit/output/client-chunks.json", JSON.stringify(chunks));
   },
@@ -88,7 +95,7 @@ export default defineConfig({
             // preload chunks: Kit reads the payload when its runtime evaluates.
             codeSplitting: {
               groups: [
-                { name: "payload", test: /\/@sveltejs\/kit\/src\/runtime\/client\/payload\.js$/, priority: 2 },
+                { name: "payload", test: new RegExp(`${KIT_CLIENT_RE}payload\\.js$`), priority: 2 },
                 {
                   name: "shared",
                   priority: 1,
