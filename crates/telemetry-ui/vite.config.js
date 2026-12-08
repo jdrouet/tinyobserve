@@ -38,8 +38,38 @@ const clientChunks = {
   },
 };
 
+// Short scope classes (ADR 0038), hashed from the source path so an id changes only when a styled file is added or renamed.
+const scopes = new Map();
+const cssHash = ({ hash, filename }) => {
+  const id = `_${hash(filename.slice(filename.lastIndexOf("src/"))).slice(-2)}`;
+  if ((scopes.get(id) ?? filename) !== filename) throw new Error(`two components share the CSS scope ${id}: lengthen it`);
+  scopes.set(id, filename);
+  return id;
+};
+
+// Drops uPlot statics the app never calls so they are tree-shaken (ADR 0038). Fails the build if uPlot changes them.
+const UPLOT_UNUSED = ["uPlot.join = join;", "(paths.stepped = stepped);", "(paths.bars    = bars);", "(paths.spline  = monotoneCubic);"];
+let uplotDone = false;
+const uplotTrimmed = {
+  name: "uplot-trimmed",
+  apply: "build",
+  applyToEnvironment: (environment) => environment.name === "client",
+  buildStart() {
+    uplotDone = false;
+  },
+  transform(code, id) {
+    if (!id.endsWith("/node_modules/uplot/dist/uPlot.esm.js")) return;
+    for (const line of UPLOT_UNUSED) if (code.split(line).length !== 2) throw new Error(`uPlot: ${line} not found once`);
+    uplotDone = true;
+    return UPLOT_UNUSED.reduce((out, line) => out.replace(line, ""), code);
+  },
+  buildEnd() {
+    if (!uplotDone) throw new Error("uPlot was not trimmed");
+  },
+};
+
 export default defineConfig({
-  plugins: [announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }) })],
+  plugins: [uplotTrimmed, announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }), compilerOptions: { discloseVersion: false, cssHash } })],
   // The CSP allows no data: URLs, so no asset may be inlined.
   build: { assetsInlineLimit: 0 },
 });
