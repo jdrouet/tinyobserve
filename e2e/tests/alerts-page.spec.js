@@ -427,7 +427,7 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   await notice("Aggregation Sum.");
 });
 
-test("An Alert row opened in a new tab or copied from the menu ends its range at the open time", async ({ page, browserName }) => {
+test("An Alert row opened in a new tab, or whose context menu opens, ends its range at the open time", async ({ page, browserName }) => {
   const now = Date.now();
   const m = 60_000;
   const pressed = now + 5 * m;
