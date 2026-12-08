@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { relative } from "node:path";
 import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
@@ -41,8 +42,7 @@ const clientChunks = {
 // Short scope classes (ADR 0038), hashed from the source path so an id changes only when a styled file is added or renamed.
 const scopes = new Map();
 const cssHash = ({ hash, filename }) => {
-  const at = filename.lastIndexOf("src/");
-  const id = `_${hash(at < 0 ? filename : filename.slice(at)).slice(-2)}`;
+  const id = `_${hash(relative(import.meta.dirname, filename)).slice(-2)}`;
   if ((scopes.get(id) ?? filename) !== filename) throw new Error(`two components share the CSS scope ${id}: lengthen it`);
   scopes.set(id, filename);
   return id;
@@ -78,8 +78,8 @@ export default defineConfig({
       build: {
         rolldownOptions: {
           output: {
-            // Only modules on the first load go in, never route pages or code for lazy pages: the e2e tests find chunks by their text
-            // and the OWNED check in first-load.js rejects lazy code on the first load (ADR 0038).
+            // svelte and clsx go in whole, app modules only if on the first load. Never route pages or lazy-only code: e2e finds chunks by
+            // their text, and the OWNED check catches only the modules it lists (ADR 0038).
             codeSplitting: {
               groups: [
                 {
