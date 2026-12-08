@@ -7,7 +7,6 @@
     counts,
     groupText,
     loadAlerts,
-    needAttention,
     okAlerts,
     openAlerts,
     settings,
@@ -15,6 +14,7 @@
     spoken,
   } from "../../lib/alerts.js";
   import { NETWORK_ERROR, TZ, exactKeys, failure, local, millis } from "../../lib/logs.js";
+  import { attentionText, nav, needAttention } from "../../lib/session.svelte.js";
 
   const STATES = {
     firing: ["error", "FIRING"],
@@ -35,7 +35,7 @@
 
   function summary(list) {
     const n = needAttention(list);
-    const need = n === 0 ? "No Alert needs attention" : n === 1 ? "1 Alert needs attention" : `${n} Alerts need attention`;
+    const need = n === 0 ? "No Alert needs attention" : attentionText(n);
     return `Checked at ${local(checkedAt).slice(11)}. ${need}. Times are in ${TZ}.`;
   }
 
@@ -52,6 +52,7 @@
     } catch {
       if (!mine.signal.aborted) {
         failed = NETWORK_ERROR;
+        nav.attention = 0;
         status = prev;
         busy = false;
       }
@@ -60,10 +61,12 @@
     if (!result) return;
     if (result.error) {
       failed = failure(result.error, "alert listing");
+      nav.attention = 0;
       status = prev;
     } else {
       for (const m of result.data.monitors) exactKeys(m.query.attributes);
       monitors = sortMonitors(result.data.monitors);
+      nav.attention = needAttention(monitors);
       checkedAt = Date.now();
       failed = "";
       status = summary(monitors);

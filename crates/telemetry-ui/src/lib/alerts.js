@@ -5,9 +5,6 @@ import { request } from "./session.svelte.js";
 
 export const loadAlerts = (signal) => request("/api/alerts", "{}", signal);
 
-export const needAttention = (monitors) =>
-  monitors.reduce((n, m) => n + m.alerts.filter((a) => a.state !== "ok").length, 0);
-
 const rank = (m) => (m.alerts.some((a) => a.state === "firing") ? 0 : m.alerts.some((a) => a.state === "no_data") ? 1 : 2);
 
 function newest(a, b) {
