@@ -5,6 +5,9 @@ import { request } from "./session.svelte.js";
 
 export const loadAlerts = (signal) => request("/api/alerts", "{}", signal);
 
+// History entry of the Alerts page to the Alert row opened from it, so Back can refocus that row.
+export const opened = new Map();
+
 const rank = (m) => (m.alerts.some((a) => a.state === "firing") ? 0 : m.alerts.some((a) => a.state === "no_data") ? 1 : 2);
 
 function newest(a, b) {

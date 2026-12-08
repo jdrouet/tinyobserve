@@ -427,6 +427,135 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   await notice("Aggregation Sum.");
 });
 
+const hosts = (state, names) =>
+  names.map((host, i) => ({
+    group: JSON.stringify({ host: { s: host } }),
+    state,
+    since_unix_nano: String(BigInt(Date.now() - (i + 1) * 60_000) * 1000000n),
+    notification_failed: false,
+  }));
+const h1 = (page, name) => page.getByRole("heading", { level: 1, name, exact: true });
+const rowFor = (scope, host) => scope.getByRole("link", { name: new RegExp(`host=${host}\\b`) });
+const alertsLoaded = async (page, rows) => {
+  await expect(page.getByRole("status")).toContainText("Checked at");
+  await expect(page.getByRole("link", { name: /^(FIRING|OK|NO DATA)/ })).toHaveCount(rows);
+};
+
+test("Back from an Alert row puts focus back on that row", async ({ page }) => {
+  let body = serve([monitor("m-two", metricQuery("e2e.alert.two"), hosts("firing", ["a", "b"]))]);
+  let hold = null;
+  let arrived = false;
+  await page.route("**/api/alerts", async (route) => {
+    const from = new URL((await route.request().allHeaders()).referer ?? "http://x/").pathname;
+    if (hold && from === "/alerts") {
+      arrived = true;
+      await hold;
+    }
+    await route.fulfill({ body, contentType: "application/json" });
+  });
+  await page.route("**/api/metrics/**", (route) =>
+    route.fulfill({ json: { timestamps_unix_nano: [], groups: [], metrics: [], truncated: false, series: 0, tags: [] } }),
+  );
+  await signIn(page, "/alerts");
+  const section = block(page, "m-two");
+  await expect(section.getByRole("listitem")).toHaveCount(2);
+  const second = rowFor(section, "b");
+  const openSecond = async () => {
+    await second.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/metrics\?/);
+    await expect(h1(page, "Metrics")).toBeVisible();
+  };
+
+  await openSecond();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await expect(second).toBeFocused();
+
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  await expect(h1(page, "Metrics")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await alertsLoaded(page, 2);
+  await expect(page.locator("body")).toBeFocused();
+
+  await openSecond();
+  let release;
+  hold = new Promise((resolve) => (release = resolve));
+  await page.goBack();
+  await expect.poll(() => arrived).toBe(true);
+  const refresh = page.getByRole("button", { name: /^Refresh/ });
+  await refresh.focus();
+  await expect(refresh).toBeFocused();
+  hold = null;
+  release();
+  await alertsLoaded(page, 2);
+  await expect(refresh).toBeFocused();
+
+  await openSecond();
+  body = serve([monitor("m-two", metricQuery("e2e.alert.two"), hosts("firing", ["a"]))]);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await alertsLoaded(page, 1);
+  await expect(page.locator("body")).toBeFocused();
+});
+
+test("Back from an OK row reopens the fold and focuses that row", async ({ page }) => {
+  const body = serve([monitor("m-logs-ok", { signal: "logs", attributes: {}, by: ["host"], step_secs: 60 }, hosts("ok", ["a", "b"]))]);
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.route("**/api/logs/**", (route) => route.fulfill({ json: { logs: [], next_cursor: null } }));
+  await signIn(page, "/alerts");
+  const section = block(page, "m-logs-ok");
+  await section.locator("summary").click();
+  const second = rowFor(section, "b");
+  await second.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/\?/);
+  await expect(h1(page, "Logs")).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await expect(section.locator("details[open]")).toHaveCount(1);
+  await expect(second).toBeFocused();
+});
+
+test("Back after a nav link superseded the Alert row leaves focus alone", async ({ page }) => {
+  const body = serve([monitor("m-two", metricQuery("e2e.alert.two"), hosts("firing", ["a", "b"]))]);
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.route("**/api/metrics/**", (route) =>
+    route.fulfill({ json: { timestamps_unix_nano: [], groups: [], metrics: [], truncated: false, series: 0, tags: [] } }),
+  );
+  let hold = null;
+  let held = 0;
+  await page.route("**/_app/immutable/**/*.js", async (route) => {
+    if (hold) {
+      held++;
+      await hold;
+    }
+    await route.continue();
+  });
+  await signIn(page, "/alerts");
+  await alertsLoaded(page, 2);
+
+  let release;
+  hold = new Promise((resolve) => (release = resolve));
+  const second = rowFor(block(page, "m-two"), "b");
+  await second.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => held).toBeGreaterThan(0);
+  await expect(page).toHaveURL(/\/alerts$/);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  hold = null;
+  release();
+  await expect(h1(page, "Metrics")).toBeVisible();
+  await expect(page).toHaveURL(/\/metrics$/);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await alertsLoaded(page, 2);
+  await expect(page.locator("body")).toBeFocused();
+});
+
 const navLink = (page) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ });
 const badge = (page) => page.locator(".nav-count");
 const isAlerts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/alerts";
