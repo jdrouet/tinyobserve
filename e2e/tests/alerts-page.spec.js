@@ -19,6 +19,7 @@ const localIso = async (page, ms) => (await localText(page, ms)).replace(" ", "T
 const param = (page, key) => new URL(page.url()).searchParams.get(key);
 const field = (page, id) => page.locator("#" + id);
 const OPENED = "Opened from an Alert. This page cannot show: ";
+const said = (page, panel) => page.getByRole("region", { name: panel }).getByRole("status");
 
 const metricQuery = (metric, by = [], attributes = {}) => ({
   signal: "metrics",
@@ -109,7 +110,7 @@ test("Alerts page lists the seeded Monitors, attention first", async ({ page, re
   await expect(field(page, "name")).toHaveValue("e2e.no.such.metric");
   await expect(field(page, "agg")).toHaveValue("avg");
   await expect(field(page, "step")).toHaveValue("0");
-  await expect(page.getByText(OPENED + "Step 5 s.")).toBeVisible();
+  await expect(page.locator("p.notice", { hasText: OPENED + "Step 5 s." })).toBeVisible();
   await expect.poll(() => param(page, "from")).toBe(await localIso(page, since - 30 * 60_000));
   await page.goBack();
   await expect(page).toHaveURL(/\/alerts$/);
@@ -387,7 +388,7 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
     await page.goBack();
     await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).toBeVisible();
   };
-  const notice = (text) => expect(page.getByText(OPENED + text)).toBeVisible();
+  const notice = (text) => expect(page.locator("p.notice", { hasText: OPENED + text })).toBeVisible();
 
   const cpu = block(page, "m-cpu").getByRole("link", { name: /^FIRING host=123.* Open in Metrics$/ });
   await page.clock.setFixedTime(click);
@@ -401,6 +402,7 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   await expect.poll(() => param(page, "from")).toBe(await localIso(page, now - 42 * m));
   await expect.poll(() => param(page, "to")).toBe(await localIso(page, click));
   await expect(page.getByText(OPENED)).toHaveCount(0);
+  await expect.soft(said(page, "Chart")).toHaveText("No data found.");
   await back();
 
   const logs = block(page, "m-logs");
@@ -410,6 +412,7 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   await expect(field(page, "text")).toHaveValue("timeout");
   await expect(field(page, "attributes")).toHaveValue("order.id=9007199254740993\nservice.name=api");
   await notice("pod=(none).");
+  await expect.soft(said(page, "Results")).toHaveText("No logs found. " + OPENED + "pod=(none).");
   await back();
 
   await logs.locator("summary").click();
@@ -419,12 +422,14 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   const floor = await localIso(page, later - 31 * 24 * 60 * m);
   await expect.poll(() => param(page, "from")).toBe(floor);
   await notice(`data before ${floor.replace("T", " ")}.`);
+  await expect.soft(said(page, "Results")).toHaveText(`No logs found. ${OPENED}data before ${floor.replace("T", " ")}.`);
   await back();
 
   await page.clock.setFixedTime(click);
   await block(page, "m-count").getByRole("link", { name: /Open in Metrics$/ }).click();
   await expect(field(page, "agg")).toHaveValue("rate");
   await notice("Aggregation Sum.");
+  await expect.soft(said(page, "Chart")).toHaveText("No data found. " + OPENED + "Aggregation Sum.");
 });
 
 const navLink = (page) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ });
