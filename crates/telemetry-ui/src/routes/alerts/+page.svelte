@@ -1,6 +1,7 @@
 <script>
   import { onDestroy, onMount, tick } from "svelte";
   import {
+    alertHref,
     compact,
     condition,
     counts,
@@ -74,11 +75,11 @@
 
 <svelte:head><title>Alerts · tinyobserve</title></svelte:head>
 
-{#snippet row(a)}
+{#snippet row(m, a)}
   {@const [tone, word] = STATES[a.state]}
   {@const since = millis(a.since_unix_nano)}
   <li>
-    <div class="alert-row">
+    <a class="alert-row" href={alertHref(m, a, checkedAt)} onclick={(e) => (e.currentTarget.href = alertHref(m, a, Date.now()))}>
       <span class="sev sev-{tone} state">{word}</span>
       <span class="group">{groupText(a.group)}</span>
       <span class="for"
@@ -90,7 +91,8 @@
       {#if a.notification_failed}
         <span class="sev sev-warn note">Notification failed</span>
       {/if}
-    </div>
+      <span class="target"><span class="visually-hidden">Open in </span>{m.query.signal === "metrics" ? "Metrics" : "Logs"}</span>
+    </a>
   </li>
 {/snippet}
 
@@ -129,7 +131,7 @@
         {#if open.length}
           <ol>
             {#each open as a}
-              {@render row(a)}
+              {@render row(m, a)}
             {/each}
           </ol>
         {/if}
@@ -138,7 +140,7 @@
             <summary>{ok.length} OK</summary>
             <ol>
               {#each ok as a}
-                {@render row(a)}
+                {@render row(m, a)}
               {/each}
             </ol>
           </details>
@@ -219,11 +221,28 @@
     grid-template-columns: auto 1fr auto;
     grid-template-areas:
       "state for since"
-      "group group group";
+      "group group target";
     column-gap: var(--space-2);
     align-items: center;
     min-height: var(--row-h);
     padding: var(--space-1) var(--space-2);
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .alert-row:hover {
+    background: var(--color-surface);
+  }
+
+  .alert-row:focus-visible {
+    outline-offset: calc(-1 * var(--focus-width));
+  }
+
+  .target {
+    grid-area: target;
+    justify-self: end;
+    font-size: var(--text-sm);
+    text-decoration: underline;
   }
 
   .group,
@@ -257,8 +276,8 @@
 
   @media (min-width: 60rem) {
     .alert-row {
-      grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch;
-      grid-template-areas: "state group for since";
+      grid-template-columns: calc(var(--dot-size) + var(--space-2) + 7ch) minmax(0, 1fr) 7ch 19ch 8ch;
+      grid-template-areas: "state group for since target";
       padding-block: 0;
     }
 

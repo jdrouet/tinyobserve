@@ -36,6 +36,7 @@
   let cursor = $state(null);
   let status = $state("Searching…");
   let empty = $state("");
+  let missing = $state(null);
   let error = $state("");
   let moreError = $state("");
   let loading = $state(false);
@@ -78,6 +79,7 @@
 
   function load(search, navigation) {
     written = search;
+    missing = new URLSearchParams(search).get("missing");
     form = takeResume() ?? readUrl(search);
     phoneOpen = activeCount(form) > 0;
     begin(form, navigation);
@@ -204,6 +206,7 @@
   novalidate
   onsubmit={(event) => {
     event.preventDefault();
+    missing = null;
     begin(form);
   }}
 >
@@ -295,6 +298,9 @@
 
     <section class="panel rows-panel" aria-label="Results">
       <p class="status" role="status">{status}</p>
+      {#if missing}
+        <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
+      {/if}
       <div class="rows-scroll">
         {#if rows.length}
           <div class="rows-head" aria-hidden="true">
@@ -438,6 +444,10 @@
   .rows-head {
     column-gap: var(--space-2);
     font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
+  }
+
+  .rows-panel > .notice {
+    margin-block: var(--space-2) 0;
   }
 
   .rows-scroll > .notice,

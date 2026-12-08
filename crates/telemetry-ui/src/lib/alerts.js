@@ -1,4 +1,6 @@
-import { exact, parseExact } from "./logs.js";
+import { attrLine, logsHref } from "./dashboards.js";
+import { DEFAULTS, exact, local, millis, parseAttrs, parseExact, snapshot } from "./logs.js";
+import { STEP_OPTIONS, buildQuery } from "./metrics.js";
 import { request } from "./session.svelte.js";
 
 export const loadAlerts = (signal) => request("/api/alerts", "{}", signal);
@@ -41,6 +43,12 @@ export function settings(m) {
   return `Every ${m.interval_secs} s · Step ${m.query.step_secs} s${noData} · ${notifies}`;
 }
 
+function double(v) {
+  const view = new DataView(new ArrayBuffer(8));
+  view.setBigUint64(0, BigInt("0x" + v));
+  return view.getFloat64(0);
+}
+
 function text(t) {
   if (t === null) return "(none)";
   const [tag, v] = Object.entries(t)[0];
@@ -48,11 +56,7 @@ function text(t) {
     exact(t, "i");
     return String(t.i);
   }
-  if (tag === "d") {
-    const view = new DataView(new ArrayBuffer(8));
-    view.setBigUint64(0, BigInt("0x" + v));
-    return String(view.getFloat64(0));
-  }
+  if (tag === "d") return String(double(v));
   if (tag === "empty") return "";
   if (tag === "a") return `[${v.map(text).join(", ")}]`;
   if (tag === "kv") return `{${v.map(([k, x]) => `${k}=${text(x)}`).join(", ")}}`;
@@ -62,6 +66,77 @@ function text(t) {
 export function groupText(group) {
   const pairs = Object.entries(parseExact(group));
   return pairs.length ? pairs.map(([k, t]) => `${k}=${text(t)}`).join(", ") : "All data";
+}
+
+// The value an attribute line can carry, or undefined when the group label has none.
+function scalar(t) {
+  if (t === null) return undefined;
+  const [tag, v] = Object.entries(t)[0];
+  if (tag === "s" || tag === "bool") return v;
+  if (tag === "i") return (exact(t, "i"), BigInt(t.i));
+  if (tag === "d") return Number.isFinite(double(v)) ? double(v) : undefined;
+  return undefined;
+}
+
+const DAY = 86400000;
+
+// The Logs or Metrics link for an Alert. `missing` always ends the query: empty means "opened from an Alert".
+export function alertHref(m, a, now) {
+  const q = m.query;
+  const items = [];
+  const attributes = { ...q.attributes };
+  for (const [key, t] of Object.entries(parseExact(a.group))) {
+    const v = scalar(t);
+    if (v === undefined) items.push(`${key}=${text(t)}`);
+    else attributes[key] = v;
+  }
+  for (const [key, v] of Object.entries(attributes)) {
+    const line = attrLine(key, v);
+    if (line.includes("\n") || parseAttrs(line).attrs?.[key] !== v) {
+      items.push(`${key}=${v}`);
+      delete attributes[key];
+    }
+  }
+  const wanted = Math.min(millis(a.since_unix_nano), now) - 30 * 60000;
+  const from = Math.max(wanted, now - 31 * DAY);
+  if (from > wanted) items.push(`data before ${local(from).replace("T", " ")}`);
+  const range = { ...DEFAULTS, range: "custom", from: local(from), to: local(now) };
+  let base;
+  if (q.signal !== "metrics") {
+    base = logsHref(range, { ...q, attributes });
+  } else {
+    const quantile = typeof q.aggregation === "object";
+    const form = {
+      ...range,
+      attributes: Object.entries(attributes).map(([k, v]) => attrLine(k, v)).join("\n"),
+      name: q.metric,
+      agg: quantile ? "quantile" : q.aggregation,
+      quantile: quantile ? String(q.aggregation.quantile) : "",
+      step: STEP_OPTIONS.some(([s]) => s === q.step_secs) ? String(q.step_secs) : "0",
+      by: "",
+    };
+    const stepItem = `Step ${q.step_secs} s`;
+    if (form.step === "0") items.push(stepItem);
+    let built = buildQuery(form, now);
+    if (built.errors?.step && form.step !== "0") {
+      form.step = "0";
+      items.push(stepItem);
+      built = buildQuery(form, now);
+    }
+    if (built.errors) {
+      const label = (key) => (key === "name" ? `Metric "${q.metric}"` : key === "from" || key === "to" ? "Range" : key);
+      items.push(...new Set(Object.keys(built.errors).map(label)));
+      const params = snapshot(form);
+      params.set("name", form.name);
+      params.set("agg", form.agg);
+      if (quantile) params.set("quantile", form.quantile);
+      if (form.step !== "0") params.set("step", form.step);
+      base = "/metrics?" + params;
+    } else {
+      base = "/metrics?" + built.params;
+    }
+  }
+  return `${base}&${new URLSearchParams({ missing: items.join("; ") })}`;
 }
 
 const unit = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
