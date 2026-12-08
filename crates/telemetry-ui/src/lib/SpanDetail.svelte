@@ -61,7 +61,7 @@
       {/each}
     </ol>
   {:else}
-    <p class="none">None</p>
+    <p class="muted">None</p>
   {/if}
   <h3>Links ({span.links.length})</h3>
   {#if span.links.length}
@@ -77,7 +77,7 @@
       {/each}
     </ol>
   {:else}
-    <p class="none">None</p>
+    <p class="muted">None</p>
   {/if}
 </section>
 
@@ -102,10 +102,6 @@
 
   .span-detail > .button {
     margin-block-start: var(--space-2);
-  }
-
-  .none {
-    color: var(--color-text-muted);
   }
 
   ol {

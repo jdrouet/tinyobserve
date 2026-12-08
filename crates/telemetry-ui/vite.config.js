@@ -40,7 +40,7 @@ const clientChunks = {
       .map((chunk) => ({ file: chunk.fileName, modules: chunk.moduleIds, css: [...(chunk.viteMetadata?.importedCss ?? [])] }));
     const start = Object.values(bundle).find((c) => c.type === "chunk" && c.facadeModuleId?.endsWith(`${KIT_CLIENT}entry.js`));
     if (!start) throw new Error("start.js must import only the payload and preload chunks: start chunk not found");
-    const allowed = new RegExp(`${KIT_CLIENT_RE}payload\\.js$|vite/preload-helper`);
+    const allowed = new RegExp(`${KIT_CLIENT_RE}payload\\.js$|vite\\/preload-helper\\.js$`);
     for (const file of start.imports) {
       const { moduleIds } = bundle[file];
       if (!moduleIds.every((id) => allowed.test(id)))
