@@ -38,6 +38,7 @@
     return `Checked at ${local(checkedAt).slice(11)}. ${need}. Times are in ${TZ}.`;
   }
 
+  // `retry` is the Try again button; the heading takes focus only if the button still holds it.
   async function load(retry) {
     if (busy) return;
     busy = true;
@@ -65,7 +66,7 @@
       checkedAt = Date.now();
       failed = "";
       status = summary(monitors);
-      if (retry) tick().then(() => heading?.focus());
+      if (retry && document.activeElement === retry) tick().then(() => heading?.focus());
     }
     busy = false;
   }
@@ -106,7 +107,7 @@
   <div class="error-panel" role="alert">
     <h2>Error: Alerts could not be loaded.</h2>
     <p>{failed}</p>
-    <button type="button" class="button" onclick={() => load(true)}>Try again</button>
+    <button type="button" class="button" onclick={(e) => load(e.currentTarget)}>Try again</button>
   </div>
 {/if}
 
