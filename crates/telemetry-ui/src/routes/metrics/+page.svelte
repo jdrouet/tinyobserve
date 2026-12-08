@@ -304,10 +304,14 @@
     };
   }
 
-  function ask() {
-    missing = null;
+  function retry() {
     token = undefined;
     start();
+  }
+
+  function ask() {
+    missing = null;
+    retry();
   }
 
   function edited({ target }) {
@@ -525,7 +529,7 @@
     <div class="error-panel" role="alert">
       <h2 tabindex="-1" bind:this={errorHeading}>Can't load the chart</h2>
       <p>{failed}</p>
-      <button type="button" class="button" onclick={ask}>Try again</button>
+      <button type="button" class="button" onclick={retry}>Try again</button>
     </div>
   {/if}
   <div class="chart-region" aria-busy={busy ? "true" : undefined}>
