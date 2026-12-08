@@ -32,8 +32,19 @@ use crate::{
 
 const MAX_IN_FLIGHT: usize = 4;
 const JSON: &str = "application/json";
-const ASSET_CSP: &str =
-    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+fn asset_csp(script_hashes: &str) -> HeaderValue {
+    let tail = "frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    let sources = if script_hashes.is_empty() {
+        String::new()
+    } else {
+        format!(" {script_hashes}")
+    };
+    HeaderValue::from_str(&format!(
+        "default-src 'self'; script-src 'self'{sources}; {tail}"
+    ))
+    .expect("CSP hash sources are base64 in quotes")
+}
 
 mod mcp;
 
@@ -44,6 +55,7 @@ struct State<S> {
     search: Search<S>,
     permits: Arc<Semaphore>,
     assets: Option<Assets>,
+    asset_csp: HeaderValue,
     dashboards: Receiver<Vec<Dashboard>>,
 }
 
@@ -91,6 +103,7 @@ pub async fn run<S: LogStore + MetricStore + TraceStore + 'static, L: Alerts>(
         config,
         search,
         permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+        asset_csp: asset_csp(assets.map_or("", |a| a.script_hashes)),
         assets,
         dashboards,
     });
@@ -138,9 +151,9 @@ async fn handle<S: LogStore + MetricStore + TraceStore, L: Alerts>(
         "/mcp" => mcp::handle(state, alerts, request).await,
         _ => {
             if request.method() == Method::GET
-                && let Some((body, content_type)) = state.assets.and_then(|lookup| lookup(path))
+                && let Some((body, content_type)) = state.assets.and_then(|a| (a.lookup)(path))
             {
-                return asset_reply(body, content_type);
+                return asset_reply(body, content_type, &state.asset_csp);
             }
             return error(StatusCode::NOT_FOUND, "unknown path");
         }
@@ -190,9 +203,17 @@ async fn session<S>(state: &State<S>, request: Request<Incoming>) -> Reply {
         .get("x-forwarded-proto")
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"https"));
     match *request.method() {
+        Method::GET => {
+            let body: &[u8] = if authorized(state, &request) {
+                br#"{"signed_in":true}"#
+            } else {
+                br#"{"signed_in":false}"#
+            };
+            json(StatusCode::OK, body.to_vec())
+        }
         Method::DELETE => no_content(&session::clear_cookie(secure)),
         Method::POST => login(state, request, secure).await,
-        _ => method_not_allowed("POST, DELETE", "use POST or DELETE"),
+        _ => method_not_allowed("GET, POST, DELETE", "use GET, POST or DELETE"),
     }
 }
 
@@ -513,12 +534,12 @@ fn no_content(cookie: &str) -> Reply {
     response
 }
 
-fn asset_reply(body: &'static [u8], content_type: &'static str) -> Reply {
+fn asset_reply(body: &'static [u8], content_type: &'static str, csp: &HeaderValue) -> Reply {
     let mut response = Response::new(Full::new(Bytes::from_static(body)));
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ASSET_CSP));
+    headers.insert(CONTENT_SECURITY_POLICY, csp.clone());
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response
 }
@@ -565,6 +586,18 @@ fn unauthorized() -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_csp_allows_the_hashed_script_only() {
+        assert_eq!(
+            asset_csp("'sha256-abc='"),
+            "default-src 'self'; script-src 'self' 'sha256-abc='; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        );
+        assert_eq!(
+            asset_csp(""),
+            "default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        );
+    }
 
     #[test]
     fn accept_backs_off_then_recovers() {

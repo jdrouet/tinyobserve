@@ -1,5 +1,9 @@
 # The web UI signs in with an HttpOnly cookie that carries the API token, protected by SameSite and a JSON content type
 
+Amended by ADR 0033: the asset CSP adds `script-src 'self'` with the hash of SvelteKit's inline bootstrap script, and the no-HTML-sink rule applies to the Svelte sources, not the compiled runtime.
+
+Amended by ADR 0034: `GET /api/session` reads the cookie or Bearer header with the same check and answers 200 with whether the browser is signed in. It changes no state, so it needs no JSON content type.
+
 The API listener serves the web UI and keeps the cookie that signs a browser in. There is no session store: the cookie is the token. CSRF is stopped by `SameSite=Strict` and by requiring `Content-Type: application/json` on the endpoints that read the cookie.
 
 1. **Serving the UI.** The API listener serves the assets from a lookup function that the binary injects (see ADR 0003). The UI is the cargo feature `ui`, on by default. `telemetry-api` never depends on `telemetry-ui`. Assets are an exact allowlist of paths and need no auth.

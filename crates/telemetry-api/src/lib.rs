@@ -28,8 +28,18 @@ pub(crate) enum BadRequest {
 }
 pub use server::{run, serve};
 
-/// Looks up a static asset by exact path: its body and content type.
-pub type Assets = fn(&str) -> Option<(&'static [u8], &'static str)>;
+/// An asset's body and content type.
+pub type Asset = (&'static [u8], &'static str);
+
+/// The static assets of the web UI.
+#[derive(Clone, Copy)]
+pub struct Assets {
+    /// Looks up an asset by exact path: its body and content type.
+    pub lookup: fn(&str) -> Option<Asset>,
+    /// CSP `script-src` sources for the UI's inline scripts, such as `'sha256-...'`.
+    /// Empty allows none.
+    pub script_hashes: &'static str,
+}
 
 /// Why listing the Alert states failed.
 #[derive(Debug, thiserror::Error)]

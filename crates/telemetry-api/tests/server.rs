@@ -474,7 +474,10 @@ fn serves_an_asset_without_auth() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     let response = exchange(addr, "GET", "/", &[], b"");
@@ -486,11 +489,11 @@ fn serves_an_asset_without_auth() {
     );
     assert_eq!(response.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(response.header("cache-control"), Some("no-cache"));
-    assert!(
-        response
-            .header("content-security-policy")
-            .unwrap()
-            .contains("default-src 'self'")
+    assert_eq!(
+        response.header("content-security-policy"),
+        Some(
+            "default-src 'self'; script-src 'self' 'sha256-abc='; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
     );
 }
 
@@ -499,7 +502,10 @@ fn unknown_asset_path_is_404() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     let response = exchange(addr, "GET", "/missing", &[], b"");
@@ -520,7 +526,10 @@ fn only_get_serves_assets() {
     let addr = start_with(
         LONG_TIMEOUT_SECS,
         LONG_TIMEOUT_SECS,
-        Some(fake_asset),
+        Some(Assets {
+            lookup: fake_asset,
+            script_hashes: "'sha256-abc='",
+        }),
         FakeAlerts(Ok(NO_ALERTS.to_vec())),
     );
     for method in ["POST", "HEAD", "DELETE"] {
@@ -823,12 +832,61 @@ fn login_body_is_limited() {
 }
 
 #[test]
-fn session_only_allows_post_and_delete() {
+fn session_allows_only_get_post_and_delete() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
-    for method in ["GET", "PUT", "OPTIONS"] {
+    for method in ["PUT", "PATCH", "OPTIONS"] {
         let response = exchange(addr, method, "/api/session", &[], b"");
         assert_eq!(response.status, 405, "{method}");
-        assert_eq!(response.header("allow"), Some("POST, DELETE"), "{method}");
+        assert_eq!(
+            response.header("allow"),
+            Some("GET, POST, DELETE"),
+            "{method}"
+        );
+    }
+}
+
+fn session_get(addr: SocketAddr, headers: &[(&str, &str)]) -> Response {
+    exchange(addr, "GET", "/api/session", headers, b"")
+}
+
+#[test]
+fn get_session_says_whether_the_browser_is_signed_in() {
+    let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
+    let good = session_cookie(&login(addr, "secret"));
+    let other = session_cookie(&login(addr, "other"));
+    let twice = format!("{good}; {good}");
+    let bearer_wrong = ("authorization", "Bearer wrong");
+    let cases: Vec<(Vec<(&str, &str)>, bool)> = vec![
+        (vec![("cookie", &good)], true),
+        (vec![("cookie", &other)], true),
+        (vec![AUTH], true),
+        (vec![], false),
+        (vec![bearer_wrong], false),
+        (vec![("cookie", "tinyobserve_session=77726f6e67")], false),
+        (vec![("cookie", "tinyobserve_session=zz")], false),
+        (vec![("cookie", "tinyobserve_session=abc")], false),
+        (vec![("cookie", "tinyobserve_session=")], false),
+        (
+            vec![("cookie", "tinyobserve_session=72656d6f766564")],
+            false,
+        ),
+        (vec![("cookie", &twice)], false),
+        (vec![("cookie", &good), ("cookie", &good)], false),
+        (vec![AUTH, ("cookie", "tinyobserve_session=zz")], true),
+        (vec![bearer_wrong, ("cookie", &good)], true),
+    ];
+    for (headers, signed_in) in cases {
+        let response = session_get(addr, &headers);
+        assert_eq!(
+            response.json(),
+            serde_json::json!({ "signed_in": signed_in }),
+            "{headers:?}"
+        );
+        assert_eq!(response.status, 200, "{headers:?}");
+        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.header("set-cookie"), None);
+        assert_eq!(response.header("www-authenticate"), None);
     }
 }
 
@@ -933,6 +991,8 @@ fn search_and_session_replies_are_not_cached() {
         login(addr, "secret"),
         login(addr, "wrong"),
         exchange(addr, "DELETE", "/api/session", &[], b""),
+        session_get(addr, &[AUTH]),
+        session_get(addr, &[]),
     ];
     for response in replies {
         assert_eq!(response.header("cache-control"), Some("no-store"));

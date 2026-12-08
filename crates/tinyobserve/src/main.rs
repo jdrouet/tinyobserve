@@ -399,7 +399,10 @@ async fn enforce_cap<S: PartitionStore, D: DiskSpace>(cap: &DiskCap<S, D>, was_f
 
 #[cfg(feature = "ui")]
 fn assets() -> Option<tinyobserve_telemetry_api::Assets> {
-    Some(tinyobserve_telemetry_ui::asset)
+    Some(tinyobserve_telemetry_api::Assets {
+        lookup: tinyobserve_telemetry_ui::asset,
+        script_hashes: tinyobserve_telemetry_ui::script_hashes(),
+    })
 }
 
 #[cfg(not(feature = "ui"))]

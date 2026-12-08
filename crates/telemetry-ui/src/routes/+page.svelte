@@ -1,0 +1,536 @@
+<script>
+  import { onDestroy, tick, untrack } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import { beforeNavigate } from "$app/navigation";
+  import { page } from "$app/state";
+  import LogDetail from "../lib/LogDetail.svelte";
+  import RangeFields from "../lib/RangeFields.svelte";
+  import { request, takeResume } from "../lib/session.svelte.js";
+  import { entry, isObsolete, replaceUrl } from "../lib/url.js";
+  import {
+    DEFAULTS,
+    NETWORK_ERROR,
+    ROW_CAP,
+    TZ,
+    activeCount,
+    between,
+    check,
+    encode,
+    failure,
+    logRow,
+    millis,
+    rangeParams,
+    readUrl,
+    reviveLogs,
+    rowTime,
+    snapshot,
+  } from "../lib/logs.js";
+
+  const wide = new MediaQuery("(min-width: 60rem)");
+
+  let form = $state({ ...DEFAULTS });
+  let errors = $state({});
+  let phoneOpen = $state(false);
+  let rows = $state.raw([]);
+  let services = $state.raw([]);
+  let cursor = $state(null);
+  let status = $state("Searching…");
+  let empty = $state("");
+  let error = $state("");
+  let moreError = $state("");
+  let loading = $state(false);
+  let loadingMore = $state(false);
+  let paged = $state(false);
+  let open = $state.raw(null);
+  let opener;
+  let errorHeading = $state();
+  let moreRetry = $state();
+  let loadButton = $state();
+  let endNote = $state();
+
+  const active = $derived(activeCount(form));
+  const hasMore = $derived(cursor !== null && rows.length < ROW_CAP);
+  const names = new Set();
+  let controller;
+  let accepted = null;
+  let written;
+
+  onDestroy(() => controller?.abort());
+
+  // A link, Back or Forward aborts the search in flight. One to the URL already shown changes nothing
+  // the effect sees, so it reloads here.
+  beforeNavigate((navigation) => {
+    const { to, type } = navigation;
+    if (!to) return;
+    if (to.route.id !== page.route.id) controller?.abort();
+    else if (type !== "goto") {
+      controller?.abort();
+      if (to.url.search === written) load(written, navigation);
+    }
+  });
+
+  // One effect covers mount, the Logs link, Back and Forward: the URL differs from what the page last wrote.
+  $effect(() => {
+    const search = (page.shallow?.url ?? page.url).search;
+    if (search === written) return;
+    untrack(() => load(search));
+  });
+
+  function load(search, navigation) {
+    written = search;
+    form = takeResume() ?? readUrl(search);
+    phoneOpen = activeCount(form) > 0;
+    begin(form, navigation);
+  }
+
+  function toRow(log) {
+    const row = logRow(log);
+    if (!row.noService) names.add(row.service);
+    return row;
+  }
+
+  async function reject(found) {
+    errors = {};
+    await tick();
+    errors = found;
+    if (found.attributes) phoneOpen = true;
+    await tick();
+    document.getElementById(Object.keys(found)[0])?.focus();
+  }
+
+  function begin(filters, navigation) {
+    const sent = $state.snapshot(filters);
+    const found = check(sent, Date.now());
+    if (found.errors) return reject(found.errors);
+    errors = {};
+    return run(false, found.body, found.window, sent, navigation);
+  }
+
+  function loadOlder() {
+    if (loading || cursor === null || !accepted) return;
+    return run(true, { ...accepted.body, cursor }, accepted.window);
+  }
+
+  function toggle(row, button) {
+    if (open === row) {
+      open = null;
+      return;
+    }
+    open = row;
+    opener = button;
+    tick().then(() => document.getElementById("detail-title")?.focus());
+  }
+
+  function close() {
+    open = null;
+    opener?.focus();
+  }
+
+  async function run(more, body, window, sent, navigation) {
+    controller?.abort();
+    const mine = (controller = new AbortController());
+    const from = entry(navigation);
+    loading = true;
+    if (more) {
+      moreError = "";
+      loadingMore = true;
+    } else {
+      loadingMore = false;
+      open = null;
+      empty = error = "";
+      status = "Searching…";
+    }
+    try {
+      const result = await request("/api/logs/search", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
+      if (!result || mine.signal.aborted) return;
+      if (result.data) reviveLogs(result.data);
+      if (result.error) return showError(failure(result.error), more);
+      if (!more) {
+        accepted = { body, window };
+        const s = replaceUrl("?" + snapshot(sent), from);
+        if (s !== undefined) written = s;
+      }
+      render(result.data, body, more);
+    } catch {
+      if (!mine.signal.aborted) showError(NETWORK_ERROR, more);
+    } finally {
+      if (controller === mine) loading = loadingMore = false;
+    }
+  }
+
+  function showError(sentence, more) {
+    if (more) {
+      moreError = sentence;
+      tick().then(() => moreRetry?.focus());
+      return;
+    }
+    open = null;
+    rows = [];
+    cursor = null;
+    paged = false;
+    moreError = "";
+    error = sentence;
+    status = "The search did not work.";
+    tick().then(() => errorHeading?.focus());
+  }
+
+  function render(data, body, more) {
+    const added = data.logs.map(toRow);
+    const hadFocus = document.activeElement === loadButton;
+    if (!more) open = null;
+    rows = more ? [...rows, ...added] : added;
+    paged = more;
+    cursor = data.next_cursor;
+    services = [...names].sort();
+    moreError = "";
+    if (hadFocus && !hasMore) tick().then(() => endNote?.focus());
+
+    if (!added.length && cursor !== null) {
+      status = "No more matches in this stretch. Older logs may still match.";
+    } else if (rows.length) {
+      status = `Showing ${rows.length} ${rows.length === 1 ? "log" : "logs"}, newest first. Times are in ${TZ}.`;
+    } else {
+      const range = between(body.start_unix_nano, body.end_unix_nano);
+      empty = `Nothing matches these filters between ${range}. Try a wider time range or remove a filter.`;
+      status = "No logs found.";
+    }
+  }
+</script>
+
+<svelte:head><title>Logs · tinyobserve</title></svelte:head>
+
+<form
+  class="logs"
+  novalidate
+  onsubmit={(event) => {
+    event.preventDefault();
+    begin(form);
+  }}
+>
+  <div class="page-head">
+    <h1 tabindex="-1">Logs</h1>
+    <div class="field-inline field-text">
+      <label for="text">Message contains</label>
+      <input
+        type="search"
+        id="text"
+        name="text"
+        autocomplete="off"
+        spellcheck="false"
+        aria-describedby="text-hint"
+        bind:value={form.text}
+      />
+      <p class="hint visually-hidden" id="text-hint">Ignores case. Only matches text messages.</p>
+    </div>
+    <RangeFields bind:form {errors} fill={() => accepted?.window ?? [Date.now() - 3600e3, Date.now()]} />
+    <button type="submit" class="button-primary" aria-busy={loading && !loadingMore ? "true" : undefined}>Search</button>
+  </div>
+
+  <div class="panes">
+    <aside class="panel filters" aria-label="Filters">
+      <!-- Only a click is the reader's choice: a toggle event from the wide layout's open can land after the viewport is phone again.
+           The click flips what is shown, which Find in page may have opened. -->
+      <details open={wide.current || phoneOpen}>
+        <summary
+          onclick={(event) => {
+            event.preventDefault();
+            const details = event.currentTarget.parentElement;
+            phoneOpen = details.open = !details.open;
+          }}>{active ? `Filters (${active} active)` : "Filters"}</summary
+        >
+        <div class="filter-fields">
+          <div class="field">
+            <label for="service">Service</label>
+            <input
+              type="text"
+              id="service"
+              name="service"
+              list="services"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-describedby="service-hint"
+              bind:value={form.service}
+            />
+            <datalist id="services">
+              {#each services as name}
+                <option value={name}></option>
+              {/each}
+            </datalist>
+            <p class="hint" id="service-hint">Exact service.name. Leave empty for all services.</p>
+          </div>
+          <div class="field">
+            <label for="severity">Min. severity</label>
+            <select id="severity" name="severity" bind:value={form.severity}>
+              <option value="">Any</option>
+              <option value="trace">Trace and above</option>
+              <option value="debug">Debug and above</option>
+              <option value="info">Info and above</option>
+              <option value="warn">Warn and above</option>
+              <option value="error">Error and above</option>
+              <option value="fatal">Fatal only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="attributes">Attributes</label>
+            <textarea
+              id="attributes"
+              name="attributes"
+              rows="3"
+              autocapitalize="off"
+              spellcheck="false"
+              aria-invalid={errors.attributes ? "true" : undefined}
+              aria-describedby={errors.attributes ? "attributes-hint attributes-error" : "attributes-hint"}
+              bind:value={form.attributes}
+            ></textarea>
+            <p class="hint" id="attributes-hint">
+              One key=value per line, for example http.status_code=500. Put a value in quotes to match it as text.
+              Quote a key that contains =, for example "flag=checkout.v2"=on.
+            </p>
+            <p class="field-error" id="attributes-error" role="alert">{errors.attributes ?? ""}</p>
+          </div>
+        </div>
+      </details>
+    </aside>
+
+    <section class="panel rows-panel" aria-label="Results">
+      <p class="status" role="status">{status}</p>
+      <div class="rows-scroll">
+        {#if rows.length}
+          <div class="rows-head" aria-hidden="true">
+            <span class="label">Time</span><span class="label">Level</span><span class="label">Service</span>
+            <span class="label">Message</span>
+          </div>
+          <ol
+            class="logs"
+            aria-label="Logs, newest first"
+            aria-busy={loading && !loadingMore ? "true" : "false"}
+            onkeydown={(event) => event.key === "Escape" && open && close()}
+          >
+            {#each rows as row}
+              <li>
+                <button
+                  type="button"
+                  class="log-row"
+                  aria-controls="log-detail"
+                  aria-expanded={open === row}
+                  onclick={(event) => toggle(row, event.currentTarget)}
+                >
+                  <time datetime={row.date.toISOString()}>{rowTime(row.date, wide.current)}</time>
+                  <span class="sev sev-{row.cls}"><span>{row.word}</span></span>
+                  <span class="svc" class:muted={row.noService}>{row.service}</span>
+                  <span class="msg" class:muted={row.log.body === null}>{row.msg}</span>
+                </button>
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        {#if empty}
+          <div class="notice">
+            <h2>No logs found</h2>
+            <p>{empty}</p>
+          </div>
+        {/if}
+        {#if error}
+          <div class="error-panel" role="alert">
+            <h2 tabindex="-1" bind:this={errorHeading}>The search did not work</h2>
+            <p>{error}</p>
+            <button type="button" class="button" onclick={() => begin(form)}>Try again</button>
+          </div>
+        {/if}
+        {#if rows.length || cursor !== null || paged}
+          <div class="list-footer">
+            {#if moreError}
+              <div class="error-panel" role="alert">
+                <h2>The search did not work</h2>
+                <p>{moreError}</p>
+                <button type="button" class="button" bind:this={moreRetry} onclick={loadOlder}>Try again</button>
+              </div>
+            {:else if hasMore}
+              <button type="button" class="button" bind:this={loadButton} onclick={loadOlder}>
+                {loadingMore ? "Loading…" : "Load older logs"}
+              </button>
+            {:else}
+              <p class="end-note" tabindex="-1" bind:this={endNote}>
+                {cursor !== null
+                  ? "5,000 logs loaded. Narrow the time range or filters to see older ones."
+                  : "No older logs in this range."}
+              </p>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </section>
+    {#if open}
+      <LogDetail row={open} range={rangeParams(form)} onclose={close} />
+    {/if}
+  </div>
+</form>
+
+<style>
+  form.logs {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .page-head h1 {
+    margin-inline-end: var(--space-2);
+  }
+
+  .field-text {
+    flex: 1 1 100%;
+  }
+
+  .field-text input {
+    flex: 1 1 100%;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+
+  .panes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  summary {
+    min-height: var(--control-h);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+  }
+
+  .filter-fields {
+    display: grid;
+    gap: var(--space-3);
+    padding-block-start: var(--space-3);
+  }
+
+  textarea {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    resize: vertical;
+  }
+
+  .rows-panel {
+    min-width: 0;
+    padding: 0 var(--space-2);
+  }
+
+  .status {
+    padding-block: var(--space-1);
+  }
+
+  .rows-head {
+    display: none;
+  }
+
+  ol.logs {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  ol.logs[aria-busy="true"] {
+    opacity: var(--opacity-stale);
+  }
+
+  .rows-head {
+    column-gap: var(--space-2);
+    font: var(--weight-regular) var(--text-sm) / var(--leading-tight) var(--font-mono);
+  }
+
+  .rows-scroll > .notice,
+  .rows-scroll > .error-panel {
+    margin-block: var(--space-2);
+  }
+
+  .list-footer {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+    padding-block: var(--space-3);
+  }
+
+  .end-note {
+    color: var(--color-text-muted);
+  }
+
+  @media (min-width: 60rem) {
+    form.logs {
+      height: calc(100dvh - 2 * var(--space-3));
+      min-height: var(--panes-min-h);
+    }
+
+    .field-text {
+      flex: 1;
+      flex-wrap: nowrap;
+      min-width: 12rem;
+    }
+
+    .field-text input {
+      flex: 1 1 0;
+      min-width: 4rem;
+    }
+
+    .panes {
+      flex: 1 1 0;
+      flex-direction: row;
+      position: relative;
+      min-height: 0;
+    }
+
+    .filters {
+      flex: none;
+      width: var(--facets-w);
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .filters summary {
+      display: none;
+    }
+
+    .filter-fields {
+      padding-block-start: 0;
+    }
+
+    .rows-panel {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .status {
+      flex: none;
+    }
+
+    .rows-scroll {
+      flex: 1 1 0;
+      min-height: 0;
+      overflow: auto;
+      scroll-padding-block-start: var(--row-h);
+    }
+
+    .rows-head {
+      display: grid;
+      grid-template-columns: var(--rows-columns);
+      align-items: center;
+      padding: 0 var(--space-2);
+    }
+
+    .rows-head .label {
+      font-family: var(--font-sans);
+    }
+
+    .rows-head {
+      position: sticky;
+      top: 0;
+      z-index: var(--z-sticky);
+      height: var(--row-h);
+      border-bottom: var(--border-width) solid var(--color-divider);
+      background: var(--color-panel);
+    }
+  }
+</style>

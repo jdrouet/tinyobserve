@@ -325,7 +325,7 @@ test("the empty Tag value is named as shown and its pressed state meets AA in th
         getComputedStyle(box).backgroundColor,
       ];
     }),
-  ).toEqual(["rgb(138, 180, 248)", "rgb(166, 173, 184)", "rgb(18, 20, 24)"]);
+  ).toEqual(["rgb(228, 230, 235)", "rgb(161, 167, 180)", "rgb(28, 29, 36)"]);
 });
 
 test("a chart and tags load replaced by a newer one shows no stale error", async ({ page }) => {
@@ -506,9 +506,13 @@ test("a Group by error that arrives after the Attributes changed is not shown", 
 test("the Metrics page says so when its script does not load", async ({ page }) => {
   await signIn(page, "/");
   await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible();
-  await page.route("**/metrics.js", (route) => route.abort());
+  await page.route("**/_app/immutable/**/*.js", async (route) => {
+    const response = await route.fetch({ timeout: 5000 });
+    if ((await response.text()).includes("Show chart")) return route.abort();
+    return route.fulfill({ response });
+  });
   await page.goto("/metrics");
-  const status = page.getByRole("status").filter({ hasText: "The metrics page did not load. Reload the page, then try again." });
+  const status = page.getByRole("status").filter({ hasText: "The Metrics page did not load. Reload the page, then try again." });
   await expect(status).toBeVisible();
   await expect(status).toBeFocused();
 });
