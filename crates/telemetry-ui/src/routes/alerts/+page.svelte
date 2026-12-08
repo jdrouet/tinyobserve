@@ -1,4 +1,5 @@
 <script>
+  import { afterNavigate } from "$app/navigation";
   import { onDestroy, onMount, tick } from "svelte";
   import {
     alertHref,
@@ -8,6 +9,7 @@
     groupText,
     loadAlerts,
     okAlerts,
+    opened,
     openAlerts,
     settings,
     sortMonitors,
@@ -15,6 +17,7 @@
   } from "../../lib/alerts.js";
   import { NETWORK_ERROR, TZ, exactKeys, failure, local, millis } from "../../lib/logs.js";
   import { attentionText, nav, needAttention } from "../../lib/session.svelte.js";
+  import { entry } from "../../lib/url.js";
 
   const STATES = {
     firing: ["error", "FIRING"],
@@ -30,7 +33,9 @@
   let controller;
   let heading;
 
-  onMount(() => load());
+  let firstLoad;
+
+  onMount(() => (firstLoad = load()));
   onDestroy(() => controller?.abort());
 
   function summary(list) {
@@ -38,6 +43,23 @@
     const need = n === 0 ? "No Alert needs attention" : attentionText(n);
     return `Checked at ${local(checkedAt).slice(11)}. ${need}. Times are in ${TZ}.`;
   }
+
+  // Back from the Alert opened on this entry refocuses its row, unless the user moved focus or left meanwhile.
+  afterNavigate(async ({ type, delta, from }) => {
+    const index = entry().index;
+    const mark = opened.get(index);
+    opened.delete(index);
+    if (!mark || type !== "popstate" || delta !== -1 || from?.route.id !== mark.route) return;
+    const h1 = heading;
+    await firstLoad;
+    await tick();
+    if (entry().index !== index || !h1?.isConnected || document.activeElement !== document.body) return;
+    const link = [...document.querySelectorAll("a.alert-row")].find((a) => a.dataset.alert === mark.key);
+    if (!link) return;
+    const fold = link.closest("details");
+    if (fold) fold.open = true;
+    link.focus();
+  });
 
   // `retry` is the Try again button; the heading takes focus only if the button still holds it.
   async function load(retry) {
@@ -81,8 +103,18 @@
 {#snippet row(m, a)}
   {@const [tone, word] = STATES[a.state]}
   {@const since = millis(a.since_unix_nano)}
+  {@const key = m.name + "\n" + a.group}
   <li>
-    <a class="alert-row" href={alertHref(m, a, checkedAt)} onclick={(e) => (e.currentTarget.href = alertHref(m, a, Date.now()))}>
+    <a
+      class="alert-row"
+      data-alert={key}
+      href={alertHref(m, a, checkedAt)}
+      onclick={(e) => {
+        e.currentTarget.href = alertHref(m, a, Date.now());
+        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.defaultPrevented)
+          opened.set(entry().index, { key, route: m.query.signal === "metrics" ? "/metrics" : "/" });
+      }}
+    >
       <span class="sev sev-{tone} state">{word}</span>
       <span class="group">{groupText(a.group)}</span>
       <span class="for"
