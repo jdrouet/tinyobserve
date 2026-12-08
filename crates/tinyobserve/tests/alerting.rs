@@ -455,7 +455,34 @@ fn alert_states_are_listed_for_a_read_token_or_cookie() {
         let (status, body) = server.alerts(&[headers]);
         assert_eq!(status, 200);
         assert_eq!(body["monitors"][0]["name"], "hot");
-        let alert = &body["monitors"][0]["alerts"][0];
+        let monitor = &body["monitors"][0];
+        assert_eq!(
+            monitor["query"],
+            serde_json::json!({
+                "signal": "metrics",
+                "metric": "temp",
+                "attributes": {},
+                "by": ["host"],
+                "aggregation": "max",
+                "step_secs": 1,
+            })
+        );
+        assert_eq!(
+            monitor["condition"],
+            serde_json::json!({"comparison": ">", "threshold": 50.0})
+        );
+        assert_eq!(monitor["interval_secs"], 1);
+        assert_eq!(monitor["for"], 1);
+        assert_eq!(monitor["no_data"], false);
+        assert_eq!(monitor["connectors"], serde_json::json!(["phone"]));
+        let text = body.to_string();
+        for leaked in ["secret", "NTFY_TOKEN", "http://"] {
+            assert!(!text.contains(leaked), "the listing leaks {leaked}: {text}");
+        }
+        for key in ["token", "token_env", "url"] {
+            assert!(monitor.get(key).is_none(), "monitor has a {key} key");
+        }
+        let alert = &monitor["alerts"][0];
         assert_eq!(alert["state"], "firing");
         let since: u64 = alert["since_unix_nano"].as_str().unwrap().parse().unwrap();
         assert!(since > 0);
@@ -555,6 +582,7 @@ fn a_query_changed_on_sighup_forgets_the_firing_alert() {
     let reader = [("authorization", "Bearer reader")];
     let (_, body) = server.alerts(&reader);
     assert_eq!(body["monitors"][0]["alerts"][0]["state"], "firing");
+    assert_eq!(body["monitors"][0]["query"]["metric"], "temp");
 
     let line = server.reload(|c| c.replace("metric = \"temp\"", "metric = \"temp2\""));
     assert_eq!(
@@ -562,6 +590,11 @@ fn a_query_changed_on_sighup_forgets_the_firing_alert() {
         "config reloaded (monitors: 1, connectors: 1, dashboards: 0)"
     );
 
+    // The line is printed before the config is swapped, so poll for the new Monitor.
+    eventually(|| {
+        let (status, body) = server.alerts(&reader);
+        (status == 200 && body["monitors"][0]["query"]["metric"] == "temp2").then_some(())
+    });
     eventually(|| {
         let (status, body) = server.alerts(&reader);
         (status == 200 && body["monitors"][0]["alerts"] == serde_json::json!([])).then_some(())

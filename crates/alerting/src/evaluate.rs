@@ -3,7 +3,7 @@ use std::future::Future;
 use serde::Serialize;
 use tinyobserve_telemetry::QueryError;
 
-use crate::Config;
+use crate::{Config, Monitor};
 
 /// Alert state of one group of a monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -64,16 +64,17 @@ fn decimal<S: serde::Serializer>(nanos: &u64, out: S) -> Result<S::Ok, S::Error>
 }
 
 /// The alerts of one monitor.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct MonitorAlerts {
-    /// Monitor name.
-    pub name: String,
+    /// The Monitor as configured.
+    #[serde(flatten)]
+    pub monitor: Monitor,
     /// Alerts sorted by group.
     pub alerts: Vec<Alert>,
 }
 
 /// All configured monitors with their alerts.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Overview {
     /// In config order.
     pub monitors: Vec<MonitorAlerts>,
@@ -93,7 +94,7 @@ pub fn overview(config: &Config, alerts: Vec<Alert>) -> Overview {
                 .collect();
             alerts.sort_by(|a, b| a.group.cmp(&b.group));
             MonitorAlerts {
-                name: m.name.clone(),
+                monitor: m.clone(),
                 alerts,
             }
         })
@@ -215,7 +216,7 @@ threshold = 1.5
             .iter()
             .map(|m| {
                 (
-                    m.name.as_str(),
+                    m.monitor.name.as_str(),
                     m.alerts.iter().map(|a| a.group.as_str()).collect(),
                 )
             })
@@ -248,12 +249,145 @@ threshold = 1.5
         );
         assert_eq!(
             serde_json::to_value(got).unwrap(),
-            serde_json::json!({"monitors": [{"name": "cpu", "alerts": [{
+            serde_json::json!({"monitors": [{
+                "name": "cpu",
+                "query": {
+                    "signal": "metrics",
+                    "metric": "system.cpu",
+                    "attributes": {},
+                    "by": [],
+                    "aggregation": "max",
+                    "step_secs": 10,
+                },
+                "condition": {"comparison": "<", "threshold": 1.5},
+                "interval_secs": 60,
+                "for": 1,
+                "no_data": true,
+                "connectors": [],
+                "alerts": [{
                 "group": "host=a",
                 "state": "firing",
                 "since_unix_nano": "7",
                 "notification_failed": true,
             }]}]})
+        );
+    }
+
+    #[test]
+    fn overview_carries_each_monitor_as_configured() {
+        let config: Config = toml::from_str(
+            r#"
+[[monitors]]
+name = "cpu"
+interval_secs = 30
+for = 3
+no_data = false
+connectors = ["phone", "home"]
+
+[monitors.query]
+metric = "system.cpu"
+by = ["host"]
+aggregation = { quantile = 0.75 }
+step_secs = 10
+
+[monitors.query.attributes]
+state = "user"
+core = 2
+ok = true
+ratio = 0.5
+
+[monitors.condition]
+comparison = ">="
+threshold = 5
+
+[[monitors]]
+name = "errors"
+interval_secs = 60
+
+[monitors.query]
+signal = "logs"
+service = "api"
+min_severity = "error"
+text = "timeout"
+by = ["service.name"]
+step_secs = 60
+
+[monitors.query.attributes]
+status = 500
+
+[monitors.condition]
+comparison = "<="
+threshold = 2
+
+[[monitors]]
+name = "bare"
+interval_secs = 60
+
+[monitors.query]
+signal = "logs"
+step_secs = 60
+
+[monitors.condition]
+comparison = ">"
+threshold = 0
+"#,
+        )
+        .unwrap();
+        let got = serde_json::to_value(overview(&config, vec![])).unwrap();
+        let entry = |i: usize| {
+            let mut m = got["monitors"][i].clone();
+            m.as_object_mut().unwrap().remove("name");
+            m.as_object_mut().unwrap().remove("alerts");
+            m
+        };
+        assert_eq!(
+            entry(0),
+            serde_json::json!({
+                "query": {
+                    "signal": "metrics",
+                    "metric": "system.cpu",
+                    "attributes": {"state": "user", "core": 2, "ok": true, "ratio": 0.5},
+                    "by": ["host"],
+                    "aggregation": {"quantile": 0.75},
+                    "step_secs": 10,
+                },
+                "condition": {"comparison": ">=", "threshold": 5.0},
+                "interval_secs": 30,
+                "for": 3,
+                "no_data": false,
+                "connectors": ["phone", "home"],
+            })
+        );
+        assert_eq!(
+            entry(1),
+            serde_json::json!({
+                "query": {
+                    "signal": "logs",
+                    "service": "api",
+                    "min_severity": "error",
+                    "attributes": {"status": 500},
+                    "text": "timeout",
+                    "by": ["service.name"],
+                    "step_secs": 60,
+                },
+                "condition": {"comparison": "<=", "threshold": 2.0},
+                "interval_secs": 60,
+                "for": 1,
+                "no_data": false,
+                "connectors": [],
+            })
+        );
+        assert_eq!(
+            entry(2)["query"],
+            serde_json::json!({
+                "signal": "logs",
+                "service": null,
+                "min_severity": null,
+                "attributes": {},
+                "text": null,
+                "by": [],
+                "step_secs": 60,
+            })
         );
     }
 }

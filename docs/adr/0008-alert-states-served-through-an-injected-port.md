@@ -1,5 +1,7 @@
 # Alert states are served on the API listener through a port that the binary injects
 
+Note: each Monitor in the reply also carries its configured query, condition, interval_secs, for, no_data and Connector names, never a Connector's settings or token (issue #501).
+
 The API listener serves the Alert listing. `telemetry-api` declares an `Alerts` trait, like the `Assets` lookup of ADR 0004, and the binary implements it from the alert store and the live config with the `overview` function of the alerting crate. `telemetry-api` does not depend on `tinyobserve-alerting`.
 
 1. **The port.** `Alerts::list` returns the JSON body, or a message that the server logs. A failure replies 500 `{"error":"alerts failed"}`, and a call that outlives `api.search_timeout_secs` replies 503.

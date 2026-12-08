@@ -150,6 +150,24 @@ test("query_metrics", async () => {
 test("list_monitors", async () => {
   const { monitors } = await call("list_monitors");
   expect(monitors.map((monitor) => monitor.name)).toEqual(["e2e-quiet"]);
+  expect(monitors[0]).toEqual({
+    name: "e2e-quiet",
+    query: {
+      signal: "logs",
+      service: "e2e-no-such-service",
+      min_severity: null,
+      attributes: {},
+      text: null,
+      by: [],
+      step_secs: 60,
+    },
+    condition: { comparison: ">=", threshold: 1 },
+    interval_secs: 60,
+    for: 1,
+    no_data: false,
+    connectors: [],
+    alerts: expect.any(Array),
+  });
 });
 
 test("list_dashboards", async () => {
