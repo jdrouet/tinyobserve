@@ -36,7 +36,13 @@
   let firstLoad;
 
   onMount(() => (firstLoad = load()));
-  onDestroy(() => controller?.abort());
+  let pending;
+
+  // Kit commits the URL before swapping the page: if it is not the row's link, another navigation superseded the row.
+  onDestroy(() => {
+    controller?.abort();
+    if (pending && location.href !== pending.href) opened.delete(pending.index);
+  });
 
   function summary(list) {
     const n = needAttention(list);
@@ -110,9 +116,13 @@
       data-alert={key}
       href={alertHref(m, a, checkedAt)}
       onclick={(e) => {
-        e.currentTarget.href = alertHref(m, a, Date.now());
-        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.defaultPrevented)
-          opened.set(entry().index, { key, route: m.query.signal === "metrics" ? "/metrics" : "/" });
+        const link = e.currentTarget;
+        link.href = alertHref(m, a, Date.now());
+        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.defaultPrevented) {
+          const index = entry().index;
+          opened.set(index, { key, route: m.query.signal === "metrics" ? "/metrics" : "/" });
+          pending = { index, href: link.href };
+        }
       }}
     >
       <span class="sev sev-{tone} state">{word}</span>

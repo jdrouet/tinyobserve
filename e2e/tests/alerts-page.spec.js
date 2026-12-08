@@ -519,6 +519,43 @@ test("Back from an OK row reopens the fold and focuses that row", async ({ page 
   await expect(second).toBeFocused();
 });
 
+test("Back after a nav link superseded the Alert row leaves focus alone", async ({ page }) => {
+  const body = serve([monitor("m-two", metricQuery("e2e.alert.two"), hosts("firing", ["a", "b"]))]);
+  await page.route("**/api/alerts", (route) => route.fulfill({ body, contentType: "application/json" }));
+  await page.route("**/api/metrics/**", (route) =>
+    route.fulfill({ json: { timestamps_unix_nano: [], groups: [], metrics: [], truncated: false, series: 0, tags: [] } }),
+  );
+  let hold = null;
+  let held = 0;
+  await page.route("**/_app/immutable/**/*.js", async (route) => {
+    if (hold) {
+      held++;
+      await hold;
+    }
+    await route.continue();
+  });
+  await signIn(page, "/alerts");
+  await alertsLoaded(page, 2);
+
+  let release;
+  hold = new Promise((resolve) => (release = resolve));
+  const second = rowFor(block(page, "m-two"), "b");
+  await second.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => held).toBeGreaterThan(0);
+  await expect(page).toHaveURL(/\/alerts$/);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  hold = null;
+  release();
+  await expect(h1(page, "Metrics")).toBeVisible();
+  await expect(page).toHaveURL(/\/metrics$/);
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/alerts$/);
+  await alertsLoaded(page, 2);
+  await expect(page.locator("body")).toBeFocused();
+});
+
 const navLink = (page) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ });
 const badge = (page) => page.locator(".nav-count");
 const isAlerts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/alerts";
