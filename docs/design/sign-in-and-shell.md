@@ -35,7 +35,7 @@ When I open tinyobserve in a browser, I want to get to my telemetry with at most
    - Failure: a shell alert. The operator stays signed in.
 6. Session ended while using a page: any data request a page makes that answers `401` shows the Sign-in view with "Your session has ended. Enter the token again." and removes the flag. After sign-in, the same path's page shows again and loads its data from the start.
 
-Sign-in is a view state of the root layout, not a route: only the four page paths serve the app, so a `/sign-in` URL would 404 on reload.
+Sign-in is a view state of the root layout, not a route: only the five page paths serve the app, so a `/sign-in` URL would 404 on reload.
 
 ## Views
 
@@ -134,7 +134,7 @@ x: 0        200 212                                                  1268 1280
 - Sidebar, wordmark, nav and Sign out: `design-system.md`, App shell, Desktop. Measured at 1280 x 800: sidebar x 0, 200 x 800; wordmark cell y 12 to 56; nav links x 8, 184 x 28, at y 64, 96, 128 and 160; Sign out 184 x 28 at y 760.
 - Toolbar panel: x 212, y 12, 1056 x 44 at 1280; 1216 x 44 at 1440. In this story it shows the page `<h1>` only. The query field, time range select and primary button are slots that the page stories (#462 to #465) fill; this story renders no placeholder control, because a control that does nothing is a dead end for keyboard and screen-reader users.
 - Empty page panel: a `.panel` with the class `empty`, starting 8 px under the toolbar, full work-area width, height of its content. Text in `--text-md`, `--leading`, `--color-text-muted`, max line length `--measure`.
-- All four nav entries are present and each points to its route with its `<h1>` (Logs, Metrics, Traces or Dashboards) and the empty page panel. The shell is final; each page story replaces the empty panel of its route without touching the shell. pages.spec.js opens all four paths and expects their `<h1>`.
+- All five nav entries are present and each points to its route with its `<h1>` (Logs, Metrics, Traces, Dashboards or Alerts) and the empty page panel. The shell is final; each page story replaces the empty panel of its route without touching the shell. pages.spec.js opens all five paths and expects their `<h1>`.
 - The empty page text is temporary and never reaches main: the switch to main happens only at parity (#87 decision 7).
 - Document title: "<Page> · tinyobserve".
 
@@ -233,7 +233,7 @@ CSS changes in `crates/telemetry-ui/src/app.css` (declare only the tokens the sh
 
 Keep these exactly, because e2e tests or the accessibility contract rely on them:
 
-- `<header class="shell-header">` as the banner landmark; `<nav class="shell-nav" aria-label="Pages">` with four `<a>` links "Logs", "Metrics", "Traces", "Dashboards" and `aria-current="page"` on the current one.
+- `<header class="shell-header">` as the banner landmark; `<nav class="shell-nav" aria-label="Pages">` with five `<a>` links "Logs", "Metrics", "Traces", "Dashboards", "Alerts" and `aria-current="page"` on the current one.
 - `<button type="button" class="button-chrome">` "Sign out" / "Signing out…" with `aria-busy`.
 - `<a class="skip-link" href="#content">` "Skip to content", only when signed in.
 - `<div class="shell-alert" role="alert" hidden>`.
@@ -257,17 +257,17 @@ Behaviour (unchanged):
 7. Reloading while signed in shows the page directly. The sign-in panel never flashes.
 8. Clearing `localStorage` while the cookie is valid, then reloading, still shows the page.
 9. Sign out shows "You are signed out." with focus in the input. Deleting the token from the config, then reloading, shows "Your session has ended. Enter the token again."
-10. Keyboard only: the shell order is Skip to content, the four nav links, Sign out, page. Every focused element shows a ring, including in the sidebar.
+10. Keyboard only: the shell order is Skip to content, the five nav links, Sign out, page. Every focused element shows a ring, including in the sidebar.
 11. No `style=` or `style:` in `src/`, no runtime-injected style, no web font, no image in the wordmark, no request to another host. `cargo test -p tinyobserve-telemetry-ui` passes.
 12. `#svelte-announcer` is not visible and still exists in the DOM.
 
 Look (round 3). CSS px from `getBoundingClientRect` or `getComputedStyle`, 0.5 px tolerance on sizes, fine pointer unless stated.
 
-13. Desktop 1280 x 800, signed in: `<header>` at x 0, 200 x 800. `<main id="content">` starts at x 200 and is 800 px tall. The four nav links share x 8, are 184 x 28, and have four different y values. Sign out is 28 px tall and its bottom edge is 12 px above the viewport bottom. The current link has `font-weight` 600, background `rgb(79, 95, 232)` and color `rgb(255, 255, 255)`; another link has a transparent background.
+13. Desktop 1280 x 800, signed in: `<header>` at x 0, 200 x 800. `<main id="content">` starts at x 200 and is 800 px tall. The five nav links share x 8, are 184 x 28, and have five different y values. Sign out is 28 px tall and its bottom edge is 12 px above the viewport bottom. The current link has `font-weight` 600, background `rgb(79, 95, 232)` and color `rgb(255, 255, 255)`; another link has a transparent background.
 14. Desktop, signed in: the toolbar (`.page-head`) is at x 212, y 12, 1056 x 44, has a 6 px border radius and a non-`none` `box-shadow`; its `<h1>` computes `font-size: 15px`, `font-weight: 600`; `body` computes `font-size: 13px`. The empty page panel (`.panel.empty`) starts at y 64. At 1440 x 900 the toolbar is 1216 px wide.
 15. Desktop sign-in view: the panel is 360 px wide, its horizontal centre is x 740 (centre of x 200 to 1280) and its vertical centre is y 400. The token input and Sign in are 28 px tall. The `<header>` holds no link and no button.
 16. Phone 320 x 640, signed in: no horizontal scroll. The `<header>`'s first row is 44 px tall. The five nav links are visible, share one y, have an equal share of the width (never under their text width) and are 32 px tall. Sign out is 28 px tall. The toolbar is at x 8 and 304 px wide. A 200-character Dashboard title wraps in the toolbar with no horizontal scroll.
-17. Phone 390 x 844: tabs are 97.5 px wide, the toolbar 374 px wide, no horizontal scroll. Sign-in panel 360 px wide.
+17. Phone 390 x 844: the five tabs share the row, each at least as wide as its text, the toolbar 374 px wide, no horizontal scroll. Sign-in panel 360 px wide.
 18. Phone 320, sign-in view: the panel is 304 px wide at x 8, 24 px below the top bar.
 19. 200% zoom on a 1280 px window (640 CSS px): the phone layout (tabs, no sidebar), no horizontal scroll.
 20. Coarse pointer (Chromium, `hasTouch` and `isMobile`): nav tabs, Sign out, the token input and Sign in are 44 px tall.

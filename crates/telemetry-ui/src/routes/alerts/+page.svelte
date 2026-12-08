@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     compact,
     condition,
@@ -27,8 +27,9 @@
   let failed = $state("");
   let busy = $state(false);
   let controller;
+  let heading;
 
-  onMount(load);
+  onMount(() => load());
   onDestroy(() => controller?.abort());
 
   function summary(list) {
@@ -37,7 +38,7 @@
     return `Checked at ${local(checkedAt).slice(11)}. ${need}. Times are in ${TZ}.`;
   }
 
-  async function load() {
+  async function load(retry) {
     if (busy) return;
     busy = true;
     const prev = status;
@@ -64,6 +65,7 @@
       checkedAt = Date.now();
       failed = "";
       status = summary(monitors);
+      if (retry) tick().then(() => heading?.focus());
     }
     busy = false;
   }
@@ -92,8 +94,8 @@
 {/snippet}
 
 <div class="page-head">
-  <h1 tabindex="-1">Alerts</h1>
-  <button type="button" class="button" aria-busy={busy ? "true" : undefined} onclick={load}>
+  <h1 tabindex="-1" bind:this={heading}>Alerts</h1>
+  <button type="button" class="button" aria-busy={busy ? "true" : undefined} onclick={() => load()}>
     {busy ? "Refreshing…" : "Refresh"}
   </button>
 </div>
@@ -104,13 +106,13 @@
   <div class="error-panel" role="alert">
     <h2>Error: Alerts could not be loaded.</h2>
     <p>{failed}</p>
-    <button type="button" class="button" onclick={load}>Try again</button>
+    <button type="button" class="button" onclick={() => load(true)}>Try again</button>
   </div>
 {/if}
 
 {#if monitors}
   <div class="monitors" class:stale={busy || !!failed} aria-busy={busy ? "true" : undefined}>
-    {#each monitors as m, i}
+    {#each monitors as m, i (m.name)}
       {@const open = openAlerts(m)}
       {@const ok = okAlerts(m)}
       <section class="panel" aria-labelledby="monitor-{i}">
@@ -168,6 +170,7 @@
   }
 
   .head h2 {
+    overflow-wrap: anywhere;
     font-size: var(--text-md);
     font-weight: var(--weight-bold);
   }
@@ -183,6 +186,7 @@
   }
 
   .panel > p {
+    overflow-wrap: anywhere;
     margin: var(--space-1) 0 0;
     font-size: var(--text-sm);
   }
@@ -198,8 +202,8 @@
   }
 
   summary {
-    display: flex;
-    align-items: center;
+    display: list-item;
+    align-content: center;
     min-height: var(--row-h);
     cursor: pointer;
     font-size: var(--text-sm);
