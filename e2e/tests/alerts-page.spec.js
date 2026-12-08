@@ -49,6 +49,7 @@ test("Alerts page lists the seeded Monitors, attention first", async ({ page, re
     .poll(
       async () => {
         const response = await request.post("/api/alerts", { headers: TOKEN, data: {} });
+        if (!response.ok()) return { status: response.status() };
         const { monitors } = await response.json();
         return Object.fromEntries(monitors.map((m) => [m.name, m.alerts.map((a) => a.state)]));
       },
@@ -286,4 +287,30 @@ test("A first load that fails can be retried, and no Monitors says so", async ({
   ).toBeVisible();
   await expect(page.getByRole("status")).toContainText("No Alert needs attention.");
   await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).toBeFocused();
+});
+
+test("Try again leaves focus alone when the user moved it while the request was pending", async ({ page }) => {
+  let calls = 0;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/alerts", async (route) => {
+    if (++calls === 1) {
+      return route.fulfill({ status: 500, body: JSON.stringify({ error: "alerts failed" }), contentType: "application/json" });
+    }
+    await held;
+    return route.fulfill({ body: JSON.stringify({ monitors: [] }), contentType: "application/json" });
+  });
+  await signIn(page, "/alerts");
+  await expect(page.getByRole("heading", { level: 2, name: "Error: Alerts could not be loaded." })).toBeVisible();
+
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => calls).toBe(2);
+  const refresh = page.getByRole("button", { name: /^Refresh/ });
+  await refresh.focus();
+  await expect(refresh).toBeFocused();
+  release();
+
+  await expect(page.getByText("No Monitors are configured.")).toBeVisible();
+  await expect(refresh).toBeFocused();
+  await expect(page.getByRole("heading", { level: 1, name: "Alerts" })).not.toBeFocused();
 });
