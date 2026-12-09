@@ -447,7 +447,7 @@ test("a bad field sends nothing, names the first bad field and keeps the form", 
 
   await page.goto("/?range=bogus&severity=loud&from=zzz");
   await expect(field(page, "Time range")).toHaveValue("1h");
-  await expect(page.getByRole("radio", { name: /^any\b/i })).toBeChecked();
+  await expect(level(page, "any")).toBeChecked();
   await page.goto("/?range=custom&from=nope&to=nope");
   await expect(field(page, "Time range")).toHaveValue("1h");
   await expect(field(page, "From")).toHaveCount(0);
@@ -1112,7 +1112,7 @@ const LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"];
 const WORDS = ["any", ...LEVELS];
 const isCounts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/logs/counts";
 const levels = (page) => page.getByRole("group", { name: "Min. severity" });
-const level = (page, word) => page.getByRole("radio", { name: new RegExp(`^${word}\\b`, "i") });
+const level = (page, word) => levels(page).getByRole("radio", { name: new RegExp(`^${word}\\b`, "i") });
 const named = (word, count) => new RegExp(`^${word === "any" ? "Any" : word}${count === "" ? "" : ` ${count}`}$`);
 const hasCount = (page, word, count) => expect(level(page, word), word).toHaveAccessibleName(named(word, count));
 const localIso = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -1122,9 +1122,9 @@ const absolute = () => {
 };
 const number = async (locator) => Number((await locator.ariaSnapshot()).match(/"\S+ ([\d,]+)"/)[1].replace(/,/g, ""));
 
-async function oracle(page, body, min) {
-  const { limit, cursor, min_severity, ...base } = body;
-  if (min) base.min_severity = min;
+async function oracle(page, body, overrides) {
+  const { limit, cursor, min_severity, ...rest } = body;
+  const base = { ...rest, ...overrides };
   let total = 0;
   let next;
   do {
@@ -1153,7 +1153,7 @@ test("the severity rows show the counts the search finds, whatever minimum is ch
 
   const totals = {};
   for (const word of WORDS) {
-    totals[word] = await oracle(page, body, word === "any" ? "" : word);
+    totals[word] = await oracle(page, body, word === "any" ? {} : { min_severity: word });
     await hasCount(page, word, totals[word].toLocaleString("en-US"));
   }
   expect(totals.error).toBeGreaterThan(0);
@@ -1186,7 +1186,7 @@ test("the counts still fill after the search answers with an error", async ({ pa
 });
 
 test("partial counts show as minimums and the hint describes the group", async ({ page }) => {
-  const reply = { total: 1234, severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])), partial: true };
+  const reply = { total: 1234, severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])), services: { total: 1234, top: [], more: false }, partial: true };
   reply.severity.fatal = 0;
   await page.route("**/api/logs/counts", (route) => route.fulfill({ json: reply }));
   await signIn(page, `/?${absolute()}`);
@@ -1221,6 +1221,185 @@ test("a failed counts request leaves the rows and the filter working", async ({ 
   await page.route("**/api/logs/counts", (route) => route.abort());
   await search(page).click();
   await settled();
+});
+
+const services = (page) => page.getByRole("group", { name: "Services found" });
+const serviceRow = (page, name) => services(page).getByRole("radio", { name: new RegExp(`^${name}\\b`) });
+const anyService = (page) => services(page).getByRole("radio", { name: /^Any service\b/ });
+const moreHint = "More services sent logs than this list holds. Type a name above to filter by one.";
+const partialHint = "Counts stop after 50,000 logs or 32 MiB read, so they are minimums.";
+const unavailable = "Counts are not available. The filter still works.";
+const countsReply = ({ top = [], more = false, partial = false } = {}) => ({
+  total: 1234,
+  severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])),
+  services: { total: 1234, top, more },
+  partial,
+});
+const isServiceSearch = (name) => (request) => isSearch(request) && request.postDataJSON().service === name;
+
+// Reads each radio's name and count from the accessibility tree, "Any service" first.
+async function serviceCounts(page) {
+  const found = {};
+  for (const radio of await services(page).getByRole("radio").all()) {
+    const [, name, count] = (await radio.ariaSnapshot()).match(/"(.+) ([\d,]+)"/);
+    found[name] = Number(count.replace(/,/g, ""));
+  }
+  return found;
+}
+
+async function expectServiceCounts(page, body) {
+  const found = await serviceCounts(page);
+  expect(Object.keys(found)).toEqual(expect.arrayContaining(["Any service", "checkout", "billing"]));
+  const { min_severity } = body;
+  const { "Any service": total, ...named } = found;
+  expect(total).toBe(await oracle(page, body, { service: undefined, min_severity }));
+  for (const [name, count] of Object.entries(named)) {
+    expect(count, name).toBe(await oracle(page, body, { service: name, min_severity }));
+  }
+  const counts = Object.values(named);
+  expect(counts).toEqual([...counts].sort((a, b) => b - a));
+  return found;
+}
+
+test("the service rows list the services the search finds with their counts", async ({ page }) => {
+  const sent = page.waitForRequest(isCounts);
+  await signIn(page, `/?${absolute()}`);
+  const body = (await sent).postDataJSON();
+  await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ \d+$/);
+  await expect(anyService(page)).toBeChecked();
+  await expectServiceCounts(page, body);
+});
+
+test("the service rows ignore the service the search is already filtered by", async ({ page }) => {
+  const sent = page.waitForRequest(isCounts);
+  await signIn(page, `/?${absolute()}&service=checkout`);
+  const body = (await sent).postDataJSON();
+  expect(body.service).toBe("checkout");
+  await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ \d+$/);
+  await expect(serviceRow(page, "checkout")).toBeChecked();
+  await expectServiceCounts(page, body);
+});
+
+test("choosing a service searches once with it and keeps the focus on the radio", async ({ page }) => {
+  await signIn(page, `/?${absolute()}`);
+  await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ 12$/);
+  await page.waitForLoadState("networkidle");
+
+  const posts = searches(page);
+  await serviceRow(page, "billing").click();
+  await expect(status(page)).toContainText("Showing 12 logs");
+  await expect.poll(() => new URL(page.url()).searchParams.get("service")).toBe("billing");
+  await expect(field(page, "Service")).toHaveValue("billing");
+  await expect(list(page).getByRole("listitem")).toHaveCount(12);
+  await expect(serviceRow(page, "billing")).toBeFocused();
+  expect(posts.map(({ request }) => request.postDataJSON().service)).toEqual(["billing"]);
+});
+
+test("Any service clears the service filter", async ({ page }) => {
+  await signIn(page, `/?${absolute()}&service=checkout`);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
+  await page.waitForLoadState("networkidle");
+
+  const next = page.waitForRequest(isSearch, { timeout: 5000 });
+  await anyService(page).click();
+  expect((await next).postDataJSON()).not.toHaveProperty("service");
+  await expect(field(page, "Service")).toHaveValue("");
+  await expect(anyService(page)).toBeChecked();
+});
+
+test("the service rows follow the Service field in the tab order and answer the arrow keys", async ({ page }) => {
+  await signIn(page, `/?${absolute()}`);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
+  await page.waitForLoadState("networkidle");
+
+  await field(page, "Service").focus();
+  await page.keyboard.press("Tab");
+  await expect(anyService(page)).toBeFocused();
+  await expect(anyService(page)).toBeChecked();
+
+  const next = page.waitForRequest(isServiceSearch("checkout"), { timeout: 5000 });
+  const posts = searches(page);
+  await page.keyboard.press("ArrowDown");
+  await next;
+  await expect(serviceRow(page, "checkout")).toBeChecked();
+  await expect(status(page)).toContainText("Showing");
+  expect(posts.map(({ request }) => request.postDataJSON().service)).toEqual(["checkout"]);
+});
+
+test("a typed service still searches, and the rows check the one that matches", async ({ page }) => {
+  await signIn(page, `/?${absolute()}`);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
+  await page.waitForLoadState("networkidle");
+
+  const typed = page.waitForRequest(isServiceSearch("e2e-no-such-service"), { timeout: 5000 });
+  await field(page, "Service").fill("e2e-no-such-service");
+  await field(page, "Service").press("Enter");
+  await typed;
+  await expect(services(page).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
+
+  await field(page, "Service").fill("");
+  await expect(anyService(page)).toBeChecked();
+  await field(page, "Service").fill("checkout");
+  await expect(serviceRow(page, "checkout")).toBeChecked();
+});
+
+test("a list shorter than the services found scrolls and says more services exist", async ({ page }) => {
+  const top = Array.from({ length: 100 }, (_, i) => ({ name: `svc-${String(i).padStart(3, "0")}`, count: 1000 - i }));
+  await page.route("**/api/logs/counts", (route) => route.fulfill({ json: countsReply({ top, more: true }) }));
+  await signIn(page, `/?${absolute()}`);
+  await expect(services(page).getByRole("radio")).toHaveCount(101);
+  await expect(serviceRow(page, "svc-000")).toHaveAccessibleName("svc-000 1,000");
+  expect((await services(page).boundingBox()).height).toBeLessThan(500);
+  await expect(serviceRow(page, "svc-099")).not.toBeInViewport();
+  await expect(services(page)).toHaveAccessibleDescription(moreHint);
+
+  const typed = page.waitForRequest(isServiceSearch("svc-zzz"), { timeout: 5000 });
+  await field(page, "Service").fill("svc-zzz");
+  await field(page, "Service").press("Enter");
+  await typed;
+});
+
+test("partial service counts show as minimums and the hint describes the group", async ({ page }) => {
+  const top = [{ name: "checkout", count: 1200 }];
+  await page.route("**/api/logs/counts", (route) => route.fulfill({ json: countsReply({ top, partial: true }) }));
+  await signIn(page, `/?${absolute()}`);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName("checkout ≥ 1,200");
+  await expect(anyService(page)).toHaveAccessibleName("Any service ≥ 1,234");
+  await expect(services(page)).toHaveAccessibleDescription(partialHint);
+});
+
+test("a failed counts request leaves only Any service, and a typed service still searches", async ({ page }) => {
+  await page.route("**/api/logs/counts", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+  await signIn(page, `/?${absolute()}`);
+  await expect(services(page)).toHaveAccessibleDescription(unavailable);
+  await expect(services(page).getByRole("radio")).toHaveCount(1);
+  await expect(anyService(page)).toHaveAccessibleName("Any service");
+  await expect(failed(page)).toHaveCount(0);
+
+  const typed = page.waitForRequest(isServiceSearch("billing"), { timeout: 5000 });
+  await field(page, "Service").fill("billing");
+  await field(page, "Service").press("Enter");
+  await typed;
+});
+
+test("the service rows count with the minimum severity and ignore the chosen service", async ({ page }) => {
+  const sent = page.waitForRequest(isCounts);
+  await signIn(page, `/?${absolute()}&service=checkout&severity=warn`);
+  const body = (await sent).postDataJSON();
+  expect([body.service, body.min_severity]).toEqual(["checkout", "warn"]);
+  await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ \d+$/);
+  await expect(serviceRow(page, "checkout")).toBeChecked();
+  const found = await expectServiceCounts(page, body);
+  expect(found.billing).toBe(6);
+});
+
+test("a URL service opens the phone panel with its row checked", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, "/?service=checkout");
+  await expect(page.getByText("Filters (1 active)", { exact: true })).toBeVisible();
+  await expect(serviceRow(page, "checkout")).toBeVisible();
+  await expect(serviceRow(page, "checkout")).toBeChecked();
 });
 
 const within = (promise) => {
