@@ -35,6 +35,7 @@
   let names = $state.raw({ metrics: [], truncated: false, failed: false, loading: true, start: "", end: "" });
   let notice = $state("");
   let missing = $state(null);
+  let alerted = $state(false);
   let empty = $state("");
   let failed = $state("");
   let status = $state("");
@@ -98,7 +99,7 @@
 
   $effect(() => {
     if (!aggregations.includes(form.agg)) {
-      if (missing !== null && form.agg) missing = [missing, `Aggregation ${form.agg === "quantile" ? `quantile ${form.quantile}` : (AGG[form.agg] ?? form.agg)}`].filter(Boolean).join("; ");
+      if (missing !== null && form.agg) missing = [missing, `Aggregation ${form.agg === "quantile" ? `quantile ${form.quantile}` : (Object.hasOwn(AGG, form.agg) ? AGG[form.agg] : form.agg)}`].filter(Boolean).join("; ");
       form.agg = aggregations[0];
     }
   });
@@ -137,8 +138,11 @@
 
   function load(search, navigation) {
     written = search;
-    missing = new URLSearchParams(search).get("missing");
-    form = takeResume() ?? readMetricsUrl(search);
+    const params = new URLSearchParams(search);
+    const resumed = takeResume();
+    missing = resumed ? resumed.missing : (params.get("missing") ?? (params.get("agg") ? "" : null));
+    alerted = resumed ? resumed.alerted : params.has("missing");
+    form = resumed?.form ?? readMetricsUrl(search);
     moreOpen = activeCount(form) > 0;
     errors = {};
     notice = empty = failed = status = "";
@@ -163,7 +167,7 @@
     names = { ...names, loading: true };
     let reply;
     try {
-      const result = await request("/api/metrics/names", encode(found.body), mine.signal, () => $state.snapshot(form));
+      const result = await request("/api/metrics/names", encode(found.body), mine.signal, expired);
       if (!result) return false;
       reply = result.error ? undefined : result.data;
     } catch {
@@ -181,6 +185,7 @@
     return true;
   }
 
+  const expired = () => ({ form: $state.snapshot(form), missing, alerted });
   const mark = () => SENT.map((key) => form[key]).join("\n");
 
   async function start(withTags = true, navigation) {
@@ -213,7 +218,7 @@
     busy = true;
     status = "Loading chart…";
     try {
-      const result = await request("/api/metrics/query", encode(query.body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
+      const result = await request("/api/metrics/query", encode(query.body), mine.signal, expired, () => isObsolete(from));
       if (!result || mine.signal.aborted) return;
       if (result.error) return fail(result.error, sent);
       reviveGroups(result.data);
@@ -235,7 +240,7 @@
     tags = { ...tags, name, loading: true, error: undefined };
     let next;
     try {
-      const result = await request("/api/metrics/tags", encode({ name, start_unix_nano: start, end_unix_nano: end }), mine.signal, () => $state.snapshot(form));
+      const result = await request("/api/metrics/tags", encode({ name, start_unix_nano: start, end_unix_nano: end }), mine.signal, expired);
       if (!result || mine.signal.aborted) return;
       if (result.error) {
         const many = result.error.status === 400 && result.error.message.includes("too many series");
@@ -503,9 +508,9 @@
 {/if}
 
 <section class="panel chart-panel" aria-label="Chart">
-  <p class="status" role="status" aria-atomic="true">{status}{#if missing && status && !busy}<span class="visually-hidden">{" "}Opened from an Alert. This page cannot show: {missing}.</span>{/if}</p>
+  <p class="status" role="status" aria-atomic="true">{status}{#if missing && status && !busy}<span class="visually-hidden">{" "}{alerted ? "Opened from an Alert. " : ""}This page cannot show: {missing}.</span>{/if}</p>
   {#if missing}
-    <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
+    <p class="notice">{alerted ? "Opened from an Alert. " : ""}This page cannot show: {missing}.</p>
   {/if}
   {#if view?.line}
     <p class="hint" id="unit-line">{view.line}</p>

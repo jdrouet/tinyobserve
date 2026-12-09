@@ -258,7 +258,7 @@ The endpoint has eight read-only tools. Each returns the same JSON as the matchi
 - `list_metric_names` takes the same fields as `POST /api/metrics/names`.
 - `get_metric_tags` takes the same fields as `POST /api/metrics/tags`.
 - `query_metrics` takes the same fields as `POST /api/metrics/query`, described in [Check timonier's metrics](#check-timoniers-metrics).
-- `list_monitors` takes no arguments and returns the same JSON as `POST /api/alerts`, the Monitors with the state of each Alert (see [Monitors and Connectors](#monitors-and-connectors)).
+- `list_monitors` takes no arguments and returns the same JSON as `POST /api/alerts`: each Monitor with its query, condition and settings, and the state of each of its Alerts (see [Monitors and Connectors](#monitors-and-connectors)).
 - `list_dashboards` takes no arguments and returns the same JSON as `POST /api/dashboards`, the Dashboards with their Panels and queries (see [Dashboards](#dashboards)). It reflects the current config, including dashboards files after a SIGHUP.
 
 A missing or wrong token gets 401. The session cookie of the UI is not accepted. A client that sends an `Origin` header, such as a browser-based one, gets 403. The client stores the token in its own config, so protect that file.
@@ -840,7 +840,7 @@ curl -s -X POST http://127.0.0.1:8080/api/alerts \
 }
 ```
 
-Each Monitor carries its settings as configured, with the key names of "Monitors and Connectors". An optional filter that the Monitor does not set is `null`, and `attributes` is an object. `connectors` lists names only, never the settings or the token of a Connector. A log Monitor always shows `no_data` as `false`. `threshold` is a JSON number, so `threshold = 90` is listed as `90.0`.
+Each Monitor carries its settings as configured, with the key names of [Monitors and Connectors](#monitors-and-connectors). An optional filter that the Monitor does not set is `null`, and `attributes` is an object. `connectors` lists names only, never the settings or the token of a Connector. A log Monitor always shows `no_data` as `false`. `threshold` is a JSON number, so `threshold = 90` is listed as `90.0`.
 
 `state` is `ok`, `firing` or `no_data`. Monitors appear in config order, and the Alerts of a Monitor are sorted by `group`. A Monitor that has no Alert yet has an empty list. The Alerts of a Monitor that is no longer in the config are hidden. After a reload the list follows the new config at once, and the evaluator catches up at its next tick.
 
