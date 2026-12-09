@@ -11,6 +11,7 @@
     DEFAULTS,
     NETWORK_ERROR,
     ROW_CAP,
+    SEVERITY_VALUES,
     TZ,
     activeCount,
     between,
@@ -49,23 +50,40 @@
   let loadButton = $state();
   let endNote = $state();
 
+  let counts = $state.raw(null);
+  let countsFailed = $state(false);
+
   const active = $derived(activeCount(form));
   const hasMore = $derived(cursor !== null && rows.length < ROW_CAP);
+  const hint = $derived(
+    countsFailed
+      ? "Counts are not available. The filter still works."
+      : counts?.partial
+        ? "Counts stop after 50,000 logs or 32 MiB read, so they are minimums."
+        : "",
+  );
   const names = new Set();
   let controller;
+  let counting;
   let accepted = null;
   let written;
 
-  onDestroy(() => controller?.abort());
+  const show = (n) => (n === undefined ? "" : (counts.partial ? "≥ " : "") + n.toLocaleString("en-US"));
+  const stop = () => {
+    controller?.abort();
+    counting?.abort();
+  };
 
-  // A link, Back or Forward aborts the search in flight. One to the URL already shown changes nothing
-  // the effect sees, so it reloads here.
+  onDestroy(stop);
+
+  // A link, Back or Forward aborts the search and its counts in flight. One to the URL already shown
+  // changes nothing the effect sees, so it reloads here.
   beforeNavigate((navigation) => {
     const { to, type } = navigation;
     if (!to) return;
-    if (to.route.id !== page.route.id) controller?.abort();
+    if (to.route.id !== page.route.id) stop();
     else if (type !== "goto") {
-      controller?.abort();
+      stop();
       if (to.url.search === written) load(written, navigation);
     }
   });
@@ -132,6 +150,7 @@
     controller?.abort();
     const mine = (controller = new AbortController());
     const from = entry(navigation);
+    let handled = false;
     loading = true;
     if (more) {
       moreError = "";
@@ -141,22 +160,46 @@
       open = null;
       empty = error = "";
       status = "Searching…";
+      counting?.abort();
+      counts = null;
+      countsFailed = false;
     }
     try {
       const result = await request("/api/logs/search", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
       if (!result || mine.signal.aborted) return;
+      handled = true;
       if (result.data) reviveLogs(result.data);
-      if (result.error) return showError(failure(result.error), more);
-      if (!more) {
-        accepted = { body, window };
-        const s = replaceUrl("?" + snapshot(sent), from);
-        if (s !== undefined) written = s;
+      if (result.error) showError(failure(result.error), more);
+      else {
+        if (!more) {
+          accepted = { body, window };
+          const s = replaceUrl("?" + snapshot(sent), from);
+          if (s !== undefined) written = s;
+        }
+        render(result.data, body, more);
       }
-      render(result.data, body, more);
     } catch {
-      if (!mine.signal.aborted) showError(NETWORK_ERROR, more);
+      if (!mine.signal.aborted) {
+        handled = true;
+        showError(NETWORK_ERROR, more);
+      }
     } finally {
       if (controller === mine) loading = loadingMore = false;
+    }
+    if (handled && !more && controller === mine && !mine.signal.aborted && !isObsolete(from)) count(body, from);
+  }
+
+  // Runs after the search settles, so it never holds up the rows or Load older. A failure only shows the hint.
+  async function count(body, from) {
+    const mine = (counting = new AbortController());
+    const fresh = () => counting === mine && !mine.signal.aborted && !isObsolete(from);
+    try {
+      const result = await request("/api/logs/counts", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
+      if (!result || !fresh()) return;
+      if (result.error) countsFailed = true;
+      else counts = result.data;
+    } catch {
+      if (fresh()) countsFailed = true;
     }
   }
 
@@ -262,18 +305,23 @@
             </datalist>
             <p class="hint" id="service-hint">Exact service.name. Leave empty for all services.</p>
           </div>
-          <div class="field">
-            <label for="severity">Min. severity</label>
-            <select id="severity" name="severity" bind:value={form.severity}>
-              <option value="">Any</option>
-              <option value="trace">Trace and above</option>
-              <option value="debug">Debug and above</option>
-              <option value="info">Info and above</option>
-              <option value="warn">Warn and above</option>
-              <option value="error">Error and above</option>
-              <option value="fatal">Fatal only</option>
-            </select>
-          </div>
+          <fieldset
+            aria-describedby={hint ? "severity-hint" : undefined}
+            onchange={(event) => event.currentTarget.form.requestSubmit()}
+          >
+            <legend>Min. severity</legend>
+            <label class="check"
+              ><input type="radio" name="severity" value="" bind:group={form.severity} /> Any
+              <span class="count">{show(counts?.total)}</span></label
+            >
+            {#each SEVERITY_VALUES as v}
+              <label class="check"
+                ><input type="radio" name="severity" value={v} bind:group={form.severity} /> {v}
+                <span class="count">{show(counts?.severity[v])}</span></label
+              >
+            {/each}
+            {#if hint}<p class="hint" id="severity-hint">{hint}</p>{/if}
+          </fieldset>
           <div class="field">
             <label for="attributes">Attributes</label>
             <textarea
@@ -416,6 +464,31 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     resize: vertical;
+  }
+
+  fieldset {
+    display: grid;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  fieldset label {
+    text-transform: capitalize;
+  }
+
+  legend {
+    padding: 0;
+    margin-block-end: var(--space-1);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+  }
+
+  .count {
+    margin-inline-start: auto;
+    color: var(--color-text-muted);
+    font: var(--text-sm) var(--font-mono);
   }
 
   .rows-panel {

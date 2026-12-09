@@ -153,7 +153,9 @@ test("A failed session check shows a retry panel, not the sign-in card", async (
 });
 
 test("A revoked token ends the session on reload", async ({ page, context, baseURL }) => {
+  const counted = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/logs/counts");
   await signedIn(page);
+  await counted;
   await context.addCookies([
     {
       name: "tinyobserve_session",

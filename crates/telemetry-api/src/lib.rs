@@ -3,7 +3,9 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
-use tinyobserve_telemetry::{AnyValue, Cursor, KeyValue, LogRecord, Page, Query, Severity};
+use tinyobserve_telemetry::{
+    AnyValue, Cursor, KeyValue, LogRecord, Page, Query, Severity, SeverityCounts,
+};
 
 mod config;
 mod metrics;
@@ -232,6 +234,17 @@ fn encode_page(page: Page, max_bytes: usize) -> Vec<u8> {
         max_bytes,
         log_json,
     )
+}
+
+fn encode_severity_counts(counts: SeverityCounts) -> Vec<u8> {
+    let mut out = format!(r#"{{"total":{},"severity":{{"#, counts.total);
+    for (i, (level, count)) in Severity::ALL.iter().zip(counts.at_least).enumerate() {
+        let name = serde_json::to_string(level).expect("a level serializes");
+        let comma = if i == 0 { "" } else { "," };
+        write!(out, "{comma}{name}:{count}").expect("a string takes writes");
+    }
+    write!(out, r#"}},"partial":{}}}"#, counts.partial).expect("a string takes writes");
+    out.into_bytes()
 }
 
 fn encode_capped<T>(

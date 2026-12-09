@@ -27,7 +27,8 @@ use crate::metrics::{
 };
 use crate::traces::{encode_trace, encode_trace_page, parse_trace_request, parse_traces_request};
 use crate::{
-    Alerts, Assets, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, encode_page, parse_request, session,
+    Alerts, Assets, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, encode_page, encode_severity_counts,
+    parse_request, session,
 };
 
 const MAX_IN_FLIGHT: usize = 4;
@@ -140,6 +141,7 @@ async fn handle<S: LogStore + MetricStore + TraceStore, L: Alerts>(
     let path = request.uri().path();
     let mut reply = match path {
         "/api/logs/search" => search(state, request).await,
+        "/api/logs/counts" => counts(state, request).await,
         "/api/metrics/query" => metrics_query(state, request).await,
         "/api/metrics/names" => metrics_names(state, request).await,
         "/api/metrics/tags" => metrics_tags(state, request).await,
@@ -332,6 +334,29 @@ async fn search_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
         "search timed out",
         state.search.logs(query, limit, after),
         |page| encode_page(page, MAX_RESPONSE_BYTES),
+    )
+    .await
+}
+
+async fn counts<S: LogStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
+    let (body, _permit) = match read_request(state, request).await {
+        Ok(read) => read,
+        Err(reply) => return reply,
+    };
+    count_logs(state, &body).await
+}
+
+async fn count_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
+    let (query, _, _) = match parse_request(body) {
+        Ok(parsed) => parsed,
+        Err(err) => return error(StatusCode::BAD_REQUEST, &err.to_string()),
+    };
+    answer(
+        "log count",
+        state.config.search_timeout_secs,
+        "count timed out",
+        state.search.severity_counts(query),
+        encode_severity_counts,
     )
     .await
 }

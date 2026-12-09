@@ -12,8 +12,8 @@ use tinyobserve_telemetry::{
     Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, KeyValue, LogCount,
     LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind, MetricQuery,
     MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query, QueryError,
-    Scalar, Search, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel, Trace, TracePage,
-    TraceQuery, TraceRoot, TraceStore, TraceSummary,
+    Scalar, Search, SeverityCounts, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel,
+    Trace, TracePage, TraceQuery, TraceRoot, TraceStore, TraceSummary,
 };
 use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
 
@@ -87,6 +87,26 @@ impl LogStore for Fake {
         _: LogCountQuery,
     ) -> impl Future<Output = Result<Vec<LogCount>, QueryError>> + Send {
         std::future::ready(Ok(Vec::new()))
+    }
+
+    async fn count_severities(&self, query: Query) -> Result<SeverityCounts, QueryError> {
+        match query.service.as_deref() {
+            Some("slow") => {
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
+            Some("down") => Err(QueryError::StorageUnavailable),
+            Some("partial") => Ok(SeverityCounts {
+                total: 7,
+                at_least: [6, 5, 4, 3, 2, 1],
+                partial: true,
+            }),
+            _ => Ok(SeverityCounts {
+                total: 100,
+                at_least: [90, 80, 70, 60, 50, 40],
+                partial: false,
+            }),
+        }
     }
 }
 
@@ -1876,4 +1896,66 @@ fn read_failures_child() {
     }
     let timed_out = post_to(TRACES, addr, &[AUTH, JSON], &traces_body("timeout"));
     assert_eq!(timed_out.status, 503);
+}
+
+const COUNTS: &str = "/api/logs/counts";
+
+fn counts(addr: SocketAddr, body: &str) -> Response {
+    post_to(COUNTS, addr, &[AUTH, JSON], body)
+}
+
+#[test]
+fn severity_counts_are_served_as_json() {
+    let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
+    let response = counts(addr, VALID);
+    assert_eq!(
+        response.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
+    assert_eq!(
+        String::from_utf8(response.body).unwrap(),
+        r#"{"total":100,"severity":{"trace":90,"debug":80,"info":70,"warn":60,"error":50,"fatal":40},"partial":false}"#
+    );
+    let partial = counts(
+        addr,
+        r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"partial"}"#,
+    );
+    assert_eq!(
+        String::from_utf8(partial.body).unwrap(),
+        r#"{"total":7,"severity":{"trace":6,"debug":5,"info":4,"warn":3,"error":2,"fatal":1},"partial":true}"#
+    );
+}
+
+#[test]
+fn severity_counts_accept_and_ignore_search_paging_fields() {
+    let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
+    let body = r#"{"start_unix_nano":1,"end_unix_nano":1000,"min_severity":"error","limit":1,"cursor":"5.7"}"#;
+    assert_eq!(counts(addr, body).status, 200);
+}
+
+#[test]
+fn severity_counts_refuse_what_search_refuses() {
+    let addr = start(LONG_TIMEOUT_SECS, 1);
+    for body in [
+        r#"{"start_unix_nano":1,"end_unix_nano":1000,"cursor":"x"}"#,
+        r#"{"start_unix_nano":1,"end_unix_nano":1000,"nope":1}"#,
+    ] {
+        assert_eq!(counts(addr, body).status, 400, "{body}");
+    }
+    let down = counts(
+        addr,
+        r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"down"}"#,
+    );
+    assert_eq!(down.status, 503);
+    assert_eq!(down.error(), "storage is not available");
+    let slow = counts(
+        addr,
+        r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"slow"}"#,
+    );
+    assert_eq!(slow.status, 503);
+    assert_eq!(slow.error(), "count timed out");
+    assert_eq!(post_to(COUNTS, addr, &[JSON], VALID).status, 401);
+    assert_eq!(exchange(addr, "GET", COUNTS, &[AUTH], b"").status, 405);
 }

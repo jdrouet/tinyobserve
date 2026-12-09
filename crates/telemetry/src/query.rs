@@ -40,6 +40,16 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// Every level, lowest first.
+    pub const ALL: [Self; 6] = [
+        Self::Trace,
+        Self::Debug,
+        Self::Info,
+        Self::Warn,
+        Self::Error,
+        Self::Fatal,
+    ];
+
     /// Lowest OTLP severity number of the level.
     #[must_use]
     pub fn number(self) -> i32 {
@@ -50,6 +60,32 @@ impl Severity {
             Self::Warn => 13,
             Self::Error => 17,
             Self::Fatal => 21,
+        }
+    }
+}
+
+/// Whether a record with `severity_number` meets the minimum `min`; unset (0) never does.
+fn passes(severity_number: i32, min: i32) -> bool {
+    severity_number != 0 && severity_number >= min
+}
+
+/// Matching records, in total and at or above each level, as `Severity::ALL` indexes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeverityCounts {
+    /// Every matching record, unset severity included.
+    pub total: u64,
+    /// Matching records at or above each level of `Severity::ALL`.
+    pub at_least: [u64; 6],
+    /// The read stopped at its budget while more candidates remained, so counts are lower bounds.
+    pub partial: bool,
+}
+
+impl SeverityCounts {
+    /// Counts one matching record.
+    pub fn add(&mut self, severity_number: i32) {
+        self.total += 1;
+        for (count, level) in self.at_least.iter_mut().zip(Severity::ALL) {
+            *count += u64::from(passes(severity_number, level.number()));
         }
     }
 }
@@ -360,6 +396,14 @@ impl<S: LogStore> Search<S> {
         }
         self.store.count(query).await
     }
+
+    /// Counts matching logs in total and per minimum severity, newest first within the store's
+    /// read budget. `min_severity_number` is ignored. Rejects an invalid range.
+    pub async fn severity_counts(&self, mut query: Query) -> Result<SeverityCounts, QueryError> {
+        query.end_unix_nano = checked_range(query.start_unix_nano, query.end_unix_nano)?;
+        query.min_severity_number = None;
+        self.store.count_severities(query).await
+    }
 }
 
 pub(crate) fn has(attributes: &[KeyValue], key: &str, value: &AnyValue) -> bool {
@@ -375,7 +419,7 @@ impl Query {
         (self.start_unix_nano..self.end_unix_nano).contains(&record.time_unix_nano)
             && self
                 .min_severity_number
-                .is_none_or(|min| record.severity_number != 0 && record.severity_number >= min)
+                .is_none_or(|min| passes(record.severity_number, min))
             && self.service.as_ref().is_none_or(|service| {
                 has(
                     &record.resource_attributes,
@@ -825,5 +869,22 @@ mod tests {
             ..query()
         };
         assert!(count(&[], none, &records).unwrap().is_empty());
+    }
+
+    #[test]
+    fn severity_counts_add_is_cumulative_and_skips_unset_levels() {
+        let added = |number| {
+            let mut counts = SeverityCounts::default();
+            counts.add(number);
+            counts
+        };
+        let counts = |total, at_least| SeverityCounts {
+            total,
+            at_least,
+            partial: false,
+        };
+        assert_eq!(added(0), counts(1, [0; 6]));
+        assert_eq!(added(14), counts(1, [1, 1, 1, 1, 0, 0]));
+        assert_eq!(added(30), counts(1, [1; 6]));
     }
 }

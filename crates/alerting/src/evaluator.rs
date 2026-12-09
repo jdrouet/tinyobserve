@@ -500,7 +500,7 @@ mod tests {
     use tinyobserve_telemetry::{
         Aggregation, Cursor, LogCount, LogCountQuery, LogRecord, MAX_RANGE_NANOS, MetricGroup,
         MetricName, MetricQuery, MetricResult, MetricTags, Page, Point, Query, QueryError,
-        Severity,
+        Severity, SeverityCounts,
     };
 
     use super::*;
@@ -550,6 +550,13 @@ mod tests {
             } else {
                 Ok(self.counts.lock().unwrap().clone())
             })
+        }
+
+        fn count_severities(
+            &self,
+            _: Query,
+        ) -> impl Future<Output = Result<SeverityCounts, QueryError>> + Send {
+            std::future::ready(Ok(SeverityCounts::default()))
         }
     }
 
