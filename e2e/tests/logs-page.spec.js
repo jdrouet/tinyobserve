@@ -1311,6 +1311,7 @@ test("the first view of the Logs page fetches no lazy CSS", async ({ page }) => 
     await signIn(page, "/?text=order");
     await within(seen);
     const before = [...sheets];
+    expect(before.filter((url) => /\/detail\.[^/]*\.css$/.test(url))).toEqual([]);
     release();
     await expect(status(page)).toContainText("Showing");
     await expect.poll(() => sheets.length - before.length, { timeout: 5000 }).toBeGreaterThan(0);
@@ -1321,9 +1322,13 @@ test("the first view of the Logs page fetches no lazy CSS", async ({ page }) => 
 
 test("a failed detail chunk collapses the row, and the next click retries", async ({ page }) => {
   let blocked = true;
+  let aborts = 0;
   await page.route("**/_app/immutable/chunks/*.js", async (route) => {
     const response = await route.fetch({ timeout: 5000 });
-    if (blocked && (await response.text()).includes("detail-message")) return route.abort();
+    if (blocked && (await response.text()).includes("detail-message")) {
+      aborts++;
+      return route.abort();
+    }
     await route.fulfill({ response }).catch(() => {});
   });
   await signIn(page, "/?text=order");
@@ -1332,6 +1337,7 @@ test("a failed detail chunk collapses the row, and the next click retries", asyn
   await rowButton(page).click();
   await expect(rowButton(page)).toHaveAttribute("aria-expanded", "false", { timeout: 5000 });
   await expect(rowButton(page)).toBeFocused();
+  await expect.poll(() => aborts, { timeout: 5000 }).toBeGreaterThanOrEqual(2);
   blocked = false;
   await rowButton(page).click();
   await expect(logAttributes(page)).toBeVisible({ timeout: 5000 });
