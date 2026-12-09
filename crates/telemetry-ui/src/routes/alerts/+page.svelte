@@ -153,7 +153,7 @@
   </button>
 </div>
 
-<p class="status" role="status">{status}</p>
+<p class="status" role="status" aria-atomic="true">{status}</p>
 
 {#if failed}
   <div class="error-panel" role="alert">
