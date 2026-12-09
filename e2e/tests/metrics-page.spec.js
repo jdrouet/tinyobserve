@@ -952,3 +952,67 @@ test("the metric link to the URL already shown reloads its chart, even when the 
     open();
   }
 });
+
+const FALLBACK = "/metrics?range=1h&name=queue.depth&agg=rate";
+const NOTE = "This page cannot show: Aggregation Rate per second.";
+const drawn = (page, agg) => page.getByRole("img", { name: new RegExp(`Chart of queue\\.depth, ${agg},`) });
+
+test("a link with an aggregation the metric does not offer says so", async ({ page }) => {
+  await signIn(page, FALLBACK);
+  await expect(drawn(page, "Average")).toBeVisible();
+  await expect(page.locator("p.notice")).toHaveText(NOTE);
+  await expect(status(page)).toContainText(NOTE);
+  await expect(page.getByText("Opened from an Alert")).toHaveCount(0);
+  await field(page, "Aggregation").selectOption("max");
+  await expect(page.getByText("This page cannot show")).toHaveCount(0);
+
+  await page.goto("/metrics?range=1h&name=queue.depth&agg=max");
+  await expect(drawn(page, "Max")).toBeVisible();
+  await expect(page.getByText("This page cannot show")).toHaveCount(0);
+
+  let release;
+  const gate = new Promise((done) => (release = done));
+  await page.route("**/api/metrics/names", async (route) => {
+    await gate;
+    await route.fulfill({ json: { metrics: [descriptor("queue.depth", "counter", "1")], truncated: false } });
+  });
+  await fakeQuery(page);
+  try {
+    await page.goto("/metrics?range=1h&name=queue.depth");
+    await expect(field(page, "Aggregation").locator("option:checked")).toHaveText("Average");
+    release();
+    await expect(drawn(page, "Rate per second")).toBeVisible();
+    await expect(page.getByText("This page cannot show")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+test("the aggregation note survives a sign-in", async ({ page }) => {
+  await page.route("**/api/metrics/query", (route) => route.fulfill({ status: 401 }), { times: 1 });
+  await signIn(page, FALLBACK);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await submitSignIn(page);
+  await expect(drawn(page, "Average")).toBeVisible();
+  await expect(page.locator("p.notice")).toHaveText(NOTE);
+});
+
+test("an Alert link keeps its origin in the note across a sign-in after the chart rewrote the URL", async ({ page }) => {
+  let release;
+  const gate = new Promise((done) => (release = done));
+  await page.route("**/api/metrics/tags", async (route) => {
+    await gate;
+    await route.fulfill({ status: 401 });
+  }, { times: 1 });
+  try {
+    await signIn(page, `${FALLBACK}&missing=`);
+    await expect(drawn(page, "Average")).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.has("missing")).toBe(false);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await submitSignIn(page);
+  await expect(drawn(page, "Average")).toBeVisible();
+  await expect(page.locator("p.notice")).toHaveText(`Opened from an Alert. ${NOTE}`);
+});
