@@ -597,13 +597,16 @@ test("Back after a nav link superseded the Alert row leaves focus alone", async 
     route.fulfill({ json: { timestamps_unix_nano: [], groups: [], metrics: [], truncated: false, series: 0, tags: [] } }),
   );
   let hold = null;
-  let held = 0;
+  const held = new Set();
   await page.route("**/_app/immutable/**/*.js", async (route) => {
-    if (hold) {
-      held++;
-      await hold;
+    const gate = hold;
+    if (!gate) return route.continue();
+    const response = await route.fetch({ timeout: 5000 });
+    if ((await response.text()).includes("Show chart")) {
+      held.add(route.request().url());
+      await gate;
     }
-    await route.continue();
+    return route.fulfill({ response });
   });
   await signIn(page, "/alerts");
   await alertsLoaded(page, 2);
@@ -613,12 +616,13 @@ test("Back after a nav link superseded the Alert row leaves focus alone", async 
   const second = rowFor(block(page, "m-two"), "b");
   await second.focus();
   await page.keyboard.press("Enter");
-  await expect.poll(() => held).toBeGreaterThan(0);
+  await expect.poll(() => held.size).toBe(1);
   await expect(page).toHaveURL(/\/alerts$/);
   await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
   hold = null;
   release();
   await expect(h1(page, "Metrics")).toBeVisible();
+  expect(held.size).toBe(1);
   await expect(page).toHaveURL(/\/metrics$/);
 
   await page.goBack();
