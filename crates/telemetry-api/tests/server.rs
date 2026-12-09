@@ -1556,6 +1556,9 @@ fn tools_list_has_read_only_monitor_and_dashboard_tools() {
         let tool = tools.iter().find(|tool| tool["name"] == name);
         assert_eq!(tool.unwrap()["annotations"]["readOnlyHint"], true);
     }
+    let monitors = tools.iter().find(|tool| tool["name"] == "list_monitors");
+    let description = monitors.unwrap()["description"].as_str().unwrap();
+    assert!(description.contains("query, condition and settings"));
 }
 
 #[test]

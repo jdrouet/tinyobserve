@@ -256,7 +256,7 @@ async fn tool_result(id: &Value, reply: Reply) -> Reply {
 fn list_monitors_tool() -> Value {
     json!({
         "name": LIST_MONITORS,
-        "description": "List the Monitors with the current state of each Alert (ok, firing or no_data). Returns the same data as the alerts page and the same response as POST /api/alerts.",
+        "description": "List the Monitors, each with its query, condition and settings as configured, and the current state of each of its Alerts (ok, firing or no_data). Returns the same data as the alerts page and the same response as POST /api/alerts.",
         "annotations": {"readOnlyHint": true},
         "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
     })
