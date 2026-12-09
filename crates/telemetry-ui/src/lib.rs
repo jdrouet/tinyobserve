@@ -211,9 +211,9 @@ mod tests {
             l.as_bytes().windows(3).any(|w| {
                 matches!(
                     w[0],
-                    b'"' | b'\'' | b'`' | b' ' | b'\t' | b':' | b'[' | b'{'
+                    b'"' | b'\'' | b'`' | b' ' | b'\t' | b':' | b'[' | b'{' | b'=' | b','
                 ) && w[1] == b'_'
-                    && w[2].is_ascii_alphanumeric()
+                    && (w[2].is_ascii_alphanumeric() || w[2] == b'_')
             })
         });
         let segments: Vec<&str> = if css {
@@ -225,9 +225,9 @@ mod tests {
                 .collect()
         };
         let styles = segments.iter().any(|s| {
-            s.as_bytes()
-                .windows(3)
-                .any(|w| w[0] == b'.' && w[1] == b'_' && w[2].is_ascii_alphanumeric())
+            s.as_bytes().windows(3).any(|w| {
+                w[0] == b'.' && w[1] == b'_' && (w[2].is_ascii_alphanumeric() || w[2] == b'_')
+            })
         });
         markup || styles
     }
@@ -626,6 +626,10 @@ mod tests {
             (false, "<p class:_ab>"),
             (false, "<style>._ab{}</style>"),
             (true, "._ab {}"),
+            (false, "<p class=_tr>"),
+            (false, "<p class={{active:true,_tr:true}}>"),
+            (false, r#"<p class="__custom">"#),
+            (true, ".__custom {}"),
         ] {
             assert!(underscore_class(css, text), "flag row ({css}, {text})");
         }
