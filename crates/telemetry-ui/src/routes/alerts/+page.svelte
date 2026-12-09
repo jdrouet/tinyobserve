@@ -110,14 +110,19 @@
   {@const [tone, word] = STATES[a.state]}
   {@const since = millis(a.since_unix_nano)}
   {@const key = m.name + "\n" + a.group}
+  {@const fresh = (e) => (e.currentTarget.href = alertHref(m, a, Date.now()))}
   <li>
+    <!-- The browser reads the href when it opens or copies the link, so each way in rebuilds it for now. -->
     <a
       class="alert-row"
       data-alert={key}
       href={alertHref(m, a, checkedAt)}
+      onpointerdown={fresh}
+      onauxclick={fresh}
+      oncontextmenu={fresh}
       onclick={(e) => {
         const link = e.currentTarget;
-        link.href = alertHref(m, a, Date.now());
+        fresh(e);
         if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && !e.defaultPrevented) {
           const index = entry().index;
           opened.set(index, { key, route: m.query.signal === "metrics" ? "/metrics" : "/" });
