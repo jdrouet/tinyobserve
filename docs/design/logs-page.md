@@ -10,6 +10,8 @@ Note: #464 (2026-12-07) moves the Time range, From and To fields into the shared
 
 Note: #549 (2026-12-09) replaces the Min. severity `<select>` with radio rows that show counts. The section "#549: severity counts in the filters" is the current spec for that field; the Filters table row for Min. severity and the #462 statement "nothing becomes a checkbox" no longer hold for it.
 
+Note: #550 (2026-12-09) adds service radio rows with counts under the Service field and drops the service `<datalist>`. The section "#550: service counts in the filters" is the current spec for that field; the Filters table row for Service, the datalist in the #462 list of what carries over, and "There is no endpoint that lists services" in "What the API gives us" no longer hold.
+
 Design spec for story #7, "Browse and search logs in a web page". It uses the tokens, components and rules in `README.md`.
 
 ## Job
@@ -336,6 +338,208 @@ At 1280 x 800 unless stated.
 ### Open questions
 
 None blocking. For the PO to confirm: a click on a row searches at once (acceptance criterion 3 reads that way), which is a change from the `<select>`, which waited for Search. If the PO prefers Search to apply it, remove the `onchange` and criterion 7's "starts one search" becomes "after Search".
+
+## #550: service counts in the filters
+
+Under the Service text field, a group of radio rows lists the services that sent matching logs, each with its count, largest first. It reuses the #549 severity rows: the same `.check` row, `.count`, counts request, and partial and failed hints. Choosing a row sets the Service filter and searches; typing a name in the text field still works. The PO decided single-select (ADR 0039): rows are radio choices. Multi-select, attribute counts (#552) and the histogram (#471) are not part of this section.
+
+Job: when I narrow a search, I want to see which services sent matching logs and how many, so I can pick the noisy one with one click instead of remembering and typing its exact name.
+
+### Budget
+
+The story may add at most 2,000 B (gzip, as `bundle_stays_within_budget` counts) to first load and 2,000 B to total JS and CSS. Estimates have run about 1.7 KB optimistic, so the design aims at about 700 B and spends it this way:
+
+- No new component, no new token, no new live region, no icon and no new request: the services come in the same `POST /api/logs/counts` response as the severity counts.
+- Reused from #549 unchanged: `.check` (in `app.css`), the `fieldset` and `legend` rules, `.count`, the `show()` formatter with its `≥ ` prefix, the `hint` text with its two sentences, the "clear on a new search, fill after the search settles" logic, and the fieldset `onchange` that submits the form (the same handler on the new fieldset).
+- Removed: the `<datalist id="services">`, the `list="services"` attribute, the `names` set, the `services` state built from loaded rows, and the `names.add` in `toRow`. The rows replace the suggestions with better data (every matching service in the range, not only those in loaded rows). This pays for part of the new markup.
+- New CSS: one rule for the scroll box, `flex: none` added to `.count`, one `overflow-wrap` rule, and the #549 `text-transform` rule narrowed to the severity fieldset (see Tokens).
+- New copy: the legend, "Any service" and one note sentence.
+
+If the measured cost does not fit, stop and bring it back to the PO. Drop nothing from Accessibility to make it fit.
+
+### Markup
+
+```html
+<div class="field">
+  <label for="service">Service</label>
+  <input type="text" id="service" name="service" autocomplete="off" autocapitalize="off"
+         spellcheck="false" aria-describedby="service-hint" />            <!-- no list=, no <datalist> -->
+  <p class="hint" id="service-hint">Exact service.name. Leave empty for all services.</p>
+</div>
+<fieldset class="services" aria-describedby="services-more services-hint">  <!-- only the ids that show -->
+  <legend>Services found</legend>
+  <label class="check"><input type="radio" name="services" value="" /> Any service <span class="count">2,199</span></label>
+  <div class="service-list">
+    <label class="check"><input type="radio" name="services" value="api" /> api <span class="count">1,940</span></label>
+    <label class="check"><input type="radio" name="services" value="worker" /> worker <span class="count">212</span></label>
+    <!-- up to 100 rows, in the order the server sends -->
+  </div>
+  <p class="hint" id="services-more">More services sent logs than this list holds. Type a name above to filter by one.</p>  <!-- only with the "more" flag -->
+  <p class="hint" id="services-hint">Counts stop after 50,000 logs or 32 MiB read, so they are minimums.</p>  <!-- only when partial or failed -->
+</fieldset>
+<fieldset class="severity" …>  <!-- #549, gains class="severity" -->
+```
+
+- One state, two controls: the text input (`bind:value`) and the radios (`bind:group`) both bind `form.service`. Choosing a row writes its name into the text field; typing a listed name checks its row; an empty field checks "Any service"; a name that is not listed checks no row. No code keeps them in step.
+- The radios are named `services` so they do not share a name with the text input. The page builds the request body from `form`, so the name is never sent.
+- "Any service" stays outside `.service-list`, so the reset is always visible. Its value is `""`, so it sends no `service`, like an empty text field.
+- Rows come from the counts response in its order, keyed by name (`{#each … (name)}`), so a row that stays in the list keeps its DOM node and its focus when the counts refill.
+- The service name shows as sent, with no `text-transform`: names are case sensitive and the filter is an exact match.
+- Keep one literal space between the name and the count `<span>`, as in #549, so the accessible name reads "api 1,940".
+- Logs with no `service.name` get no row. The search's `service` filter is an exact match and cannot select "absent", so a "(no service)" row could not filter. Those logs count in "Any service" only, so the rows can sum to less than "Any service". The row table still shows "(no service)".
+
+### Counts
+
+What the UI needs from `POST /api/logs/counts`, next to `severity` (the shape is the architect's choice):
+
+| Need | Why |
+|---|---|
+| A total for "Any service": logs matching every filter except `service` (range, Message contains, Min. severity, Attributes), logs without `service.name` included | The "Any service" count |
+| Up to 100 (`MAX_LOG_GROUPS`) `name` and `count` pairs, largest count first, ties by name ascending, no empty name | The rows, rendered in the order received; the page does not sort |
+| A flag: more services matched than the pairs hold | The "not listed" note |
+| The partial flag | The `≥ ` prefix and the partial hint |
+
+- The service counts ignore the page's own Service filter and apply Min. severity. The severity counts (#549) ignore Min. severity and apply Service. Both come from the same request body, which the page sends unchanged.
+- A non-partial row count equals the number of logs `/api/logs/search` returns with that `service` and the other filters, through every page (ADR 0039 invariant 4, extended to services).
+- One partial flag covers both groups, because they share one read budget. If the architect returns one flag per group, each group reads its own flag; nothing else in this design changes.
+- Format and partial display exactly as #549: `n.toLocaleString("en-US")`, partial `≥ 1,234`.
+- A typed service that is not among the listed rows has no row and no count. The page does not request it separately.
+
+### States
+
+| State | "Any service" | Service rows | Hints |
+|---|---|---|---|
+| Page load, counts not back yet | Shown, empty count | None yet | None |
+| New search started | Empty count | The last list stays: names kept, counts emptied | Cleared |
+| Counts arrived | Total | Replaced by the new list, with counts | "More services…" when the flag is set |
+| Partial | `≥ n` | `≥ n` on every row | Partial hint, and "More services…" when set |
+| Counts failed or timed out | Empty count | The last list stays with empty counts (none on first load) | "Counts are not available. The filter still works." |
+| No logs match | "Any service 0" | None | None |
+| Typed service not listed | Checked only when the field is empty | No row checked | As above |
+| Disabled | Nothing is disabled | | |
+
+- Why the names stay during a search, when #549 blanks only counts: a click on a service row starts a search. If the list were removed, the focused radio would go with it and focus would fall to `<body>`. Keeping the keyed list keeps focus on the radio. The counts still blank, so no stale number shows next to new rows.
+- When the new list arrives, rows can move, appear or go away. If the focused row goes away (its service sent no matching logs this time), the page does not move focus.
+- As in #549: no spinner, no placeholder, no error panel, no focus move and no status-line change for counts. A 401 on the counts request ends the Session.
+
+### Interaction and keyboard
+
+- Choosing a row runs a new search at once through the fieldset `onchange` (`requestSubmit`), as for severity. The search sends `service` with the row's name, and the existing URL state writes `service=…`. Do not move the handler up to the panel: the text field's `change` event would then search on blur.
+- Typing in the text field does not search; Enter or Search does, as today.
+- Keyboard: the group is one Tab stop. With a row checked, Tab lands on it. With none checked (a typed name that is not listed), Tab lands on "Any service" and Shift+Tab on the last row (native radio behaviour). Up/Down and Left/Right move the choice and each move searches; a newer search aborts the older one, as for severity. Focus stays on the radio.
+- The browser scrolls the focused radio into view inside `.service-list`, so arrow keys reach every row of a long list.
+- Focus order in the filter panel: Service text field, the "Services found" group, the "Min. severity" group, Attributes.
+- Focus ring: the global `:focus-visible` outline on the radio. `.service-list` has `padding-inline-start: var(--space-1)` so its overflow does not clip the ring's left side (`--focus-width` plus `--focus-offset`), and a matching negative margin so its rows line up with "Any service".
+- The whole row is the target: `--control-h` tall (28 px, 44 px with `pointer: coarse`), the full list width.
+
+### Long lists
+
+- `.service-list` has `max-height: calc(10.5 * var(--control-h))` and `overflow-y: auto`: 294 px on desktop, 462 px with `pointer: coarse`. The half row at the bottom shows that the list scrolls. A homelab with ten services or fewer sees no scroll box.
+- With 100 services, Min. severity and Attributes stay within reach: on desktop the filter panel scrolls as #462 says, and the service list takes only 294 px of it.
+- On phones (below 60rem) this is the one exception to #462's "no panel has its own scroll". Without it, 100 rows of 44 px (4,400 px) inside the Filters disclosure would push Min. severity and Attributes far down the page. Touch scrolling passes to the page at the list's ends (browser default); no `overscroll-behavior` is set.
+- The list holds at most 100 rows, so it needs no virtualisation.
+
+### Screen reader
+
+- The group is announced by its legend: "Services found, group". Each radio's name is its service name and count, for example "api 1,940, radio button, checked, 2 of 6". Partial counts read as "greater than or equal to".
+- The fieldset's `aria-describedby` lists the ids of the note and hint that show, so both are read when focus enters the group. With neither, there is no `aria-describedby`.
+- The text field keeps its label "Service" and its hint. No new live region; the status line stays the only `role="status"`.
+
+### Tokens
+
+Reused unchanged: `.check`, `.check input`, `.hint` (`--color-text-muted`, `--text-sm`), the #549 `fieldset` and `legend` rules, `accent-color`, `:focus-visible`.
+
+Changed or new, scoped to the Logs page:
+
+- `fieldset label { text-transform: capitalize }` becomes `.severity label { text-transform: capitalize }`, with `class="severity"` on the severity fieldset. Service names must keep their case.
+- `.count` gains `flex: none`, so a long service name wraps and the count keeps its full width. The severity rows look the same.
+- `.services label { overflow-wrap: anywhere }`: a 60-character name with no spaces wraps inside the 176 px panel instead of overflowing. The row grows taller.
+- `.service-list { max-height: calc(10.5 * var(--control-h)); overflow-y: auto; padding-inline-start: var(--space-1); margin-inline-start: calc(-1 * var(--space-1)) }`.
+
+Contrast as #549: names `--color-text` on `--color-panel`, counts and hints `--color-text-muted` on `--color-panel` (at least 4.5:1 in both schemes), checked radio `--color-accent` (at least 3:1).
+
+### Layout
+
+Desktop, filter panel 200 px (176 px content):
+
+```
+Service
+[api                 ]
+Exact service.name. …
+Services found
+( ) Any service  2,199
+(•) api          1,940   ┐
+( ) worker         212   │ .service-list, scrolls past 10.5 rows
+( ) cron            37   ┘
+More services sent…      only with the "more" flag
+Min. severity
+(•) Any          1,940
+…
+Attributes
+```
+
+The widest fixed row, `( ) Any service   ≥ 50,000`, is 20 + 8 + about 75 + 8 + about 62 px, inside 176 px. A long service name wraps under itself; the count stays right aligned.
+
+Phone, below 60rem: the same group inside the Filters `<details>`, full width, 44 px rows, list capped at 462 px. The disclosure opens on load when the URL sets `service`, and "Filters (N active)" counts it as 1, both as today.
+
+At 200% text the cap is in rem, so it grows with the text, and names wrap rather than clip.
+
+### Copy
+
+- Legend: "Services found".
+- First row: "Any service".
+- Rows: the `service.name` as sent.
+- Count: "1,940"; partial "≥ 1,940".
+- Not listed: "More services sent logs than this list holds. Type a name above to filter by one." It stays true whether the server keeps the 100 largest or the first 100 it meets.
+- Partial and failed hints: as #549.
+- Service field label and hint: unchanged ("Exact service.name. Leave empty for all services.").
+
+### e2e
+
+Edits to `e2e/tests/logs-page.spec.js`: the #549 helper `level` matches `/^any\b/i` across the page, which would also match "Any service". Scope it to the group: `levels(page).getByRole("radio", { name: … })`. The seed (`e2e/tests/seed.js`) gains a second service with fewer than 100 logs at several levels, so a click can be checked against one page of rows.
+
+New tests, selecting by role, label or visible text only (ADR 0020):
+
+1. Rows match the search (fails without the change, because the group does not exist): with an absolute range, `getByRole("group", { name: "Services found" })` holds "Any service" and one radio per seeded service. Each row's count equals the #549 oracle run with `service` set to its name. "Any service" equals the oracle without `service`. Counts never increase down the list.
+2. Counts ignore the chosen service: load `?service=checkout`. The second service is still listed, every count equals the counts with no service, and "checkout" is checked.
+3. A click applies: click the second service's row. Exactly one search carries `service` with its name, the URL gains `service=`, `getByLabel("Service", { exact: true })` has that name, the number of `listitem`s in "Logs, newest first" equals the row's count, and focus is on the radio.
+4. "Any service" clears: from `?service=checkout`, click "Any service". The search body has no `service` key and the Service field is empty.
+5. Keyboard: Tab from the Service field lands on the checked radio of "Services found". ArrowDown checks the next row and starts a search with that name.
+6. Typing still works: type `e2e-no-such-service` and press Enter. The search carries it and no radio in "Services found" is checked. Typing `checkout` without Enter checks the "checkout" radio.
+7. More than the list holds: a route fixture answers the counts request with 100 services and the "more" flag. "Services found" holds 101 radios but is less than 500 px tall; the note shows and is part of the group's description; typing a name that is not listed and pressing Enter searches with it.
+8. Partial: a fixture sets the partial flag. Every service count starts with "≥ " and the partial hint is the group's description.
+9. Failed: the counts request answers 500. Only "Any service" shows, with an empty count; the failed hint shows; no error panel appears; typing a service and pressing Enter still searches with it.
+10. Phone at 390 x 844: with `?service=checkout`, the Filters panel is open and the "checkout" radio is checked and visible.
+
+### Affected surfaces
+
+Hints for the architect: `routes/+page.svelte` (the Service field loses the datalist and the `names` and `services` state built from rows; a new fieldset; the severity fieldset gains `class="severity"`; the CSS above), the counts endpoint and its domain type (a `services` key next to `severity`), ADR 0039 (amend it for the service grouping, or a new ADR if the shape needs a decision), `e2e/tests/logs-page.spec.js`, `e2e/tests/seed.js`.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated.
+
+1. In the filter panel, after the Service field and its hint, a `<fieldset>` with legend "Services found" holds a radio "Any service" and one radio per service from the counts response, in the response's order. The Service field has no `list` attribute and the page has no `<datalist>`.
+2. Each row is a `<label class="check">`, at least `--control-h` tall, with the radio on the left, the name as sent (no case change), and the count right aligned in mono `--text-sm` `--color-text-muted`. The severity rows still show capitalised words.
+3. Counts use en-US grouping. Each non-partial row count equals the logs the search finds for that service with the other filters; "Any service" equals the total without a service filter; counts do not change when only the service choice changes.
+4. Choosing a row by click, arrow key or Space starts one search with that `service`, writes `service` to the URL, fills the Service field with the name and leaves focus on the radio. "Any service" sends no `service`.
+5. Typing a listed name checks its row; typing a name that is not listed checks no row; Enter searches with the typed name in both cases.
+6. During a new search the rows keep their names and their DOM nodes, and every count is empty. When counts arrive, the list is replaced.
+7. With 100 rows, `.service-list` is at most 10.5 × `--control-h` tall, computes `overflow-y: auto` and has `scrollHeight > clientHeight`. The focus ring of a focused radio in the list is not clipped.
+8. With the "more" flag, the note shows and is in the group's description. Partial and failed counts behave as #549 criterion 5, with the hint in this group's description.
+9. Accessible names: the group is "Services found"; each radio is its name and count ("api 1,940"). The page has one `role="status"`.
+10. Keyboard only: the group is one Tab stop between the Service field and the "Min. severity" group; arrow keys move the choice; every stop shows the focus ring.
+11. Phone at 390 x 844 and 320 x 640, 100% and 200% text: the group sits in the Filters disclosure; a 60-character service name wraps, never overlaps its count and causes no horizontal scroll; the list caps at 10.5 rows.
+12. Light and dark schemes: names, counts and hints meet 4.5:1; the checked radio meets 3:1.
+13. `cargo test -p tinyobserve-telemetry-ui` passes. The PR states the first-load and total gzip bytes this story added; each is at most 2,000 B.
+
+### Open questions
+
+None blocking. Choices recorded for the PO to revisit:
+
+- Logs without `service.name` get no row, because the search cannot filter on an absent service. They count only in "Any service".
+- A typed service that is not among the listed rows shows no count. Making the server always include the chosen service would need an API rule; add it if operators ask.
+- On phones the service list scrolls inside the Filters disclosure, the one exception to #462's phone scroll rule.
 
 ## What the API gives us
 
