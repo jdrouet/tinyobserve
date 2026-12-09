@@ -101,18 +101,47 @@ pub struct ServiceCounts {
     pub more: bool,
 }
 
-/// Severity and service counts of one read.
+/// Matching records per Step of the query range.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StepCounts {
+    /// Sum of `total` over the counted steps.
+    pub total: u64,
+    /// Sum of the error part (severity number 17 or more) over the counted steps.
+    pub errors: u64,
+    /// `(total, errors)` per Step, oldest first. `None` is a Step before where the read stopped.
+    pub steps: Vec<Option<(u64, u64)>>,
+}
+
+/// Severity, service and Step counts of one read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FilterCounts {
     /// Applies every filter but `min_severity_number`.
     pub severity: SeverityCounts,
     /// Applies every filter but `service`.
     pub services: ServiceCounts,
+    /// Applies every filter.
+    pub steps: StepCounts,
     /// The read stopped at its budget while more candidates remained, so counts are lower bounds.
     pub partial: bool,
 }
 
-/// Feeds each record to both groupings, each ignoring only its own filter.
+const NANOS_PER_SEC: u64 = 1_000_000_000;
+const STEPS_SECS: [u64; 13] = [
+    1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10_800, 21_600, 43_200, 86_400,
+];
+const MAX_STRIP_STEPS: u64 = 60;
+
+/// The smallest Step that splits the range into at most `MAX_STRIP_STEPS`, else one day.
+fn step_nanos(range: u64) -> u64 {
+    STEPS_SECS
+        .iter()
+        .map(|secs| secs * NANOS_PER_SEC)
+        .find(|step| range.div_ceil(*step) <= MAX_STRIP_STEPS)
+        .unwrap_or(STEPS_SECS[STEPS_SECS.len() - 1] * NANOS_PER_SEC)
+}
+
+/// Feeds each record to the groupings. Severity and service each ignore their own filter; Steps
+/// apply every filter.
 pub struct FilterCounter {
     base: Query,
     service: Option<AnyValue>,
@@ -120,14 +149,23 @@ pub struct FilterCounter {
     severity: SeverityCounts,
     total: u64,
     services: HashMap<String, u64>,
+    start: u64,
+    step: u64,
+    steps: Vec<(u64, u64)>,
+    oldest: u64,
 }
 
 impl FilterCounter {
-    /// Starts an empty count for `query`.
+    /// Starts an empty count for `query`, which `Search` has validated to at most 31 days.
+    /// An empty range gets one Step.
     #[must_use]
     pub fn new(mut query: Query) -> Self {
         let service = query.service.take().map(AnyValue::String);
         let min = query.min_severity_number.take();
+        let start = query.start_unix_nano;
+        let range = query.end_unix_nano.saturating_sub(start);
+        let step = step_nanos(range);
+        let len = usize::try_from(range.div_ceil(step).max(1)).unwrap_or(usize::MAX);
         Self {
             base: query,
             service,
@@ -135,11 +173,17 @@ impl FilterCounter {
             severity: SeverityCounts::default(),
             total: 0,
             services: HashMap::new(),
+            start,
+            step,
+            steps: vec![(0, 0); len],
+            oldest: u64::MAX,
         }
     }
 
-    /// Counts the record in each grouping whose filters it passes.
+    /// Counts the record in each grouping whose filters it passes. Call it with every examined
+    /// record, newest first, so `finish` knows where the read stopped.
     pub fn record(&mut self, record: &LogRecord) {
+        self.oldest = self.oldest.min(record.time_unix_nano);
         if !self.base.matches(record) {
             return;
         }
@@ -157,6 +201,16 @@ impl FilterCounter {
             return;
         }
         self.total += 1;
+        if in_service {
+            let index = record.time_unix_nano.saturating_sub(self.start) / self.step;
+            if let Some(step) = usize::try_from(index)
+                .ok()
+                .and_then(|index| self.steps.get_mut(index))
+            {
+                step.0 += 1;
+                step.1 += u64::from(passes(record.severity_number, Severity::Error.number()));
+            }
+        }
         // The page trims the Service field, so only a name equal to its trim can be selected.
         let name = record
             .resource_attributes
@@ -186,12 +240,29 @@ impl FilterCounter {
         top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let more = top.len() > MAX_LOG_GROUPS;
         top.truncate(MAX_LOG_GROUPS);
+        let uncounted = if partial {
+            usize::try_from(self.oldest.saturating_sub(self.start) / self.step)
+                .unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        let steps: Vec<_> = self
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, counts)| (index >= uncounted).then_some(*counts))
+            .collect();
         FilterCounts {
             severity: self.severity,
             services: ServiceCounts {
                 total: self.total,
                 top,
                 more,
+            },
+            steps: StepCounts {
+                total: self.steps.iter().map(|s| s.0).sum(),
+                errors: self.steps.iter().map(|s| s.1).sum(),
+                steps,
             },
             partial,
         }
@@ -505,8 +576,8 @@ impl<S: LogStore> Search<S> {
         self.store.count(query).await
     }
 
-    /// Counts matching logs per minimum severity and per service, newest first within the store's
-    /// read budget. Each grouping ignores its own filter. Rejects an invalid range.
+    /// Counts matching logs per minimum severity, per service and per Step, newest first within the
+    /// store's read budget. Severity and service each ignore their own filter. Rejects an invalid range.
     pub async fn filter_counts(&self, mut query: Query) -> Result<FilterCounts, QueryError> {
         query.end_unix_nano = checked_range(query.start_unix_nano, query.end_unix_nano)?;
         self.store.count_filters(query).await
@@ -1093,5 +1164,117 @@ mod tests {
         let found = counted(query(), &records[1..]).services;
         assert_eq!(found.top.len(), 100);
         assert!(!found.more);
+    }
+
+    fn at(time: u64, severity: i32) -> LogRecord {
+        let mut r = with(record(), Some(s("a")), severity);
+        r.time_unix_nano = time;
+        r
+    }
+
+    fn step_query(start: u64, range: u64) -> Query {
+        Query {
+            start_unix_nano: start,
+            end_unix_nano: start + range,
+            ..query()
+        }
+    }
+
+    #[test]
+    fn step_count_is_the_smallest_step_with_at_most_60() {
+        const SEC: u64 = NANOS_PER_SEC;
+        let len = |range| counted(step_query(0, range), &[]).steps.steps.len();
+        assert_eq!(len(0), 1);
+        assert_eq!(len(1), 1);
+        assert_eq!(len(60 * SEC), 60);
+        assert_eq!(len(60 * SEC + 1), 13);
+        assert_eq!(len(3600 * SEC), 60);
+        assert_eq!(len(3600 * SEC + 1), 13);
+        assert_eq!(len(86_400 * SEC), 48);
+        assert_eq!(len(30 * 86_400 * SEC), 60);
+        assert_eq!(len(30 * 86_400 * SEC + 1), 31);
+        assert_eq!(len(31 * 86_400 * SEC), 31);
+    }
+
+    #[test]
+    fn steps_start_at_the_range_start() {
+        const SEC: u64 = NANOS_PER_SEC;
+        let start = 1_000;
+        let index_of = |range: u64, time: u64| {
+            counted(step_query(start, range), &[at(time, 9)])
+                .steps
+                .steps
+                .iter()
+                .position(|s| *s == Some((1, 0)))
+        };
+        let hour = 3600 * SEC;
+        assert_eq!(index_of(hour, start), Some(0));
+        assert_eq!(index_of(hour, start + 60 * SEC - 1), Some(0));
+        assert_eq!(index_of(hour, start + 60 * SEC), Some(1));
+        assert_eq!(index_of(hour, start + hour - 1), Some(59));
+        let short = 61 * SEC;
+        assert_eq!(counted(step_query(start, short), &[]).steps.steps.len(), 13);
+        assert_eq!(index_of(short, start + 60 * SEC + SEC / 2), Some(12));
+    }
+
+    #[test]
+    fn step_counts_apply_every_filter_and_count_errors() {
+        let r = |service: Option<&str>, severity| with(record(), service.map(s), severity);
+        let mut hidden = r(Some("a"), 17);
+        hidden.body = Some(s("other"));
+        let records = [
+            r(Some("a"), 17),
+            r(Some("a"), 9),
+            r(Some("a"), 0),
+            r(Some("b"), 21),
+            r(Some("b"), 13),
+            r(None, 17),
+            hidden,
+        ];
+        let matching = |q: &Query| u64::try_from(records.iter().filter(|r| q.matches(r)).count());
+        for min in [17, 9] {
+            let q = Query {
+                service: Some("a".into()),
+                min_severity_number: Some(min),
+                text: Some("disk".into()),
+                ..query()
+            };
+            let errors = Query {
+                min_severity_number: Some(min.max(17)),
+                ..q.clone()
+            };
+            let found = counted(q.clone(), &records).steps;
+            assert_eq!(found.total, matching(&q).unwrap());
+            assert_eq!(found.errors, matching(&errors).unwrap());
+            assert_eq!(found.steps, vec![Some((found.total, found.errors))]);
+            assert_eq!(found.errors < found.total, min == 9);
+        }
+    }
+
+    #[test]
+    fn partial_step_counts_leave_steps_before_the_last_examined_row_uncounted() {
+        const SEC: u64 = NANOS_PER_SEC;
+        let q = Query {
+            service: Some("a".into()),
+            ..step_query(0, 60 * SEC)
+        };
+        let mut rejected = at(2 * SEC, 9);
+        rejected.resource_attributes = Arc::from(vec![kv("service.name", s("b"))]);
+        let records = [at(5 * SEC, 9), at(5 * SEC, 17), at(3 * SEC, 9), rejected];
+        let feed = |partial| {
+            let mut counter = FilterCounter::new(q.clone());
+            for r in &records {
+                counter.record(r);
+            }
+            counter.finish(partial).steps
+        };
+        let partial = feed(true);
+        assert_eq!(partial.steps[..2], [None, None]);
+        assert_eq!(partial.steps[2], Some((0, 0)));
+        assert_eq!(partial.steps[3], Some((1, 0)));
+        assert_eq!(partial.steps[4], Some((0, 0)));
+        assert_eq!(partial.steps[5], Some((2, 1)));
+        assert_eq!((partial.total, partial.errors), (3, 1));
+        assert!(feed(false).steps.iter().all(Option::is_some));
     }
 }

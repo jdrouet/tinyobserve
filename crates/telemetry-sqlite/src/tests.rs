@@ -1257,9 +1257,19 @@ fn cancelled_severity_counts_are_empty() {
 #[test]
 fn severity_counts_of_an_empty_window_are_zero() {
     let (_dir, store) = rated_store("sev_empty", &[(DAY + 1, 9)]);
-    for q in [query(5 * DAY, 6 * DAY), query(u64::MAX - 1, u64::MAX)] {
-        assert_eq!(filters(&store, &q, DEFAULT_BUDGET), FilterCounts::default());
-    }
+    let found = filters(&store, &query(5 * DAY, 6 * DAY), DEFAULT_BUDGET);
+    assert_eq!(found.steps.steps, vec![Some((0, 0)); 48]);
+    assert_eq!(
+        found,
+        FilterCounts {
+            steps: found.steps.clone(),
+            ..FilterCounts::default()
+        }
+    );
+    assert_eq!(
+        filters(&store, &query(u64::MAX - 1, u64::MAX), DEFAULT_BUDGET),
+        FilterCounts::default()
+    );
 }
 
 fn logs_dir(store: &SqliteStore) -> PathBuf {

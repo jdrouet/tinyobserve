@@ -12,8 +12,9 @@ use tinyobserve_telemetry::{
     Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, FilterCounts, KeyValue,
     LogCount, LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind,
     MetricQuery, MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query,
-    QueryError, Scalar, Search, ServiceCounts, SeverityCounts, Span, Tag, TagKind, TagValue,
-    TimeRange, TimeseriesPanel, Trace, TracePage, TraceQuery, TraceRoot, TraceStore, TraceSummary,
+    QueryError, Scalar, Search, ServiceCounts, SeverityCounts, Span, StepCounts, Tag, TagKind,
+    TagValue, TimeRange, TimeseriesPanel, Trace, TracePage, TraceQuery, TraceRoot, TraceStore,
+    TraceSummary,
 };
 use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
 
@@ -106,6 +107,7 @@ impl LogStore for Fake {
                     top: vec![("api".into(), 5)],
                     more: true,
                 },
+                steps: StepCounts::default(),
                 partial: true,
             }),
             _ => Ok(FilterCounts {
@@ -118,6 +120,7 @@ impl LogStore for Fake {
                     top: vec![("api".into(), 60), ("say \"hi\"".into(), 30)],
                     more: false,
                 },
+                steps: StepCounts::default(),
                 partial: false,
             }),
         }

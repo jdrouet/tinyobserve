@@ -399,8 +399,8 @@ pub trait LogStore: Send + Sync {
         query: LogCountQuery,
     ) -> impl Future<Output = Result<Vec<LogCount>, QueryError>> + Send;
 
-    /// Counts the records, newest first, per minimum severity and per service, each grouping
-    /// ignoring its own filter. Stops at the store's read budget and sets `partial` when more
+    /// Counts the records, newest first, per minimum severity, per service and per Step. Severity
+    /// and service each ignore their own filter; Steps apply every filter. Stops at the store's read budget and sets `partial` when more
     /// candidates remain.
     fn count_filters(
         &self,
@@ -807,6 +807,7 @@ mod tests {
                     at_least: [3, 2, 2, 1, 1, 0],
                 },
                 services: ServiceCounts::default(),
+                steps: StepCounts::default(),
                 partial: true,
             }))
         }
