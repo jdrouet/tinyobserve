@@ -541,6 +541,12 @@ test("a Metrics chunk that fails to load shows the error page in the shell", asy
   await signIn(page, "/");
   await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
   const blocked = await blockMetrics(page);
+  // Vite preloads the route chunk, then imports it once the route's stylesheets load, so a failed chunk is requested twice.
+  // Holding the stylesheets makes that second request likely; the error page must still show once.
+  await page.route("**/_app/immutable/assets/*.css", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.continue();
+  });
   const before = documents.length;
 
   await page.goto("/metrics", { timeout: 5000 });
@@ -549,7 +555,9 @@ test("a Metrics chunk that fails to load shows the error page in the shell", asy
   await expect(page.locator("main#content").getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible({ timeout: 5000 });
   await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible({ timeout: 5000 });
   expect(documents.length - before).toBe(1);
-  expect(blocked).toHaveLength(1);
+  expect(new Set(blocked).size).toBe(1);
+  expect(blocked.length).toBeLessThanOrEqual(2);
+  await expect(failed(page)).toHaveCount(1);
 });
 
 test("the Metrics link shows the error page without a document request", async ({ page }) => {
