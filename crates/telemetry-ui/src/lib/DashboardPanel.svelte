@@ -3,7 +3,8 @@
   import Chart from "./Chart.svelte";
   import Pairs from "./Pairs.svelte";
   import { LEVELS, TEXT, heading } from "./dashboards.js";
-  import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
+  import { logGroups, pretty, traceHref } from "./detail.js";
+  import { rowTime } from "./logs.js";
 
   let { i, card, onretry, onlimit } = $props();
 

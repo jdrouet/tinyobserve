@@ -1,6 +1,7 @@
 <script>
   import Pairs from "./Pairs.svelte";
-  import { logGroups, pretty, rowTime, traceHref } from "./logs.js";
+  import { logGroups, pretty, traceHref } from "./detail.js";
+  import { rowTime } from "./logs.js";
 
   let { row, range, onclose } = $props();
 

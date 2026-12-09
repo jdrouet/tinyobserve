@@ -1,5 +1,6 @@
 <script>
-  import { entries, millis, rowTime, utc } from "./logs.js";
+  import { entries, utc } from "./detail.js";
+  import { millis, rowTime } from "./logs.js";
   import Pairs from "./Pairs.svelte";
   import { after, fmtDuration } from "./traces.js";
 
