@@ -75,6 +75,7 @@ The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and run
 - `cargo test -p tinyobserve-telemetry-ui` enforces the budget (all JS and CSS at most 300 KiB, first page load at most 150 KiB, from build/first-load.txt) and the source rules in src/: no `{@html}`, no HTML sinks, no `style=` attribute, no other host. Run it after building the bundle.
 - The CSP allows the single inline bootstrap script by hash, computed at startup. Never add `'unsafe-inline'`.
 - A change to the app sources adds or updates an e2e test that fails without it (ADR 0020), and the PR's Validation names that test.
+- e2e tests select elements only by role, label or visible text, never by CSS class, id or attribute (ADR 0020).
 - A design review drives the running app through the Playwright browser tools, which run in a container with host networking, so the app must be reachable on localhost. `scripts/localhost.sh` starts a seeded one and prints its URL and token; `scripts/localhost.sh down` removes it (e2e/README.md).
 
 ## Commits
