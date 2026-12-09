@@ -297,7 +297,7 @@
     </aside>
 
     <section class="panel rows-panel" aria-label="Results">
-      <p class="status" role="status">{status}</p>
+      <p class="status" role="status" aria-atomic="true">{status}{#if missing && !loading}<span class="visually-hidden">{" "}Opened from an Alert. This page cannot show: {missing}.</span>{/if}</p>
       {#if missing}
         <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
       {/if}

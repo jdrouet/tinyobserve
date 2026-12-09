@@ -304,10 +304,14 @@
     };
   }
 
-  function ask() {
-    missing = null;
+  function retry() {
     token = undefined;
     start();
+  }
+
+  function ask() {
+    missing = null;
+    retry();
   }
 
   function edited({ target }) {
@@ -499,7 +503,7 @@
 {/if}
 
 <section class="panel chart-panel" aria-label="Chart">
-  <p class="status" role="status">{status}</p>
+  <p class="status" role="status" aria-atomic="true">{status}{#if missing && status && !busy}<span class="visually-hidden">{" "}Opened from an Alert. This page cannot show: {missing}.</span>{/if}</p>
   {#if missing}
     <p class="notice">Opened from an Alert. This page cannot show: {missing}.</p>
   {/if}
@@ -525,7 +529,7 @@
     <div class="error-panel" role="alert">
       <h2 tabindex="-1" bind:this={errorHeading}>Can't load the chart</h2>
       <p>{failed}</p>
-      <button type="button" class="button" onclick={ask}>Try again</button>
+      <button type="button" class="button" onclick={retry}>Try again</button>
     </div>
   {/if}
   <div class="chart-region" aria-busy={busy ? "true" : undefined}>
