@@ -1160,7 +1160,7 @@ fn severity_counts_charge_rejected_rows_to_the_bytes_budget() {
         examined_bytes: 1500,
         ..UNLIMITED
     };
-    // The rejected second row pushes the total past 1500, so row 2 is never read.
+    // The rejected second row pushes the total past 1500, so the lookahead fetches row 2 without decoding or counting it.
     assert_eq!(
         severities(&store, &filtered, budget),
         counts(1, [1, 1, 1, 1, 1, 0], true)

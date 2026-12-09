@@ -281,6 +281,8 @@ The response is JSON with `logs` and `next_cursor`. Check that records appear an
 
 A response body is at most 4 MiB of JSON (`MAX_RESPONSE_BYTES`). When the matching records do not fit, the response stops early and sets `next_cursor`, so a page can hold fewer records than `limit` while `next_cursor` is not `null`. Pass the cursor back to get the rest. The only exception is a single record whose own response does not fit in 4 MiB: it is returned alone in its response. JSON escaping can make one stored byte up to 6 bytes long.
 
+To count the same logs by severity, POST the same body to `/api/logs/counts`. It accepts the search fields. `min_severity`, `limit` and `cursor` are ignored when valid, so a client can send its search body unchanged. The response is `{"total":N,"severity":{"trace":N,"debug":N,"info":N,"warn":N,"error":N,"fatal":N},"partial":false}`. `total` counts every matching record, including records without a severity. Each `severity` value counts the matching records at or above that level. For a fixed range over unchanged data, a value that is not partial equals the number of records the search returns for that `min_severity` when you follow `next_cursor` through all pages. `partial` is `true` when the read stopped after 50,000 rows or 32 MiB examined, newest first, and more rows remained. Every value is then a minimum for the newest part of the range.
+
 Check the service log for storage errors:
 
 ```sh

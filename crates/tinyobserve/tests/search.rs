@@ -1965,3 +1965,68 @@ fn mcp_get_trace_stays_under_twice_the_cap() {
     assert!(!is_error);
     assert_eq!(text.as_bytes(), rest.body);
 }
+
+#[test]
+fn severity_counts_equal_the_search_paged_to_exhaustion() {
+    let server = Server::start("search_severity_counts");
+    let now = now_nanos();
+    server.ingest(
+        "a",
+        vec![
+            record(now - 6000, 9, "info", 200),
+            record(now - 5000, 13, "warn", 200),
+            record(now - 4000, 17, "error", 500),
+            record(now - 3000, 0, "unset", 200),
+        ],
+    );
+    server.ingest(
+        "b",
+        vec![
+            record(now - 2000, 21, "fatal", 500),
+            record(now - 1000, 17, "error", 500),
+        ],
+    );
+    let first = server.search(with(range(now), json!({"service": "a", "limit": 1})));
+    let cursor = first.next_cursor().unwrap();
+
+    let counted = |extra: Value| {
+        let body = with(range(now), extra);
+        let response = server.api_post("/api/logs/counts", &[READER_AUTH], &body);
+        assert_eq!(response.status, 200, "{}", response.text());
+        serde_json::from_slice::<Value>(&response.body).unwrap()
+    };
+    let paged = |extra: Value| {
+        let mut seen = 0;
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut body = with(
+                range(now),
+                with(json!({"service": "a", "limit": 1}), extra.clone()),
+            );
+            if let Some(cursor) = &cursor {
+                body["cursor"] = json!(cursor);
+            }
+            let response = server.search(body);
+            seen += response.logs().len();
+            cursor = response.next_cursor();
+            if cursor.is_none() {
+                return seen;
+            }
+        }
+    };
+
+    let result = counted(json!({
+        "service": "a", "min_severity": "error", "limit": 1, "cursor": cursor,
+    }));
+    assert_eq!(
+        result,
+        json!({
+            "total": 4,
+            "severity": {"trace": 3, "debug": 3, "info": 3, "warn": 2, "error": 1, "fatal": 0},
+            "partial": false,
+        })
+    );
+    assert_eq!(paged(json!({})), 4);
+    assert_eq!(paged(json!({"min_severity": "warn"})), 2);
+    assert_eq!(paged(json!({"min_severity": "error"})), 1);
+}
