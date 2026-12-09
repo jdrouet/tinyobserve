@@ -1171,12 +1171,18 @@ test("choosing a severity row searches once with it and keeps the focus on the r
   const posts = searches(page);
   await level(page, "warn").click();
   await expect(status(page)).toContainText(`Showing ${expected} ${expected === 1 ? "log" : "logs"}`);
-  await page.waitForLoadState("networkidle");
   expect(posts.map(({ request }) => request.postDataJSON().min_severity)).toEqual(["warn"]);
   await expect.poll(() => new URL(page.url()).searchParams.get("severity")).toBe("warn");
   await expect(list(page).getByRole("listitem")).toHaveCount(expected);
   await expect(level(page, "warn")).toBeFocused();
   await expect(countOf(page, "warn")).toHaveText(String(expected));
+});
+
+test("the counts still fill after the search answers with an error", async ({ page }) => {
+  await page.route("**/api/logs/search", (route) => route.fulfill({ status: 503, headers: { "retry-after": "1" }, json: { error: "search timed out" } }));
+  await signIn(page, `/?${absolute()}`);
+  await expect(failed(page)).toBeVisible();
+  await expect(countOf(page, "any")).toHaveText(/^\d/);
 });
 
 test("partial counts show as minimums and the hint describes the group", async ({ page }) => {
