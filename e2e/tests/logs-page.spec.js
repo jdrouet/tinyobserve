@@ -1630,7 +1630,12 @@ test("a partial strip shows minimums, the sentence, and grey blocks for the buck
 
 test("a failed counts request leaves the strip saying so and the rows alone", async ({ page }) => {
   await signIn(page, "/?text=order");
-  for (const fail of [(route) => route.fulfill({ status: 500, json: { error: "boom" } }), (route) => route.abort()]) {
+  const fails = [
+    (route) => route.fulfill({ status: 500, json: { error: "boom" } }),
+    (route) => route.fulfill({ status: 502, contentType: "text/html", body: "<b>Bad gateway</b>" }),
+    (route) => route.abort(),
+  ];
+  for (const fail of fails) {
     await page.route("**/api/logs/counts", fail);
     await page.goto(`/?${absolute()}`);
     await expect(strip(page)).toHaveAccessibleName("Counts are not available.");
