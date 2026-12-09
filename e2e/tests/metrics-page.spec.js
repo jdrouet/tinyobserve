@@ -963,7 +963,8 @@ test("the metric link to the URL already shown reloads its chart, even when the 
 
 const FALLBACK = "/metrics?range=1h&name=queue.depth&agg=rate";
 const NOTE = "This page cannot show: Aggregation Rate per second.";
-const drawn = (page, agg) => page.getByRole("img", { name: new RegExp(`Chart of queue\\.depth, ${agg},`) });
+const drawn = (page, agg, name = "queue.depth") =>
+  page.getByRole("img", { name: new RegExp(`Chart of ${name.replace(".", "\\.")}, ${agg},`) });
 
 test("a link with an aggregation the metric does not offer says so", async ({ page }) => {
   await signIn(page, FALLBACK);
@@ -994,6 +995,18 @@ test("a link with an aggregation the metric does not offer says so", async ({ pa
   } finally {
     release();
   }
+});
+
+test("a link on a counter that asks for a gauge-only aggregation says so", async ({ page }) => {
+  const counterNote = "This page cannot show: Aggregation Max.";
+  await signIn(page, "/metrics?range=1h&name=jobs.completed&agg=max");
+  await expect(drawn(page, "Rate per second", "jobs.completed")).toBeVisible();
+  await expect(page.locator("p.notice")).toHaveText(counterNote);
+  await expect(status(page)).toContainText(counterNote);
+
+  await page.goto("/metrics?range=1h&name=jobs.completed&agg=last");
+  await expect(drawn(page, "Last value", "jobs.completed")).toBeVisible();
+  await expect(page.getByText("This page cannot show")).toHaveCount(0);
 });
 
 test("the aggregation note survives a sign-in", async ({ page }) => {
