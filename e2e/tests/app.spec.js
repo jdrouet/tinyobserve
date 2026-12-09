@@ -482,7 +482,7 @@ test("the range fields have one rule set", async ({ page }) => {
   const rules = await page.evaluate(() =>
     [...document.styleSheets]
       .flatMap((sheet) => [...sheet.cssRules])
-      .filter((rule) => rule.selectorText && /^\.field-inline(\.svelte-[\w-]+)?$/.test(rule.selectorText))
+      .filter((rule) => rule.selectorText && /^\.field-inline(\._[\w-]+)?$/.test(rule.selectorText))
       .map((rule) => rule.selectorText),
   );
   expect(rules).toEqual([".field-inline"]);
