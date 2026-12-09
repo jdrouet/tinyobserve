@@ -2016,7 +2016,7 @@ fn filter_counts_equal_the_search_paged_to_exhaustion() {
         }
     };
 
-    // The 4 day range is 32 steps of 3 hours, and every row is within a millisecond of its end.
+    // The 4 day range is 32 steps of 3 hours. `now` is 3 days in, so every row falls at the end of step 23.
     let steps_of = |mut result: Value| {
         let histogram = result.as_object_mut().unwrap().remove("histogram").unwrap();
         let steps = histogram["steps"].as_array().unwrap().clone();

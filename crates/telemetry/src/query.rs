@@ -576,8 +576,9 @@ impl<S: LogStore> Search<S> {
         self.store.count(query).await
     }
 
-    /// Counts matching logs per minimum severity, per service and per Step, newest first within the
-    /// store's read budget. Severity and service each ignore their own filter. Rejects an invalid range.
+    /// Counts matching logs per minimum severity, per service and per Step, newest first within
+    /// the store's read budget. Severity and service each ignore their own filter. Rejects an
+    /// invalid range.
     pub async fn filter_counts(&self, mut query: Query) -> Result<FilterCounts, QueryError> {
         query.end_unix_nano = checked_range(query.start_unix_nano, query.end_unix_nano)?;
         self.store.count_filters(query).await
