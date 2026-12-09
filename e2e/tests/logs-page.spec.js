@@ -1534,18 +1534,20 @@ const bars = (region) =>
         height: bar.getBoundingClientRect().height,
         errors: part.getBoundingClientRect().height,
         colour: getComputedStyle(part).backgroundColor,
+        fill: getComputedStyle(bar).backgroundColor,
       };
     }),
   );
-const errorColour = (page) =>
-  page.evaluate(() => {
+const tokenColour = (page, token) =>
+  page.evaluate((token) => {
     const probe = document.createElement("i");
-    probe.style.color = "var(--color-sev-error)";
+    probe.style.color = `var(${token})`;
     document.body.append(probe);
     const colour = getComputedStyle(probe).color;
     probe.remove();
     return colour;
-  });
+  }, token);
+const errorColour = (page) => tokenColour(page, "--color-sev-error");
 const histogramReply = (steps, partial = false) => {
   const counted = steps.filter(Boolean);
   const sum = (i) => counted.reduce((n, step) => n + step[i], 0);
@@ -1581,6 +1583,7 @@ test("the bars are hidden from the accessibility tree", async ({ page }) => {
   await summarised(page);
   expect((await bars(strip(page))).length).toBeGreaterThan(0);
   const lines = (await strip(page).ariaSnapshot()).trim().split("\n");
+  expect(await strip(page).evaluate((el) => el.lastElementChild.getAttribute("aria-hidden"))).toBe("true");
   expect(lines).toHaveLength(2);
   expect(lines[1]).toMatch(/^\s*- paragraph: .* logs · /);
 });
@@ -1618,7 +1621,11 @@ test("a partial strip shows minimums, the sentence, and grey blocks for the buck
   await expect(strip(page)).toHaveAccessibleName(
     "≥ 5 logs · ≥ 2 errors. Counts stop after 50,000 logs or 32 MiB read, so they are minimums.",
   );
-  expect((await bars(strip(page))).map((bar) => bar.height)).toEqual([64, 64, 0, 64]);
+  const found = await bars(strip(page));
+  expect(found.map((bar) => bar.height)).toEqual([64, 64, 0, 64]);
+  const grey = await tokenColour(page, "--color-surface-strong");
+  expect([found[0].fill, found[1].fill]).toEqual([grey, grey]);
+  expect(found[3].fill).not.toBe(grey);
 });
 
 test("a failed counts request leaves the strip saying so and the rows alone", async ({ page }) => {
