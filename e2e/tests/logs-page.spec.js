@@ -1113,14 +1113,14 @@ const WORDS = ["any", ...LEVELS];
 const isCounts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/logs/counts";
 const levels = (page) => page.getByRole("group", { name: "Min. severity" });
 const level = (page, word) => page.getByRole("radio", { name: new RegExp(`^${word}\\b`, "i") });
-const countOf = (page, word) => levels(page).locator("label.check").nth(WORDS.indexOf(word)).locator(".count");
-const countHint = (page) => page.locator("#severity-hint");
+const named = (word, count) => new RegExp(`^${word === "any" ? "Any" : word}${count === "" ? "" : ` ${count}`}$`);
+const hasCount = (page, word, count) => expect(level(page, word), word).toHaveAccessibleName(named(word, count));
 const localIso = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const absolute = () => {
   const now = Date.now();
   return `range=custom&from=${encodeURIComponent(localIso(now - 3 * 3600e3))}&to=${encodeURIComponent(localIso(now + 3600e3))}`;
 };
-const number = async (locator) => Number((await locator.innerText()).replace(/,/g, ""));
+const number = async (locator) => Number((await locator.ariaSnapshot()).match(/"\S+ ([\d,]+)"/)[1].replace(/,/g, ""));
 
 async function oracle(page, body, min) {
   const { limit, cursor, min_severity, ...base } = body;
@@ -1149,12 +1149,12 @@ test("the severity rows show the counts the search finds, whatever minimum is ch
   expect(body.min_severity).toBe("error");
   await expect(levels(page).getByRole("radio")).toHaveCount(7);
   await expect(level(page, "error")).toBeChecked();
-  await expect(countOf(page, "any")).toHaveText(/^\d/);
+  await hasCount(page, "any", "\\d.*");
 
   const totals = {};
   for (const word of WORDS) {
     totals[word] = await oracle(page, body, word === "any" ? "" : word);
-    await expect(countOf(page, word), word).toHaveText(totals[word].toLocaleString("en-US"));
+    await hasCount(page, word, totals[word].toLocaleString("en-US"));
   }
   expect(totals.error).toBeGreaterThan(0);
   expect(totals.any).toBeGreaterThan(totals.error);
@@ -1162,8 +1162,8 @@ test("the severity rows show the counts the search finds, whatever minimum is ch
 
 test("choosing a severity row searches once with it and keeps the focus on the radio", async ({ page }) => {
   await signIn(page, `/?${absolute()}`);
-  await expect(countOf(page, "warn")).toHaveText(/^\d/);
-  const expected = await number(countOf(page, "warn"));
+  await hasCount(page, "warn", "\\d.*");
+  const expected = await number(level(page, "warn"));
   expect(expected).toBeGreaterThan(0);
   expect(expected).toBeLessThan(100);
   await page.waitForLoadState("networkidle");
@@ -1174,7 +1174,7 @@ test("choosing a severity row searches once with it and keeps the focus on the r
   await expect.poll(() => new URL(page.url()).searchParams.get("severity")).toBe("warn");
   await expect(list(page).getByRole("listitem")).toHaveCount(expected);
   await expect(level(page, "warn")).toBeFocused();
-  await expect(countOf(page, "warn")).toHaveText(String(expected));
+  await hasCount(page, "warn", String(expected));
   expect(posts.map(({ request }) => request.postDataJSON().min_severity)).toEqual(["warn"]);
 });
 
@@ -1182,7 +1182,7 @@ test("the counts still fill after the search answers with an error", async ({ pa
   await page.route("**/api/logs/search", (route) => route.fulfill({ status: 503, headers: { "retry-after": "1" }, json: { error: "search timed out" } }));
   await signIn(page, `/?${absolute()}`);
   await expect(failed(page)).toBeVisible();
-  await expect(countOf(page, "any")).toHaveText(/^\d/);
+  await hasCount(page, "any", "\\d.*");
 });
 
 test("partial counts show as minimums and the hint describes the group", async ({ page }) => {
@@ -1190,9 +1190,9 @@ test("partial counts show as minimums and the hint describes the group", async (
   reply.severity.fatal = 0;
   await page.route("**/api/logs/counts", (route) => route.fulfill({ json: reply }));
   await signIn(page, `/?${absolute()}`);
-  for (const word of WORDS) await expect(countOf(page, word), word).toHaveText(/^≥ /);
-  await expect(countOf(page, "any")).toHaveText("≥ 1,234");
-  await expect(countOf(page, "fatal")).toHaveText("≥ 0");
+  for (const word of WORDS) await hasCount(page, word, "≥ \\d.*");
+  await hasCount(page, "any", "≥ 1,234");
+  await hasCount(page, "fatal", "≥ 0");
   await expect(levels(page)).toHaveAccessibleDescription("Counts stop after 50,000 logs or 32 MiB read, so they are minimums.");
 });
 
@@ -1200,9 +1200,8 @@ test("a failed counts request leaves the rows and the filter working", async ({ 
   const unavailable = "Counts are not available. The filter still works.";
   const settled = async () => {
     await expect(status(page)).toContainText("Showing");
-    await expect(countHint(page)).toHaveText(unavailable);
     await expect(levels(page)).toHaveAccessibleDescription(unavailable);
-    for (const word of WORDS) await expect(countOf(page, word), word).toHaveText("");
+    for (const word of WORDS) await hasCount(page, word, "");
     await expect(failed(page)).toHaveCount(0);
   };
   await page.route("**/api/logs/counts", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
@@ -1216,8 +1215,8 @@ test("a failed counts request leaves the rows and the filter working", async ({ 
 
   await page.unroute("**/api/logs/counts");
   await search(page).click();
-  await expect(countOf(page, "any")).toHaveText(/^\d/);
-  await expect(countHint(page)).toHaveCount(0);
+  await hasCount(page, "any", "\\d.*");
+  await expect(levels(page)).toHaveAccessibleDescription("");
 
   await page.route("**/api/logs/counts", (route) => route.abort());
   await search(page).click();
