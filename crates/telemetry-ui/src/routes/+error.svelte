@@ -14,7 +14,7 @@
 
 <div class="page-head"><h1>{name ?? "tinyobserve"}</h1></div>
 <div class="panel">
-  <p class="status" role="status" tabindex="-1" bind:this={status}>
+  <p class="status" role="status" aria-atomic="true" tabindex="-1" bind:this={status}>
     {name ? `The ${name} page` : "This page"} did not load. Reload the page, then try again.
   </p>
 </div>

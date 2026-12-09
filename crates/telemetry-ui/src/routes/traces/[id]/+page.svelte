@@ -257,7 +257,7 @@
       {/if}
     {/if}
   {/if}
-  <p class="status" role="status">{status}</p>
+  <p class="status" role="status" aria-atomic="true">{status}</p>
 </div>
 
 {#if trace && !failure}

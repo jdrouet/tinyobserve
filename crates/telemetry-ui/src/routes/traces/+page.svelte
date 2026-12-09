@@ -326,7 +326,7 @@
   </div>
 
   <section class="panel rows-panel" aria-label="Results">
-    <p class="status" role="status">{status}</p>
+    <p class="status" role="status" aria-atomic="true">{status}</p>
     {#if rows.length}
       <div class="rows-head" aria-hidden="true">
         <span class="label">Time</span><span class="label">Status</span><span class="label">Service</span>
