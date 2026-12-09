@@ -26,6 +26,7 @@
   --color-sev-info: #5b6cf0;
   --color-sev-debug: #767c89;
   --color-ok: #1a7f45;
+  --color-bar: #7381f1;
   --shadow-panel: 0 1px 2px rgb(16 18 27 / 0.06);
   --shadow-overlay: 0 4px 16px rgb(16 18 27 / 0.12);
 
@@ -60,6 +61,7 @@
   --toolbar-h: 2.75rem;
   --sidebar-w: 12.5rem;
   --facets-w: 12.5rem;
+  --histogram-h: 4rem;
   --detail-w: 20rem;
   --rows-columns: 23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr);
   --traces-columns: 23ch 5rem minmax(6rem, 12rem) minmax(0, 1fr) 8ch 9ch;

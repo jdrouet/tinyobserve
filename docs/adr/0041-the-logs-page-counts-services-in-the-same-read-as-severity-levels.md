@@ -1,5 +1,7 @@
 # The Logs page counts services in the same read as severity levels
 
+Amended by ADR 0042: the response also has a `histogram` key with the counts per Step, from the same read (points 1, 3).
+
 Issue #550. The Logs page lists the services that sent matching logs, each with its count, largest first, so a user can pick one with one click. `POST /api/logs/counts` returns them next to the severity counts of ADR 0039.
 
 ## Decision

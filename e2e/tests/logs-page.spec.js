@@ -1186,7 +1186,7 @@ test("the counts still fill after the search answers with an error", async ({ pa
 });
 
 test("partial counts show as minimums and the hint describes the group", async ({ page }) => {
-  const reply = { total: 1234, severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])), services: { total: 1234, top: [], more: false }, partial: true };
+  const reply = { total: 1234, severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])), services: { total: 1234, top: [], more: false }, histogram: { total: 1234, errors: 12, steps: [] }, partial: true };
   reply.severity.fatal = 0;
   await page.route("**/api/logs/counts", (route) => route.fulfill({ json: reply }));
   await signIn(page, `/?${absolute()}`);
@@ -1229,10 +1229,11 @@ const anyService = (page) => services(page).getByRole("radio", { name: /^Any ser
 const moreHint = "More services sent logs than this list holds. Type a name above to filter by one.";
 const partialHint = "Counts stop after 50,000 logs or 32 MiB read, so they are minimums.";
 const unavailable = "Counts are not available. The filter still works.";
-const countsReply = ({ top = [], more = false, partial = false } = {}) => ({
+const countsReply = ({ top = [], more = false, partial = false, histogram = { total: 1234, errors: 12, steps: [] } } = {}) => ({
   total: 1234,
   severity: Object.fromEntries(LEVELS.map((word) => [word, 1234])),
   services: { total: 1234, top, more },
+  histogram,
   partial,
 });
 const isServiceSearch = (name) => (request) => isSearch(request) && request.postDataJSON().service === name;
@@ -1521,3 +1522,183 @@ test("a failed detail chunk collapses the row, and the next click retries", asyn
   await rowButton(page).click();
   await expect(logAttributes(page)).toBeVisible({ timeout: 5000 });
 });
+
+const strip = (page) => page.getByRole("region", { name: / · |^Counting…$|^Counts are not available\.$/ });
+const summarised = (page) => expect(strip(page)).toHaveAccessibleName(/ · /);
+// The bars have no role or text, so they are reached through the strip: its last child holds one bar per bucket.
+const bars = (region) =>
+  region.evaluate((el) =>
+    [...el.lastElementChild.children].map((bar) => {
+      const part = bar.firstElementChild;
+      return {
+        height: bar.getBoundingClientRect().height,
+        errors: part.getBoundingClientRect().height,
+        colour: getComputedStyle(part).backgroundColor,
+        fill: getComputedStyle(bar).backgroundColor,
+      };
+    }),
+  );
+const tokenColour = (page, token) =>
+  page.evaluate((token) => {
+    const probe = document.createElement("i");
+    probe.style.color = `var(${token})`;
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    return colour;
+  }, token);
+const errorColour = (page) => tokenColour(page, "--color-sev-error");
+const histogramReply = (steps, partial = false) => {
+  const counted = steps.filter(Boolean);
+  const sum = (i) => counted.reduce((n, step) => n + step[i], 0);
+  return countsReply({ partial, histogram: { total: sum(0), errors: sum(1), steps } });
+};
+const withSteps = (page, steps, partial) =>
+  page.route("**/api/logs/counts", (route) => route.fulfill({ json: histogramReply(steps, partial) }));
+const grouped = (n) => n.toLocaleString("en-US");
+const toolbar = (page) => page.getByRole("heading", { name: "Logs", level: 1 }).locator("..");
+
+test("the strip summary names the logs and errors the severity rows count", async ({ page }) => {
+  await signIn(page, `/?${absolute()}`);
+  await hasCount(page, "any", "\\d.*");
+  const [any, error] = [await number(level(page, "any")), await number(level(page, "error"))];
+  expect(error).toBeGreaterThan(0);
+  await expect(strip(page)).toHaveAccessibleName(`${grouped(any)} logs · ${grouped(error)} errors`);
+});
+
+test("the strip applies the minimum severity and the service", async ({ page }) => {
+  await signIn(page, `/?${absolute()}&severity=error`);
+  await hasCount(page, "error", "\\d.*");
+  const error = await number(level(page, "error"));
+  await expect(strip(page)).toHaveAccessibleName(`${grouped(error)} logs · ${grouped(error)} errors`);
+
+  await page.goto(`/?${absolute()}&service=billing`);
+  await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ \d+$/);
+  const billing = await number(serviceRow(page, "billing"));
+  await expect(strip(page)).toHaveAccessibleName(new RegExp(`^${grouped(billing)} logs · \\d+ errors?$`));
+});
+
+test("the bars are hidden from the accessibility tree", async ({ page }) => {
+  await signIn(page, `/?${absolute()}`);
+  await summarised(page);
+  expect((await bars(strip(page))).length).toBeGreaterThan(0);
+  const lines = (await strip(page).ariaSnapshot()).trim().split("\n");
+  expect(await strip(page).evaluate((el) => el.lastElementChild.getAttribute("aria-hidden"))).toBe("true");
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toMatch(/^\s*- paragraph: .* logs · /);
+});
+
+test("the strip draws 60 bars for the last hour and 31 for 31 days", async ({ page }) => {
+  await signIn(page, "/?range=1h");
+  await summarised(page);
+  expect(await bars(strip(page))).toHaveLength(60);
+
+  await page.goto("/?range=31d");
+  await summarised(page);
+  expect(await bars(strip(page))).toHaveLength(31);
+});
+
+test("bar heights follow the largest bucket in steps of a sixteenth, and errors show red", async ({ page }) => {
+  await withSteps(page, [[0, 0], [1, 1], [50, 0], [100, 100]]);
+  await signIn(page, `/?${absolute()}`);
+  await expect(strip(page)).toHaveAccessibleName("151 logs · 101 errors");
+  const found = await bars(strip(page));
+  const red = await errorColour(page);
+  expect(found.map((bar) => bar.height)).toEqual([0, 4, 32, 64]);
+  expect(found.map((bar) => bar.errors)).toEqual([0, 4, 0, 64]);
+  expect([found[1].colour, found[3].colour]).toEqual([red, red]);
+});
+
+test("one log and one error read in the singular", async ({ page }) => {
+  await withSteps(page, [[1, 1]]);
+  await signIn(page, `/?${absolute()}`);
+  await expect(strip(page)).toHaveAccessibleName("1 log · 1 error");
+});
+
+test("a partial strip shows minimums, the sentence, and grey blocks for the buckets not read", async ({ page }) => {
+  await withSteps(page, [null, null, [0, 0], [5, 2]], true);
+  await signIn(page, `/?${absolute()}`);
+  await expect(strip(page)).toHaveAccessibleName(
+    "≥ 5 logs · ≥ 2 errors. Counts stop after 50,000 logs or 32 MiB read, so they are minimums.",
+  );
+  const found = await bars(strip(page));
+  expect(found.map((bar) => bar.height)).toEqual([64, 64, 0, 64]);
+  const grey = await tokenColour(page, "--color-surface-strong");
+  expect([found[0].fill, found[1].fill]).toEqual([grey, grey]);
+  expect(found[3].fill).not.toBe(grey);
+});
+
+test("a failed counts request leaves the strip saying so and the rows alone", async ({ page }) => {
+  await signIn(page, "/?text=order");
+  const fails = [
+    (route) => route.fulfill({ status: 500, json: { error: "boom" } }),
+    (route) => route.fulfill({ status: 502, contentType: "text/html", body: "<b>Bad gateway</b>" }),
+    (route) => route.abort(),
+  ];
+  for (const fail of fails) {
+    await page.route("**/api/logs/counts", fail);
+    await page.goto(`/?${absolute()}`);
+    await expect(strip(page)).toHaveAccessibleName("Counts are not available.");
+    expect(await bars(strip(page))).toHaveLength(0);
+    await expect(status(page)).toContainText("Showing");
+    await expect(failed(page)).toHaveCount(0);
+    await page.unroute("**/api/logs/counts");
+  }
+});
+
+test("a new search shows Counting… and clears the bars until the counts return", async ({ page }) => {
+  await parkNextText(page, "/api/logs/counts");
+  await signIn(page, `/?${absolute()}`);
+  await summarised(page);
+  expect((await bars(strip(page))).length).toBeGreaterThan(0);
+  try {
+    await page.evaluate(() => window.arm());
+    await search(page).click();
+    await waitFor(page, () => window.parked.length === 1);
+    await expect(strip(page)).toHaveAccessibleName("Counting…");
+    expect(await bars(strip(page))).toHaveLength(0);
+  } finally {
+    await release(page);
+  }
+  await summarised(page);
+  expect((await bars(strip(page))).length).toBeGreaterThan(0);
+});
+
+test("no matching logs gives 0 logs · 0 errors and bars with nothing drawn", async ({ page }) => {
+  await signIn(page, `/?${absolute()}&text=e2e-no-such-message`);
+  await expect(strip(page)).toHaveAccessibleName("0 logs · 0 errors");
+  await expect(page.getByRole("heading", { name: "No logs found" })).toBeVisible();
+  const found = await bars(strip(page));
+  expect(found.length).toBeGreaterThan(0);
+  expect(found.map((bar) => bar.height)).toEqual(found.map(() => 0));
+});
+
+test("desktop: the strip sits below the toolbar, above the panes, and as wide as the toolbar", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signIn(page, "/?text=order");
+  await summarised(page);
+  const head = await toolbar(page).boundingBox();
+  const found = await strip(page).boundingBox();
+  near(found.width, head.width, 1);
+  expect(found.y).toBeGreaterThanOrEqual(head.y + head.height - 0.5);
+  for (const pane of [page.getByRole("complementary", { name: "Filters" }), page.getByRole("region", { name: "Results" })]) {
+    expect((await pane.boundingBox()).y).toBeGreaterThanOrEqual(found.y + found.height - 0.5);
+  }
+});
+
+for (const [width, height] of [[390, 844], [320, 640]]) {
+  for (const size of ["100%", "200%"]) {
+    test(`phone ${width} px at ${size} text: the strip sits between the toolbar and the Filters disclosure`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await signIn(page, "/?text=order");
+      await summarised(page);
+      await page.evaluate((fontSize) => (document.documentElement.style.fontSize = fontSize), size);
+      const head = await toolbar(page).boundingBox();
+      const found = await strip(page).boundingBox();
+      const filters = await page.getByText("Filters", { exact: true }).boundingBox();
+      expect(found.y).toBeGreaterThanOrEqual(head.y + head.height - 0.5);
+      expect(filters.y).toBeGreaterThanOrEqual(found.y + found.height - 0.5);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    });
+  }
+}

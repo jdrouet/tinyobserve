@@ -1153,6 +1153,80 @@ fn filter_counts_match_search_for_every_service() {
 }
 
 #[test]
+fn filter_counts_step_every_filter_newest_first() {
+    const SEC: i64 = 1_000_000_000;
+    let dir = temp_dir("step_parity");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let at = |seconds: i64| DAY.checked_add_signed(seconds * SEC).unwrap();
+    let row = |seconds, service, severity, body: &str| LogRecord {
+        severity_number: severity,
+        body: Some(AnyValue::String(body.into())),
+        ..record(at(seconds), &attrs(service))
+    };
+    store
+        .append(&[
+            row(-20, "a", 17, "msg"),
+            row(-1, "a", 13, "msg"),
+            row(0, "a", 9, "msg"),
+            row(1, "a", 21, "msg"),
+            row(4, "b", 21, "msg"),
+            row(5, "a", 13, "other"),
+            row(10, "a", 17, "msg"),
+            row(20, "a", 21, "msg"),
+        ])
+        .unwrap();
+    let filtered = Query {
+        service: Some("a".into()),
+        min_severity_number: Some(13),
+        text: Some("MSG".into()),
+        ..query(at(-30), at(30))
+    };
+
+    let found = filters(&store, &filtered, DEFAULT_BUDGET).steps;
+    let mut expected = vec![Some((0, 0)); 60];
+    for (step, counts) in [
+        (10, (1, 1)),
+        (29, (1, 0)),
+        (31, (1, 1)),
+        (40, (1, 1)),
+        (50, (1, 1)),
+    ] {
+        expected[step] = Some(counts);
+    }
+    assert_eq!(found.steps, expected);
+    let rows = |q: &Query| -> u64 {
+        pages_with(&store, q, 1, DEFAULT_BUDGET)
+            .iter()
+            .map(|page| u64::try_from(page.records.len()).unwrap())
+            .sum()
+    };
+    let errors = Query {
+        min_severity_number: Some(17),
+        ..filtered.clone()
+    };
+    assert_eq!(
+        (found.total, found.errors),
+        (rows(&filtered), rows(&errors))
+    );
+    assert_eq!((found.total, found.errors), (5, 4));
+
+    // The third examined row is rejected by its text, so only the oldest examined row, not the
+    // oldest counted one, puts the boundary at its Step.
+    let budget = Budget {
+        rows: 3,
+        ..UNLIMITED
+    };
+    let found = filters(&store, &filtered, budget);
+    assert!(found.partial);
+    let mut expected = vec![None; 35];
+    expected.extend(vec![Some((0, 0)); 25]);
+    expected[40] = Some((1, 1));
+    expected[50] = Some((1, 1));
+    assert_eq!(found.steps.steps, expected);
+    assert_eq!((found.steps.total, found.steps.errors), (2, 2));
+}
+
+#[test]
 fn severity_counts_stop_at_the_row_budget() {
     let rejected = |time, severity| LogRecord {
         attributes: vec![kv("k", Some(AnyValue::Int(8)))],
@@ -1257,9 +1331,19 @@ fn cancelled_severity_counts_are_empty() {
 #[test]
 fn severity_counts_of_an_empty_window_are_zero() {
     let (_dir, store) = rated_store("sev_empty", &[(DAY + 1, 9)]);
-    for q in [query(5 * DAY, 6 * DAY), query(u64::MAX - 1, u64::MAX)] {
-        assert_eq!(filters(&store, &q, DEFAULT_BUDGET), FilterCounts::default());
-    }
+    let found = filters(&store, &query(5 * DAY, 6 * DAY), DEFAULT_BUDGET);
+    assert_eq!(found.steps.steps, vec![Some((0, 0)); 48]);
+    assert_eq!(
+        found,
+        FilterCounts {
+            steps: found.steps.clone(),
+            ..FilterCounts::default()
+        }
+    );
+    assert_eq!(
+        filters(&store, &query(u64::MAX - 1, u64::MAX), DEFAULT_BUDGET),
+        FilterCounts::default()
+    );
 }
 
 fn logs_dir(store: &SqliteStore) -> PathBuf {

@@ -622,8 +622,9 @@ impl SqliteStore {
         })
     }
 
-    /// Counts records newest first per minimum severity and per service, under the same
-    /// accounting as `search`. `partial` is set when the budget ends with a candidate row left.
+    /// Counts records newest first per minimum severity, per service and per Step, under the same
+    /// accounting as `search`. Every examined row goes to the counter: the partial boundary of the
+    /// Steps depends on it. `partial` is set when the budget ends with a candidate row left.
     pub fn count_filters(
         &self,
         query: &Query,

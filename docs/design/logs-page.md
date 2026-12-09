@@ -541,6 +541,185 @@ None blocking. Choices recorded for the PO to revisit:
 - A typed service that is not among the listed rows shows no count. Making the server always include the chosen service would need an API rule; add it if operators ask.
 - On phones the service list scrolls inside the Filters disclosure, the one exception to #462's phone scroll rule.
 
+## #471: the histogram strip
+
+A panel between the toolbar and the filters and rows shows one bar per time bucket with the count of matching logs, the error and fatal part stacked on top in the error colour. Its first line is a summary such as "2,199 logs · 37 errors". The strip is not a control: no hover, focus, click or drag (dragging is #551). It reuses the #549 counts request and its lifecycle; this section adds only what the strip needs.
+
+Job: when something breaks, I want to see when matching logs and errors rose before I read a line, so I can find when the incident started.
+
+### Budget
+
+The story may add at most 2,604 B gzip to first load and 3,013 B to total JS and CSS. Past estimates ran 0.6 to 1.7 KB optimistic, so the design aims at about 700 B of first load:
+
+- No new token, no new component, no lazy import (lazy loading costs about 1 KB of total to save a few hundred bytes of first load), no icon, no new live region, no tooltip, no axis.
+- One `<section>`, one `<p>`, one `<div>` of bars, each bar at most two `<i>` elements.
+- CSS: five rules plus 16 one-line height classes (see Tokens).
+- Copy: "Counting…", the summary words, and two sentences the page already has (see Copy).
+
+If the measured cost does not fit, stop and bring it back to the PO. Drop nothing from Accessibility to make it fit.
+
+### Markup
+
+```html
+<!-- in form.logs, between .page-head and .panes -->
+<section class="panel strip" aria-labelledby="strip-summary">
+  <p id="strip-summary">2,199 logs · 37 errors</p>
+  <div class="bars" aria-hidden="true">
+    <i class="uncounted"></i>                <!-- partial only: a bucket the read did not reach -->
+    <i class="h3"><i class="h1"></i></i>     <!-- one per bucket, oldest first: the total, then its error part -->
+    <i class="h16"><i class="h9"></i></i>
+    <i class="h0"><i class="h0"></i></i>     <!-- a bucket with no logs -->
+  </div>
+</section>
+```
+
+- The region's accessible name is the summary, so the summary is the strip's accessible text (criterion 3). The bars are `aria-hidden="true"` and hold no text.
+- Each outer `<i>` is a bucket's whole bar. Its inner `<i>` is the error and fatal part, at the top of the bar because it is the only child in block flow. Both take a class `h0` to `h16` from the same set.
+- No `style=`, no `style:` and no `title` on the bars (ADR 0037, CSP). The class names are built in the template, so Svelte cannot see them: keep the height and `uncounted` rules from being dropped as unused (for example `.bars :global(.h3)`).
+
+### Heights
+
+The bar area is `--histogram-h` (64 px) tall, split into N = 16 steps of `--histogram-h / 16` (4 px, on the 4 px grid).
+
+- `max` is the largest counted bucket total in the strip, and at least 1, so zero logs never divides by 0.
+- Bar class: `h` + `Math.ceil(16 * total / max)`. Error class: `h` + `Math.ceil(16 * errors / max)`. Both use the same scale, so the error part is as tall as it would be as a bar of its own.
+- `ceil` gives both guarantees with no extra code: a count of 0 is `h0` (nothing drawn), and any non-zero count is at least `h1` (4 px). The largest bucket is `h16`, the full area. Errors never exceed the total, so the error class never exceeds the bar class.
+- Rounding up can make the error part the whole bar (2 logs with 1 error are both `h1`). That is accepted: a bucket with an error always shows red, and the summary carries the exact totals.
+
+### Counts
+
+What the UI needs from the counts response, next to `severity` and `services` (the shape is the architect's choice):
+
+| Need | Why |
+|---|---|
+| The buckets of the request's range, oldest first, one entry per bucket, empty ones included, at most 60 | One bar each, in order |
+| Per bucket: `total` (logs matching every filter of the page) and `errors` (the part with severity number 17 or more: ERROR and FATAL) | Bar and error heights |
+| Per bucket: whether the read reached it (for example `null` for a bucket older than where the read stopped) | The uncounted mark |
+| The sums of `total` and `errors` over the buckets, from the server or summed in the page, whichever costs fewer UI bytes | The summary |
+| The existing `partial` flag | `≥ ` and the partial sentence |
+
+- The strip applies every filter of the page, Min. severity and Service included, unlike the #549 and #550 groups, which each ignore their own filter. With Min. severity Error, the summary reads "37 logs · 37 errors".
+- Bucket size: the smallest of 1 s, 5 s, 10 s, 30 s, 1 min, 5 min, 15 min, 30 min, 1 h, 3 h, 6 h, 12 h and 1 day that gives at most 60 buckets over the range. Buckets start at the range start, so Last 1 hour gives 60 one-minute buckets and 31 days gives 31 one-day buckets; the last bucket may be shorter. The page needs neither the size nor each bucket's start time: every bucket is drawn the same width.
+- A non-partial summary agrees with #549 for the same filters: "logs" equals what the search returns through every page, and "errors" the same with `min_severity` `error` (ADR 0039 point 4).
+
+### Partial
+
+The read goes newest first and stops at the search budget (ADR 0039, ADR 0041: 50,000 logs or 32 MiB), so a partial strip has counted only the newest part of the range.
+
+- Buckets the read never reached are drawn as `.uncounted`: a full-height block in `--color-surface-strong`, with no error part. Without the mark, an uncounted hour would look like an hour with no logs, which is the wrong answer to "when did this start".
+- The bucket where the read stopped is drawn as counted, from what was read. Newer buckets are exact. `max` takes counted buckets only.
+- The summary gets `≥ ` on both numbers, then the partial sentence the facets already show: "≥ 50,000 logs · ≥ 37 errors. Counts stop after 50,000 logs or 32 MiB read, so they are minimums." The sentence is in the same `<p>`, so it is part of the accessible text (criterion 4).
+
+### States
+
+| State | Summary | Bars |
+|---|---|---|
+| Page load, counts not back yet | "Counting…" | None; the 64 px area stays, empty |
+| New search started (Search, Enter, a facet change, Try again, page load, Back or Forward) | "Counting…" at once, as #549 clears its counts | Cleared at once, so no bar for other filters shows next to new rows |
+| Counts back | "2,199 logs · 37 errors" | One per bucket |
+| Partial | "≥ 50,000 logs · ≥ 37 errors. Counts stop after 50,000 logs or 32 MiB read, so they are minimums." | Counted buckets on the right (newer), `.uncounted` blocks on the left (older) |
+| No logs match | "0 logs · 0 errors" | All `h0`: nothing drawn. The row table shows "No logs found" |
+| Counts failed or timed out (any non-2xx, network error) | "Counts are not available." | None. The rows show as usual |
+| Search itself failed | Whatever the counts request returned, as in #549 | As the counts |
+| 401 on the counts request | Ends the Session and shows sign-in, as in #549 | |
+| Load older logs, opening a row | Unchanged: no counts request | Unchanged |
+
+- "Counting…" differs from #549's empty count spans on purpose: an empty summary over an empty area would look like a strip with no logs. It is not a live region and is not announced.
+- No layout jump: the bar area keeps `--histogram-h` in every state and the summary always holds text. The strip grows only when the partial sentence wraps on a narrow screen.
+- A failed counts request shows no error panel, moves no focus and leaves the status line alone.
+- Nothing in the strip is interactive, so it has no focus, hover or disabled state.
+
+### Layout
+
+Desktop (60rem and up):
+
+```
++------------------------------------------------------------------------+
+| toolbar panel                                                    44+   |
++------------------------------------------------------------------------+
+| 2,199 logs · 37 errors                                                 |  strip panel
+|         ▂▂  ▃ ▂    ▂▂▃▅█▇▆▅▃▃▂▂▂▂ ...                                  |  bars, 64
++-------------+------------------------------------------+---------------+
+| filters     | rows                                     | detail        |
+```
+
+- The strip spans the full form width, over the filters and the rows. It is a plain `.panel` (padding `--space-3`), about 116 px tall, so `.panes` keeps about 600 px at 1280 x 800.
+- It needs no `flex` rule: a flex item with visible overflow never shrinks below its content, and `.panes` (`flex: 1 1 0`) takes the rest.
+- At 1280 px, 60 bars over about 1,030 px of content are about 15 px wide with 2 px gaps.
+
+Phone (below 60rem): normal flow, after the toolbar and before the Filters disclosure, full width. At 320 px the content is about 278 px, so 60 bars are about 2.7 px wide with 2 px gaps, still visible. At 200 % text, `--histogram-h` grows with the text and the summary wraps; nothing scrolls sideways.
+
+### Tokens
+
+Reused: `.panel`, `--histogram-h`, `--color-bar`, `--color-sev-error`, `--radius-sm`, `--color-text-muted`, `--text-md` (the body size), `--space-2`, and `--color-surface-strong` for the uncounted mark. No new token.
+
+New, scoped to the Logs page:
+
+- `.strip p`: `margin-block-end: var(--space-2); color: var(--color-text-muted)`.
+- `.bars`: `display: flex; align-items: flex-end; gap: 2px; height: var(--histogram-h)`. The 2 px gap is the system's histogram gap.
+- `.bars > i`: `flex: 1; overflow: hidden; background: var(--color-bar); border-radius: var(--radius-sm) var(--radius-sm) 0 0`. `overflow: hidden` rounds the error part's top corners with the bar's.
+- `.bars i i`: `display: block; background: var(--color-sev-error)`.
+- `.bars .uncounted`: `height: 100%; background: var(--color-surface-strong)`.
+- `.bars .h1` to `.bars .h16`: `height: calc(k * var(--histogram-h) / 16)` for class `hk`. Absolute heights, not percentages, so the nested error part uses the same classes as the bar. `h0` needs no rule: an empty element is 0 px tall.
+
+Contrast: the summary is `--color-text-muted` on `--color-panel` (5.84 light, 6.96 dark). Bars are `--color-bar` (3.42 light, 4.91 dark) and the error part `--color-sev-error` (3.91 light, 4.29 dark) on the panel, both at least 3:1. The uncounted block is decorative; the summary sentence carries its meaning. The error part differs from the bar by position (always on top) as well as colour, and the summary gives the error count in words.
+
+### Screen reader and keyboard
+
+- The strip is a region named by its summary: "2,199 logs · 37 errors, region". Bars are not in the accessibility tree.
+- No Tab stop and no new live region. The status line stays the page's only `role="status"` and says nothing about the strip. A reader hears the new summary when moving to the strip.
+- Focus order is unchanged: toolbar, filter panel, rows.
+
+### Copy
+
+- Waiting: "Counting…"
+- Summary: "{logs} logs · {errors} errors", numbers with `toLocaleString("en-US")`, a normal space on each side of "·" (U+00B7). Exactly 1 reads "1 log" or "1 error". Partial numbers start with "≥ " as in #549: "≥ 50,000 logs · ≥ 37 errors".
+- Partial sentence, after ". ": "Counts stop after 50,000 logs or 32 MiB read, so they are minimums." (the #549 hint, reused).
+- Failed: "Counts are not available." (the first sentence of the #549 failed hint).
+
+### e2e
+
+Selection by role, label or visible text only (ADR 0020). The strip is `page.getByRole("region", { name: … })`. Bars have no role and no text, so a test reaches them only through `evaluate` on that region (the count and bounding boxes of its descendants), never a CSS selector or class name. New tests in `e2e/tests/logs-page.spec.js`, each failing without the change:
+
+1. Summary: with the seed's absolute range and no filters, the region's name is "{Any} logs · {Error} errors", the two numbers being the #549 "Any" and "Error" radio counts.
+2. Filters apply: with `?severity=error`, the name is "{n} logs · {n} errors" with n the Error count; with a service row chosen, "logs" equals that row's count.
+3. Bars hidden: the region's `ariaSnapshot()` holds only the summary paragraph.
+4. Bucket count: Last 1 hour gives 60 bars; a Custom range of 31 days gives 31.
+5. Heights: a route fixture answers with bucket totals 0, 1, 50, 100 and errors 0, 1, 0, 100. The bars measure 0, 4, 32 and 64 px; the second is red for its 4 px and the fourth for its 64 px.
+6. Partial: a fixture sets `partial` and leaves the oldest buckets uncounted. The name starts with "≥ " and contains "Counts stop after 50,000 logs or 32 MiB read, so they are minimums."; the uncounted bars measure 64 px.
+7. Failed: the counts request answers 500, and in a second run it is aborted. The name is "Counts are not available.", rows show, the status line reads "Showing …", and no error panel appears.
+8. New search clears: park the second counts request (`park.js`). After the new search starts, the name is "Counting…" and the region holds no bars; after release, the new summary shows.
+9. Zero logs: a Message contains text that matches nothing gives "0 logs · 0 errors" and "No logs found".
+10. Layout: at 1280 x 800 the region is below the toolbar, above the Filters and Results boxes, and as wide as the toolbar. At 390 x 844 and 320 x 640, 100 % and 200 % text, it sits between the toolbar and the Filters disclosure with no horizontal page scroll.
+
+### Affected surfaces
+
+Hints for the architect: `routes/+page.svelte` (the strip between `.page-head` and `.panes`, its text from the existing `counts`, `countsFailed` and `show`, the CSS above), `lib/logs.js` if a helper is shared, the counts endpoint and its domain type (a bucket grouping in the same read, ADR 0041 point 3), a new ADR or an amendment to ADR 0039 for the buckets, `e2e/tests/logs-page.spec.js`, and the seed if its errors are not spread over time.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated.
+
+1. A `<section>` named by its summary sits between the toolbar and the filters and rows; on phones it is in normal flow between the toolbar and the Filters disclosure.
+2. The bar area is `aria-hidden="true"` and `--histogram-h` tall in every state. It holds one bar per bucket, oldest on the left, with 2 px gaps, `--radius-sm` top corners, `--color-bar`, and the error part on top in `--color-sev-error`.
+3. The bucket count follows the bucket rule: 60 for Last 1 hour, 31 for 31 days.
+4. Bar and error heights are multiples of `--histogram-h / 16`. A zero count draws nothing, any non-zero count is at least one step, and the largest bucket fills the area.
+5. The summary reads "N logs · M errors" with en-US grouping, "1 log" and "1 error" for exactly one, and applies every filter of the page.
+6. Partial: both numbers start with "≥ ", the partial sentence follows in the same paragraph, and buckets the read did not reach show as full-height `--color-surface-strong` blocks.
+7. Failed or timed out: "Counts are not available." and no bars; rows and status line as without the strip; no error panel and no focus move.
+8. On a new search the summary reads "Counting…" and the bars clear at once. The strip's height does not change when counts arrive, unless the partial sentence wraps.
+9. The page has exactly one `role="status"`; the strip has no Tab stop.
+10. Light and dark schemes: the summary meets 4.5:1, the bar and error colours meet 3:1 on the panel.
+11. Phone at 390 x 844 and 320 x 640, 100 % and 200 % text: no horizontal scroll, and all 60 bars are visible.
+12. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, and the Logs route imports no uPlot. The PR states the first-load and total gzip bytes this story added; each is within the room above.
+
+### Open questions
+
+None blocking. For the PO, both left out of or added to the approved design for bytes or clarity:
+
+- The strip has no time labels, so "when" is read from a bar's position across the range in the toolbar. Appending the existing range text ("between 13:03 and 14:03 today", the empty-state helper `between`) to the summary would cost an estimated 50 to 100 B. A per-bar tooltip would work for the mouse only.
+- Buckets the read did not reach are marked with a grey block. If the PO prefers them empty, drop one rule and the `null` handling; the summary still says partial.
+
 ## What the API gives us
 
 The design follows `POST /api/logs/search` as it exists today:

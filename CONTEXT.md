@@ -78,7 +78,7 @@ One timestamped value of a Series: a number for Gauges and Sums, a count, sum an
 _Avoid_: sample, datapoint, measurement
 
 **Step**:
-The width of the time slices a metric Query returns one value for, counted from the Query's start. A log Monitor counts the lines of one Step.
+The width of the time slices a metric Query returns one value for, counted from the Query's start. A log Monitor counts the lines of one Step, and the Logs strip counts matching logs per Step of the range.
 _Avoid_: interval, resolution, bucket
 
 **Group**:
