@@ -54,13 +54,14 @@
   let counts = $state.raw(null);
   let countsFailed = $state(false);
 
+  const PARTIAL = "Counts stop after 50,000 logs or 32 MiB read, so they are minimums.";
   const active = $derived(activeCount(form));
   const hasMore = $derived(cursor !== null && rows.length < ROW_CAP);
   const hint = $derived(
     countsFailed
       ? "Counts are not available. The filter still works."
       : counts?.partial
-        ? "Counts stop after 50,000 logs or 32 MiB read, so they are minimums."
+        ? PARTIAL
         : "",
   );
   let controller;
@@ -69,6 +70,16 @@
   let written;
 
   const show = (n) => (n == null ? "" : (counts.partial ? "≥ " : "") + n.toLocaleString("en-US"));
+  const word = (n, w) => `${show(n)} ${w}${n === 1 ? "" : "s"}`;
+  const summary = $derived(
+    countsFailed
+      ? "Counts are not available."
+      : counts
+        ? `${word(counts.histogram.total, "log")} · ${word(counts.histogram.errors, "error")}${counts.partial ? ". " + PARTIAL : ""}`
+        : "Counting…",
+  );
+  const max = $derived(Math.max(1, ...(counts?.histogram.steps ?? []).map((b) => b?.[0] ?? 0)));
+  const height = (n = 0) => "h" + Math.ceil((16 * n) / max);
   const submit = (e) => e.currentTarget.form.requestSubmit();
   const stop = () => {
     controller?.abort();
@@ -287,6 +298,11 @@
     <button type="submit" class="button-primary" aria-busy={loading && !loadingMore ? "true" : undefined}>Search</button>
   </div>
 
+  <section class="panel strip" aria-labelledby="strip-summary">
+    <p id="strip-summary">{summary}</p>
+    <div class="bars" aria-hidden="true">{#each counts?.histogram.steps ?? [] as b}<i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{/each}</div>
+  </section>
+
   <div class="panes">
     <aside class="panel filters" aria-label="Filters">
       <!-- Only a click is the reader's choice: a toggle event from the wide layout's open can land after the viewport is phone again.
@@ -472,6 +488,51 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
   }
+
+  .strip p {
+    margin-block-end: var(--space-2);
+    color: var(--color-text-muted);
+  }
+
+  .bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: var(--histogram-h);
+  }
+
+  .bars > i {
+    flex: 1;
+    overflow: hidden;
+    background: var(--color-bar);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  }
+
+  .bars i i {
+    display: block;
+    background: var(--color-sev-error);
+  }
+
+  .bars :global(.uncounted) {
+    height: 100%;
+    background: var(--color-surface-strong);
+  }
+  .bars :global(.h1) { height: calc(1 * var(--histogram-h) / 16); }
+  .bars :global(.h2) { height: calc(2 * var(--histogram-h) / 16); }
+  .bars :global(.h3) { height: calc(3 * var(--histogram-h) / 16); }
+  .bars :global(.h4) { height: calc(4 * var(--histogram-h) / 16); }
+  .bars :global(.h5) { height: calc(5 * var(--histogram-h) / 16); }
+  .bars :global(.h6) { height: calc(6 * var(--histogram-h) / 16); }
+  .bars :global(.h7) { height: calc(7 * var(--histogram-h) / 16); }
+  .bars :global(.h8) { height: calc(8 * var(--histogram-h) / 16); }
+  .bars :global(.h9) { height: calc(9 * var(--histogram-h) / 16); }
+  .bars :global(.h10) { height: calc(10 * var(--histogram-h) / 16); }
+  .bars :global(.h11) { height: calc(11 * var(--histogram-h) / 16); }
+  .bars :global(.h12) { height: calc(12 * var(--histogram-h) / 16); }
+  .bars :global(.h13) { height: calc(13 * var(--histogram-h) / 16); }
+  .bars :global(.h14) { height: calc(14 * var(--histogram-h) / 16); }
+  .bars :global(.h15) { height: calc(15 * var(--histogram-h) / 16); }
+  .bars :global(.h16) { height: calc(16 * var(--histogram-h) / 16); }
 
   .panes {
     display: flex;
