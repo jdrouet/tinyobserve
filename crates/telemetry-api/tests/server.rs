@@ -107,7 +107,11 @@ impl LogStore for Fake {
                     top: vec![("api".into(), 5)],
                     more: true,
                 },
-                steps: StepCounts::default(),
+                steps: StepCounts {
+                    total: 3,
+                    errors: 2,
+                    steps: vec![None, Some((0, 0)), Some((3, 2))],
+                },
                 partial: true,
             }),
             _ => Ok(FilterCounts {
@@ -120,7 +124,11 @@ impl LogStore for Fake {
                     top: vec![("api".into(), 60), ("say \"hi\"".into(), 30)],
                     more: false,
                 },
-                steps: StepCounts::default(),
+                steps: StepCounts {
+                    total: 5,
+                    errors: 2,
+                    steps: vec![Some((1, 0)), Some((4, 2))],
+                },
                 partial: false,
             }),
         }
@@ -1933,7 +1941,7 @@ fn counts_are_served_as_json() {
     );
     assert_eq!(
         String::from_utf8(response.body).unwrap(),
-        r#"{"total":100,"severity":{"trace":90,"debug":80,"info":70,"warn":60,"error":50,"fatal":40},"services":{"total":90,"top":[{"name":"api","count":60},{"name":"say \"hi\"","count":30}],"more":false},"partial":false}"#
+        r#"{"total":100,"severity":{"trace":90,"debug":80,"info":70,"warn":60,"error":50,"fatal":40},"services":{"total":90,"top":[{"name":"api","count":60},{"name":"say \"hi\"","count":30}],"more":false},"histogram":{"total":5,"errors":2,"steps":[[1,0],[4,2]]},"partial":false}"#
     );
     let partial = counts(
         addr,
@@ -1941,7 +1949,7 @@ fn counts_are_served_as_json() {
     );
     assert_eq!(
         String::from_utf8(partial.body).unwrap(),
-        r#"{"total":7,"severity":{"trace":6,"debug":5,"info":4,"warn":3,"error":2,"fatal":1},"services":{"total":5,"top":[{"name":"api","count":5}],"more":true},"partial":true}"#
+        r#"{"total":7,"severity":{"trace":6,"debug":5,"info":4,"warn":3,"error":2,"fatal":1},"services":{"total":5,"top":[{"name":"api","count":5}],"more":true},"histogram":{"total":3,"errors":2,"steps":[null,[0,0],[3,2]]},"partial":true}"#
     );
 }
 

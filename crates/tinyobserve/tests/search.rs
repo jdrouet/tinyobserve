@@ -2016,9 +2016,42 @@ fn filter_counts_equal_the_search_paged_to_exhaustion() {
         }
     };
 
-    let result = counted(json!({
+    // The 4 day range is 32 steps of 3 hours, and every row is within a millisecond of its end.
+    let steps_of = |mut result: Value| {
+        let histogram = result.as_object_mut().unwrap().remove("histogram").unwrap();
+        let steps = histogram["steps"].as_array().unwrap().clone();
+        assert_eq!(steps.len(), 32);
+        let sum = |index: usize| -> u64 {
+            steps
+                .iter()
+                .map(|step| step.get(index).and_then(Value::as_u64).unwrap_or(0))
+                .sum()
+        };
+        assert_eq!(histogram["total"], json!(sum(0)));
+        assert_eq!(histogram["errors"], json!(sum(1)));
+        (result, histogram, steps)
+    };
+    let (_, histogram, steps) = steps_of(counted(json!({"service": "a"})));
+    assert_eq!(histogram["total"], json!(paged("a", json!({}))));
+    assert_eq!(
+        histogram["errors"],
+        json!(paged("a", json!({"min_severity": "error"})))
+    );
+    assert_eq!(steps[23], json!([4, 1]));
+    assert_eq!(
+        steps.iter().filter(|step| **step != json!([0, 0])).count(),
+        1
+    );
+
+    let (result, histogram, steps) = steps_of(counted(json!({
         "service": "a", "min_severity": "error", "limit": 1, "cursor": cursor,
-    }));
+    })));
+    assert_eq!(
+        histogram["total"],
+        json!(paged("a", json!({"min_severity": "error"})))
+    );
+    assert_eq!(histogram["errors"], json!(1));
+    assert_eq!(steps[23], json!([1, 1]));
     assert_eq!(
         result,
         json!({

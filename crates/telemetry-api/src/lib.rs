@@ -252,12 +252,22 @@ fn encode_counts(counts: FilterCounts) -> Vec<u8> {
         let name = serde_json::to_string(name).expect("a name serializes");
         write!(out, r#"{comma}{{"name":{name},"count":{count}}}"#).expect("a string takes writes");
     }
+    let steps = counts.steps;
     write!(
         out,
-        r#"],"more":{}}},"partial":{}}}"#,
-        services.more, counts.partial
+        r#"],"more":{}}},"histogram":{{"total":{},"errors":{},"steps":["#,
+        services.more, steps.total, steps.errors
     )
     .expect("a string takes writes");
+    for (i, step) in steps.steps.iter().enumerate() {
+        let comma = if i == 0 { "" } else { "," };
+        match step {
+            Some((total, errors)) => write!(out, "{comma}[{total},{errors}]"),
+            None => write!(out, "{comma}null"),
+        }
+        .expect("a string takes writes");
+    }
+    write!(out, r#"]}},"partial":{}}}"#, counts.partial).expect("a string takes writes");
     out.into_bytes()
 }
 
