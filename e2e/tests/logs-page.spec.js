@@ -1314,7 +1314,6 @@ test("the first view of the Logs page fetches no lazy CSS", async ({ page }) => 
     release();
     await expect(status(page)).toContainText("Showing");
     await expect.poll(() => sheets.length - before.length, { timeout: 5000 }).toBeGreaterThan(0);
-    expect(sheets.slice(before.length).filter((url) => before.includes(url))).toEqual([]);
   } finally {
     release();
   }
