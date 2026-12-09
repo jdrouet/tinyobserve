@@ -977,11 +977,15 @@ test("a link with an aggregation the metric does not offer says so", async ({ pa
     await route.fulfill({ json: { metrics: [descriptor("queue.depth", "counter", "1")], truncated: false } });
   });
   await fakeQuery(page);
-  await page.goto("/metrics?range=1h&name=queue.depth");
-  await expect(field(page, "Aggregation").locator("option:checked")).toHaveText("Average");
-  release();
-  await expect(drawn(page, "Rate per second")).toBeVisible();
-  await expect(page.getByText("This page cannot show")).toHaveCount(0);
+  try {
+    await page.goto("/metrics?range=1h&name=queue.depth");
+    await expect(field(page, "Aggregation").locator("option:checked")).toHaveText("Average");
+    release();
+    await expect(drawn(page, "Rate per second")).toBeVisible();
+    await expect(page.getByText("This page cannot show")).toHaveCount(0);
+  } finally {
+    release();
+  }
 });
 
 test("the aggregation note survives a sign-in", async ({ page }) => {
@@ -991,4 +995,24 @@ test("the aggregation note survives a sign-in", async ({ page }) => {
   await submitSignIn(page);
   await expect(drawn(page, "Average")).toBeVisible();
   await expect(page.locator("p.notice")).toHaveText(NOTE);
+});
+
+test("an Alert link keeps its origin in the note across a sign-in after the chart rewrote the URL", async ({ page }) => {
+  let release;
+  const gate = new Promise((done) => (release = done));
+  await page.route("**/api/metrics/tags", async (route) => {
+    await gate;
+    await route.fulfill({ status: 401 });
+  }, { times: 1 });
+  try {
+    await signIn(page, `${FALLBACK}&missing=`);
+    await expect(drawn(page, "Average")).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.has("missing")).toBe(false);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await submitSignIn(page);
+  await expect(drawn(page, "Average")).toBeVisible();
+  await expect(page.locator("p.notice")).toHaveText(`Opened from an Alert. ${NOTE}`);
 });
