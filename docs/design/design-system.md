@@ -492,7 +492,7 @@ The rows are a list of buttons, not a `<table>`: each row must be one focus stop
 
 ```html
 <section class="panel rows-panel" aria-label="Results">
-  <p class="status" role="status">Showing 100 logs, newest first. Times are in Europe/Paris.</p>
+  <p class="status" role="status" aria-atomic="true">Showing 100 logs, newest first. Times are in Europe/Paris.</p>
   <div class="rows-scroll">
     <div class="rows-head" aria-hidden="true"><span class="label">Time</span><span class="label">Level</span><span class="label">Service</span><span class="label">Message</span></div>
     <ol class="logs" aria-label="Logs, newest first">
