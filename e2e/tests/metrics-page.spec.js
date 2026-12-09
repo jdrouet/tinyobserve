@@ -552,6 +552,7 @@ test("a Metrics chunk that fails to load shows the error page in the shell", asy
   await page.goto("/metrics", { timeout: 5000 });
   await expect(failed(page)).toBeVisible({ timeout: 5000 });
   await expect(failed(page)).toBeFocused({ timeout: 5000 });
+  await expect(failed(page)).toHaveAttribute("aria-atomic", "true");
   await expect(page.locator("main#content").getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible({ timeout: 5000 });
   await expect(page.getByRole("navigation", { name: "Pages" })).toBeVisible({ timeout: 5000 });
   expect(documents.length - before).toBe(1);

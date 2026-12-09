@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { SEEDED_TRACE_ID } from "./seed.js";
 import { clickSignIn, signIn } from "./sign-in.js";
 
 const pages = [
@@ -24,6 +25,29 @@ for (const [path, name] of pages) {
     await page.waitForLoadState("networkidle");
 
     expect(errors).toEqual([]);
+  });
+}
+
+const statusPages = [
+  ["Logs", "/"],
+  ["Metrics", "/metrics"],
+  ["Traces", "/traces"],
+  ["Trace view", `/traces/${SEEDED_TRACE_ID}`],
+  ["Dashboards", "/dashboards"],
+  ["Alerts", "/alerts"],
+];
+
+for (const [name, path] of statusPages) {
+  test(`${name} status line is announced as a whole`, async ({ page }) => {
+    await signIn(page, "/");
+    await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
+
+    await page.goto(path, { timeout: 5000 });
+    const line = page.locator("p.status[role=status]");
+    await expect(line).toHaveCount(1, { timeout: 5000 });
+    // The error page shares the selector, so rule it out.
+    await expect(line).not.toHaveText(/did not load/);
+    await expect(line).toHaveAttribute("aria-atomic", "true");
   });
 }
 
