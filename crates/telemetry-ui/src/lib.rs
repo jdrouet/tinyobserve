@@ -204,6 +204,34 @@ mod tests {
         found
     }
 
+    // Svelte scope ids are `_` + hash, so a hand-written class starting with `_` can
+    // collide with one (ADR 0038).
+    fn underscore_class(css: bool, text: &str) -> bool {
+        let markup = text.lines().filter(|l| l.contains("class")).any(|l| {
+            l.as_bytes().windows(3).any(|w| {
+                matches!(
+                    w[0],
+                    b'"' | b'\'' | b'`' | b' ' | b'\t' | b':' | b'[' | b'{' | b'=' | b','
+                ) && w[1] == b'_'
+                    && (w[2].is_ascii_alphanumeric() || w[2] == b'_')
+            })
+        });
+        let segments: Vec<&str> = if css {
+            vec![text]
+        } else {
+            text.split("<style")
+                .skip(1)
+                .map(|s| s.split("</style>").next().unwrap_or(s))
+                .collect()
+        };
+        let styles = segments.iter().any(|s| {
+            s.as_bytes().windows(3).any(|w| {
+                w[0] == b'.' && w[1] == b'_' && (w[2].is_ascii_alphanumeric() || w[2] == b'_')
+            })
+        });
+        markup || styles
+    }
+
     fn host_findings(text: &str) -> Vec<String> {
         let mut found = Vec::new();
         for marker in [
@@ -575,6 +603,46 @@ mod tests {
         }
         for (path, text) in &sources {
             assert!(source_findings(text).is_empty(), "{path}");
+            assert!(
+                !underscore_class(
+                    Path::new(path).extension().is_some_and(|e| e == "css"),
+                    text
+                ),
+                "{path} writes a class name starting with _ (ADR 0038)"
+            );
+        }
+    }
+
+    #[test]
+    fn underscore_classes_are_flagged() {
+        for (css, text) in [
+            (false, r#"<p class="a _ab">"#),
+            (false, r#"el.className = "a _ab""#),
+            (false, r#"el.setAttribute("class", "a _ab")"#),
+            (false, r#"<p class = "a _ab">"#),
+            (false, r#"<p class={["a _ab"]}>"#),
+            (false, r#"<p class={c ? "a" : "_ab"}>"#),
+            (false, "<p class={c ? `_ab` : ''}>"),
+            (false, "<p class:_ab>"),
+            (false, "<style>._ab{}</style>"),
+            (true, "._ab {}"),
+            (false, "<p class=_tr>"),
+            (false, "<p class={{active:true,_tr:true}}>"),
+            (false, r#"<p class="__custom">"#),
+            (true, ".__custom {}"),
+        ] {
+            assert!(underscore_class(css, text), "flag row ({css}, {text})");
+        }
+        for (css, text) in [
+            (false, "obj._id"),
+            (false, r#"const f = "_id""#),
+            (false, "(_, i) => i"),
+            (false, r#"<p class="a b_c">"#),
+            (false, "<script>x._y</script>"),
+            (true, "a { margin: .5rem }"),
+            (false, r#"<span class="id">{data.trace_id}</span>"#),
+        ] {
+            assert!(!underscore_class(css, text), "ok row ({css}, {text})");
         }
     }
 
