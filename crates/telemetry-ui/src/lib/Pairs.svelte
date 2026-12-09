@@ -1,5 +1,5 @@
 <script>
-  import { pretty } from "./logs.js";
+  import { pretty } from "./detail.js";
 
   // `href` is the trace link shown after a built-in field.
   let { list, href } = $props();
