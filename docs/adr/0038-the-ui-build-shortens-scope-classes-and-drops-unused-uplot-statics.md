@@ -1,5 +1,7 @@
 # The UI build shortens scope classes and drops unused uPlot statics
 
+Amended by ADR 0040: `Pairs.svelte` left the shared group; the log detail modules form their own lazy chunk.
+
 Issue #500. The embedded bundle is limited by the budget in ADR 0033. These build-time changes in `vite.config.js` shrink it with no visible change. Each fails the build when its assumption stops holding.
 
 ## Decision
