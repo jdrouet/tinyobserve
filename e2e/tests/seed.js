@@ -225,6 +225,7 @@ export function metricsBatch(now) {
       wide,
       gauge("checkout.size", "By", at(2048)),
       gauge("checkout.mixed", "s", at(1)),
+      counter("jobs.completed", "1", at(5)),
     ]),
     resourceEntry("staging")([
       latency("/cart", 0.8),
