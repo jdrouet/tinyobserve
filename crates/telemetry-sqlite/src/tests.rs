@@ -1,6 +1,4 @@
 use super::*;
-use crate::read::SEARCH_SQL;
-use rusqlite::params;
 use std::future::Future;
 use std::task::{Context, Waker};
 use tinyobserve_telemetry::{Severity, SeverityCounts};
@@ -1091,18 +1089,17 @@ fn severity_counts_match_search_for_every_level() {
 
 #[test]
 fn severity_counts_stop_at_the_row_budget() {
-    let (_dir, mut store) = rated_store("sev_rows", &[(1, 5), (2, 9), (3, 13), (4, 17), (5, 21)]);
-    store
-        .append(&[LogRecord {
-            attributes: vec![kv("k", Some(AnyValue::Int(8)))],
-            ..rated(6, 21)
-        }])
-        .unwrap();
+    let rejected = |time, severity| LogRecord {
+        attributes: vec![kv("k", Some(AnyValue::Int(8)))],
+        ..rated(time, severity)
+    };
+    // Newest first: 50, 40 (rejected), then two rows at 30 where the higher rowid comes first.
+    let (_dir, mut store) = rated_store("sev_rows", &[(10, 9), (30, 13), (30, 17)]);
+    store.append(&[rejected(40, 21), rated(50, 21)]).unwrap();
     let filtered = Query {
         attributes: vec![("k".into(), AnyValue::Int(7))],
         ..query(0, 100)
     };
-    // rows 6 (rejected), 5 and 4 are examined; 3, 2 and 1 remain
     let budget = Budget {
         rows: 3,
         ..UNLIMITED
@@ -1115,16 +1112,20 @@ fn severity_counts_stop_at_the_row_budget() {
 
 #[test]
 fn severity_counts_know_when_the_budget_ended_exactly() {
-    let (_dir, mut store) = rated_store("sev_exact", &[(DAY + 1, 9), (DAY + 2, 13), (DAY + 3, 17)]);
+    let (_dir, mut store) = rated_store(
+        "sev_exact",
+        &[(DAY + 1, 9), (DAY + 2, 13), (DAY + 3, 17), (5, 21)],
+    );
     let budget = Budget {
         rows: 3,
         ..UNLIMITED
     };
-    let all = query(0, 3 * DAY);
+    // The day 0 file is in the window but its only row is before the start.
+    let all = query(100, 3 * DAY);
     let exact = counts(3, [3, 3, 3, 2, 1, 0], false);
     assert_eq!(severities(&store, &all, budget), exact);
 
-    store.append(&[rated(1, 21)]).unwrap();
+    store.append(&[rated(200, 21)]).unwrap();
     assert_eq!(
         severities(&store, &all, budget),
         SeverityCounts {
@@ -1135,40 +1136,56 @@ fn severity_counts_know_when_the_budget_ended_exactly() {
 }
 
 #[test]
-fn severity_counts_stop_at_the_examined_bytes_budget() {
-    let (_dir, store) = rated_store("sev_bytes", &[(1, 5), (2, 9), (3, 13)]);
-    let conn = Connection::open(logs_dir(&store).join("1970-01-01.sqlite")).unwrap();
-    let mut select = conn.prepare(SEARCH_SQL).unwrap();
-    let mut rows = select
-        .query(params![0, 100, i32::MIN, i64::MAX, i64::MAX])
+fn severity_counts_charge_rejected_rows_to_the_bytes_budget() {
+    let heavy = |time, severity, k| LogRecord {
+        body: Some(AnyValue::String("x".repeat(1000))),
+        attributes: vec![kv("k", Some(AnyValue::Int(k)))],
+        ..rated(time, severity)
+    };
+    // Each heavy row is a little over 1000 bytes, far below 2000.
+    let (_dir, mut store) = rated_store("sev_bytes", &[]);
+    store
+        .append(&[
+            rated(1, 5),
+            heavy(2, 9, 7),
+            heavy(3, 13, 8),
+            heavy(4, 17, 7),
+        ])
         .unwrap();
-    let newest = rows.next().unwrap().unwrap().get::<_, i64>(13).unwrap();
-    let second = rows.next().unwrap().unwrap().get::<_, i64>(13).unwrap();
-    let threshold = usize::try_from(newest).unwrap() + 1;
-    assert!(threshold < usize::try_from(newest + second).unwrap());
-
+    let filtered = Query {
+        attributes: vec![("k".into(), AnyValue::Int(7))],
+        ..query(0, 100)
+    };
     let budget = Budget {
-        examined_bytes: threshold,
+        examined_bytes: 1500,
         ..UNLIMITED
     };
+    // The rejected second row pushes the total past 1500, so row 2 is never read.
     assert_eq!(
-        severities(&store, &query(0, 100), budget),
-        counts(2, [2, 2, 2, 1, 0, 0], true)
+        severities(&store, &filtered, budget),
+        counts(1, [1, 1, 1, 1, 1, 0], true)
     );
 }
 
 #[test]
 fn cancelled_severity_counts_are_empty() {
+    // A newer day file that cannot be opened: a cancelled read must not touch it.
     let (_dir, store) = rated_store("sev_cancel", &[(1, 5), (2, 9), (3, 13)]);
-    let all = query(0, 100);
+    fs::write(
+        logs_dir(&store).join("1970-01-02.sqlite"),
+        b"not a database",
+    )
+    .unwrap();
+    let all = query(0, 2 * DAY);
     assert_eq!(
         store.count_severities(&all, UNLIMITED, || true).unwrap(),
         SeverityCounts::default()
     );
 
+    let (_dir, store) = rated_store("sev_cancel_row", &[(1, 5), (2, 9), (3, 13)]);
     let calls = std::cell::Cell::new(0);
     let after_a_row = store
-        .count_severities(&all, UNLIMITED, || {
+        .count_severities(&query(0, 100), UNLIMITED, || {
             calls.set(calls.get() + 1);
             calls.get() > 2
         })

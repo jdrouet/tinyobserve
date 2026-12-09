@@ -898,8 +898,10 @@ mod tests {
             assert_eq!(seen[0].end_unix_nano, i64::MAX as u64 + 1);
         }
 
-        let result = poll_ready(search.severity_counts(query(5, 5)));
-        assert!(matches!(result, Err(QueryError::InvalidQuery(_))));
+        for (start, end) in [(5, 5), (6, 5)] {
+            let result = poll_ready(search.severity_counts(query(start, end)));
+            assert!(matches!(result, Err(QueryError::InvalidQuery(_))));
+        }
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
