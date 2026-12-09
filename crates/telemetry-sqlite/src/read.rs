@@ -23,7 +23,8 @@ use crate::{
 use tinyobserve_telemetry::{
     self as telemetry, Aggregator, AnyValue, Cursor, KeyValue, LogCount, LogCountQuery, LogCounter,
     LogRecord, MetricKind, MetricLimits, MetricQuery, MetricResult, Page, Point, Query, QueryError,
-    Signal, Span, Temporality, Trace, TracePage, TraceQuery, TraceRoot, TraceSummary,
+    SeverityCounts, Signal, Span, Temporality, Trace, TracePage, TraceQuery, TraceRoot,
+    TraceSummary,
 };
 
 pub(crate) const SERIES_TAGS_SQL: &str =
@@ -35,6 +36,19 @@ pub(crate) const SERIES_AGGREGATE_SQL: &str =
 pub(crate) const SERIES_NAMES_SQL: &str =
     "SELECT name, kind, monotonic, unit, id FROM series NOT INDEXED
      ORDER BY name, kind, monotonic, unit, id";
+
+// Row 13 is the stored size of the record.
+pub(crate) const SEARCH_SQL: &str =
+    "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
+            body, attributes, resource_attributes, trace_id, span_id, flags, rowid,
+            length(CAST(severity_text AS BLOB)) + length(CAST(scope_name AS BLOB))
+            + length(CAST(scope_version AS BLOB)) + ifnull(length(body), 0)
+            + length(attributes) + length(resource_attributes)
+            + length(trace_id) + length(span_id)
+         FROM logs
+         WHERE time >= ?1 AND time <= ?2 AND severity_number >= ?3
+           AND (time < ?4 OR (time = ?4 AND rowid < ?5))
+         ORDER BY time DESC, rowid DESC";
 
 impl SqliteStore {
     /// Every span of `trace_id` in every day file, ascending by start time.
@@ -552,18 +566,7 @@ impl SqliteStore {
             }
             let conn = open_read_only(&path, &deadline)?;
             deadline.arm();
-            let mut select = conn.prepare(
-                "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
-                    body, attributes, resource_attributes, trace_id, span_id, flags, rowid,
-                    length(CAST(severity_text AS BLOB)) + length(CAST(scope_name AS BLOB))
-                    + length(CAST(scope_version AS BLOB)) + ifnull(length(body), 0)
-                    + length(attributes) + length(resource_attributes)
-                    + length(trace_id) + length(span_id)
-                 FROM logs
-                 WHERE time >= ?1 AND time <= ?2 AND severity_number >= ?3
-                   AND (time < ?4 OR (time = ?4 AND rowid < ?5))
-                 ORDER BY time DESC, rowid DESC",
-            )?;
+            let mut select = conn.prepare(SEARCH_SQL)?;
             let mut rows = select.query(params![
                 start,
                 last,
@@ -617,6 +620,60 @@ impl SqliteStore {
             cursors,
             next: None,
         })
+    }
+
+    /// Counts matching records newest first in total and per minimum severity, under the same
+    /// accounting as `search`. `partial` is set when the budget ends with a candidate row left.
+    pub fn count_severities(
+        &self,
+        query: &Query,
+        budget: Budget,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<SeverityCounts, Error> {
+        let deadline = Deadline::new(self.statement_deadline);
+        let _guard = lock(&self.files);
+        let mut counts = SeverityCounts::default();
+        let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
+            return Ok(counts);
+        };
+        let (start, last) = window.sql();
+        let (mut examined_rows, mut examined_bytes) = (0, 0);
+        let mut spent = false;
+        for day_index in window.days().rev() {
+            if cancelled() {
+                return Ok(SeverityCounts::default());
+            }
+            let path = self.path(Signal::Logs, &day_name(day_index));
+            if !path.exists() {
+                continue;
+            }
+            let conn = open_read_only(&path, &deadline)?;
+            deadline.arm();
+            let mut select = conn.prepare(SEARCH_SQL)?;
+            let mut rows = select.query(params![start, last, i32::MIN, i64::MAX, i64::MAX])?;
+            loop {
+                if cancelled() {
+                    return Ok(SeverityCounts::default());
+                }
+                deadline.arm();
+                let Some(row) = rows.next()? else {
+                    break;
+                };
+                // Once the budget is spent, any further row only proves the counts are partial.
+                if spent {
+                    counts.partial = true;
+                    return Ok(counts);
+                }
+                let record = read_record(row)?;
+                examined_rows += 1;
+                examined_bytes += usize::try_from(row.get::<_, i64>(13)?)?;
+                if query.matches(&record) {
+                    counts.add(record.severity_number);
+                }
+                spent = examined_rows >= budget.rows || examined_bytes >= budget.examined_bytes;
+            }
+        }
+        Ok(counts)
     }
 
     /// Streams the matching records of every day file into a counter. A cancelled read

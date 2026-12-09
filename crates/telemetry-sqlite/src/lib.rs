@@ -25,7 +25,7 @@ use crate::files::{SIDECAR_EXTS, statvfs_usage, usage_from_counters};
 use crate::read::{Deadline, open_read_only};
 use tinyobserve_telemetry::{
     self as telemetry, Cursor, LogCount, LogCountQuery, LogRecord, MetricQuery, MetricResult, Page,
-    Point, Query, QueryError, Signal, Span, Trace, TracePage, TraceQuery,
+    Point, Query, QueryError, SeverityCounts, Signal, Span, Trace, TracePage, TraceQuery,
 };
 #[cfg(test)]
 use tinyobserve_telemetry::{
@@ -327,6 +327,13 @@ impl telemetry::LogStore for SqliteLogStore {
     async fn count(&self, query: LogCountQuery) -> Result<Vec<LogCount>, QueryError> {
         self.read(move |reader, cancelled| reader.count_logs(&query, cancelled))
             .await
+    }
+
+    async fn count_severities(&self, query: Query) -> Result<SeverityCounts, QueryError> {
+        self.read(move |reader, cancelled| {
+            reader.count_severities(&query, DEFAULT_BUDGET, cancelled)
+        })
+        .await
     }
 }
 

@@ -12,8 +12,8 @@ use tinyobserve_telemetry::{
     Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, KeyValue, LogCount,
     LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind, MetricQuery,
     MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query, QueryError,
-    Scalar, Search, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel, Trace, TracePage,
-    TraceQuery, TraceRoot, TraceStore, TraceSummary,
+    Scalar, Search, SeverityCounts, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel,
+    Trace, TracePage, TraceQuery, TraceRoot, TraceStore, TraceSummary,
 };
 use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
 
@@ -87,6 +87,13 @@ impl LogStore for Fake {
         _: LogCountQuery,
     ) -> impl Future<Output = Result<Vec<LogCount>, QueryError>> + Send {
         std::future::ready(Ok(Vec::new()))
+    }
+
+    fn count_severities(
+        &self,
+        _: Query,
+    ) -> impl Future<Output = Result<SeverityCounts, QueryError>> + Send {
+        std::future::ready(Ok(SeverityCounts::default()))
     }
 }
 
