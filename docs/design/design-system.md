@@ -253,7 +253,7 @@ No gradients. Depth comes from the ground-to-panel step, the hairline and `--sha
 ## Browser surfaces
 
 - `::selection`: `--color-accent-subtle` background, `--color-text` text.
-- `:root`: `accent-color: var(--color-accent)` (checkboxes in facets), `caret-color: var(--color-text)`.
+- `:root`: `accent-color: var(--color-accent)` (checkboxes and facet radios), `caret-color: var(--color-text)`.
 - Scroll regions: `scrollbar-color: var(--color-border) transparent`; the sidebar uses `var(--color-chrome-hover) transparent`.
 - Links: `--color-text`, underlined, `text-underline-offset: 0.15em`. Nav items and tabs are the only links without an underline.
 
@@ -441,7 +441,7 @@ Markup, rendered with no wrapper element, so every node is a direct child of `.p
 
 ## Page panels
 
-These panels are specified here so every page inherits them. #462 (Logs) builds the filter panel, the row table and the detail panel. The facet value rows (#470) and the histogram strip (#471) are specified but not built yet. Traces and Metrics reuse the panels where they fit.
+These panels are specified here so every page inherits them. #462 (Logs) builds the filter panel, the row table and the detail panel. The facet value rows (#470) start with Min. severity in #549; the histogram strip (#471) is specified but not built yet. Traces and Metrics reuse the panels where they fit.
 
 ### Desktop arrangement of the Logs page (built in #462)
 
@@ -468,17 +468,18 @@ Phone (below 60rem): no fixed height and no inner scroll. The form, the filter p
 
 When #471 lands, the histogram strip goes between the toolbar and `.panes`, `flex: none`.
 
-### Facets (filter panel built in #462, value rows wait for #470)
+### Facets (filter panel built in #462, severity rows built in #549)
 
 #462 builds the panel and fills it with today's filter fields:
 
 - `<aside class="panel filters" aria-label="Filters">`, width `--facets-w`, `flex: none`, `overflow: auto`, `min-height: 0` on desktop. It holds one `<details>`: on desktop it is always open and its `<summary>` is `display: none`; on phones the summary shows and the details is closed by default.
 - Its fields are `.field` blocks stacked with gap `--space-3`, each control full width.
 
-#470 adds the value rows below. Until then nothing in the panel is a checkbox:
+#470 adds value rows with counts. The PO decided single-select: a facet is a radio group, not checkboxes, and choosing a row sets that filter and searches at once. #549 builds the first one, Min. severity; `logs-page.md`, "#549: severity counts in the filters", has the full spec.
 
-- Groups stack with gap `--space-3`. Each group is a `<fieldset>` with no border, its `<legend>` a column label (`.label`), margin-block-end `--space-1`.
-- Each value is a `<label>` row: `display: flex; align-items: center; gap: var(--space-2)`, min height `--row-h`, a checkbox (native, `accent-color` gives the accent), the value in `--text-md` (`flex: 1`, ellipsis), the count in `--font-mono` `--text-sm` `--color-text-muted` right aligned. Hover: `--color-surface`, `--radius`.
+- Each group is a `<fieldset>` with no border, padding or margin, rows stacked with no gap. Its `<legend>` looks like the panel's field labels (`--text-sm`, `--weight-medium`, margin-block-end `--space-1`), not the uppercase `.label`, so the panel has one label style. Groups and fields stack with gap `--space-3`.
+- Each value is a `<label class="check">` row (shared with the Traces page: `display: flex; align-items: center; gap: var(--space-2)`, min height `--control-h`, `--text-md`) holding a native `type="radio"` (`accent-color` gives the accent), the value, one space, then the count in `--font-mono` `--text-sm` `--color-text-muted` pushed right with `margin-inline-start: auto`. No hover background, to keep the CSS small; the label is the whole row's click target.
+- Counts use `toLocaleString("en-US")`. A partial count shows as `≥ 1,234`, with a `.hint` under the rows saying why; a failed count leaves the count empty, with a `.hint` saying the filter still works. Counts are part of each radio's name and are never announced in a live region.
 
 ### Histogram strip (#471, not built in #462)
 

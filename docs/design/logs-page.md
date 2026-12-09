@@ -8,6 +8,8 @@ Note: #462 (2026-12-06) rebuilds this page in the SvelteKit UI at parity (PO dec
 
 Note: #464 (2026-12-07) moves the Time range, From and To fields into the shared Range fields component (`design-system.md`, App shell, Range fields) with no visible change, and the nav links no longer keep this page's range once another page is shown (No stale range).
 
+Note: #549 (2026-12-09) replaces the Min. severity `<select>` with radio rows that show counts. The section "#549: severity counts in the filters" is the current spec for that field; the Filters table row for Min. severity and the #462 statement "nothing becomes a checkbox" no longer hold for it.
+
 Design spec for story #7, "Browse and search logs in a web page". It uses the tokens, components and rules in `README.md`.
 
 ## Job
@@ -165,6 +167,175 @@ At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
 ### Open questions
 
 None blocking. Two choices follow the parity rule; the PO may revisit them later: rows keep one Tab stop each instead of the roving Up/Down focus that `design-system.md` first described, and the phone filter panel starts closed, where today's phone page shows Service, Min. severity and Message contains open.
+
+## #549: severity counts in the filters
+
+The Min. severity `<select>` becomes a group of native radio rows, one per choice, each showing how many logs it would match. The PO decided single-select (#470): a row is a radio choice and choosing it sets the minimum severity. Service counts (#550) and the histogram (#471) are not part of this section.
+
+Job: when I narrow a search, I want to see how many logs each severity level holds before I choose it, so I can go straight to the warnings and errors instead of guessing.
+
+### Budget
+
+The Logs page is the first load, and the sprint has about 2.5 KiB of first-load room left, shared with #550 and #471. Target for this story: well under 1 KiB of added first-load JS and CSS, measured by `bundle_stays_within_budget`. The design spends it this way:
+
+- No new component, no new token, no new live region, no icon.
+- The seven `<option>` elements and their "… and above" texts go away, which pays for most of the new markup.
+- The radio rows reuse the `.check` row from the Traces page ("Only traces with errors"). Move its two rules from `routes/traces/+page.svelte` to `app.css` unchanged, so the total stays the same and both pages share it.
+- New CSS is four small rules on the Logs page: the fieldset reset, the row words' case, the legend and the count (see Tokens).
+- Each row is built in one `{#each}` over the existing `SEVERITY_VALUES` list (export it from `logs.js`), with "Any" written once before the loop. The capital letter comes from CSS (`text-transform: capitalize`), not from a second list of words.
+
+If the measured cost does not fit, stop and bring it back to the PO, as the issue says. Drop nothing from Accessibility to make it fit.
+
+### Markup
+
+```html
+<fieldset class="severity" aria-describedby="severity-hint">  <!-- aria-describedby only while the hint shows -->
+  <legend>Min. severity</legend>
+  <label class="check"><input type="radio" name="severity" value="" /> Any <span class="count">2,199</span></label>
+  <label class="check"><input type="radio" name="severity" value="trace" /> trace <span class="count">2,180</span></label>
+  <label class="check"><input type="radio" name="severity" value="debug" /> debug <span class="count">2,180</span></label>
+  <label class="check"><input type="radio" name="severity" value="info" /> info <span class="count">1,940</span></label>
+  <label class="check"><input type="radio" name="severity" value="warn" /> warn <span class="count">212</span></label>
+  <label class="check"><input type="radio" name="severity" value="error" /> error <span class="count">37</span></label>
+  <label class="check"><input type="radio" name="severity" value="fatal" /> fatal <span class="count">0</span></label>
+  <p class="hint" id="severity-hint">Counts stop after 50,000 logs, so they are minimums.</p>  <!-- only when partial or failed -->
+</fieldset>
+```
+
+- `name="severity"`, values `""`, `trace`, `debug`, `info`, `warn`, `error`, `fatal`. These are the current `form.severity` values and URL values, so `bind:group={form.severity}` replaces `bind:value`. `readUrl`, `snapshot`, `encode` and `activeCount` do not change.
+- "Any" stays its own row and stays first and checked by default. It is not the same as trace: "Any" sends no `min_severity` and also matches logs with severity number 0 (UNSET), which trace excludes. An absent or invalid `severity` in the URL checks "Any", as the select did.
+- No `id` on the radios: the wrapping `<label>` names each one. The fieldset replaces `<div class="field">` in the same place, second in the filter panel.
+- Keep one literal space between the value word and the count `<span>` so the accessible name reads "warn 212", not "warn212". In the flex row the space takes no room.
+- Visible words are lowercase in the DOM and capitalised by CSS, so they show as Any, Trace, Debug, Info, Warn, Error, Fatal. The legend "Min. severity" says the rows mean "this level and above"; each count already includes the levels below the row, so the numbers shrink down the list.
+- No severity dots and no FATAL badge in these rows. They are filter choices, not log levels on a row, and "Any" has no colour.
+
+### Counts
+
+- Each count is the number of logs matching every other filter (range, Message contains, Service, Attributes) at that level and above. "Any" is the total, UNSET included. The counts ignore the page's own Min. severity, so every row keeps its number after one is chosen.
+- The counts request goes with each new search (Search, Enter, a radio change, Try again, a page load or Back/Forward), with the same start and end as that search, so a non-partial count equals what the row table finds. "Load older logs" does not request counts. A newer search replaces an older counts request like it replaces an older search, and a late counts response is ignored.
+- The API must supply the "Any" total along with the six levels. How the server returns them (per level and summed in the page, or already summed) is the architect's choice. The display needs only the seven numbers and one partial flag.
+- Format: `n.toLocaleString("en-US")`, the format every other page uses ("1,234"). Zero shows "0".
+- Partial: when the server stopped at the 50,000-row budget, every count shows as `≥ 1,234` (U+2265, a normal space, the number), and the hint under the rows reads "Counts stop after 50,000 logs, so they are minimums." The flag covers all rows at once, because the budget is shared.
+
+### States
+
+| State | Rows | Counts | Hint |
+|---|---|---|---|
+| Page load, counts not back yet | All seven, current choice checked, usable | Empty `<span>` | None |
+| New search started | Usable; the choice stays | Cleared to empty at once, so a number that no longer matches the filters never shows | Cleared |
+| Counts arrived | Usable | One number per row | None |
+| Partial | Usable | `≥ n` on every row | "Counts stop after 50,000 logs, so they are minimums." |
+| Counts failed or timed out (any non-2xx, network error) | Usable; choosing one still searches | Empty | "Counts are not available. The filter still works." |
+| Search itself failed | Usable | Whatever the counts request returned, handled as above | As above |
+| Disabled | Nothing is disabled, as on the rest of the page | | |
+
+- No layout jump: the empty count `<span>` stays in the row, the row height is set by `.check` (`min-height: var(--control-h)`), and the value word is left aligned, so nothing moves when numbers appear. The hint appears below the last row and only pushes down the Attributes field, which is the cost of telling the reader why.
+- Clearing on each new search means a radio click blanks and refills the counts with the same numbers. That is accepted: it needs no comparison code, and keeping old numbers while a different range or text is being counted would show wrong counts next to new rows.
+- No spinner and no "…" placeholder: the status line already says "Searching…".
+- A failed counts request never shows an error panel, never moves focus, and never changes the status line. Only the hint reports it.
+
+### Interaction and keyboard
+
+- Choosing a row runs a new search at once (`onchange`, the same path as Search: client-side checks, then the search with the whole form). This follows acceptance criterion 3, "a click on a severity row… the rows reload". It is a change from the `<select>`, which waited for Search. Text typed into other fields and not yet submitted goes with that search, as it would with Search.
+- Keyboard: the group is one Tab stop, on the checked radio. Up/Down and Left/Right move the choice and each move starts a search; a newer search aborts the one before, as today. Space checks the focused radio. Focus stays on the radio during and after the search ("after a new search, focus stays where it was").
+- If the search fails a client-side check (for example a bad Attributes line), focus moves to that field as it does after Search. The choice stays checked.
+- Focus order in the panel: Service, the severity group, Attributes. The rest of "Keyboard and screen reader" in #462 is unchanged.
+- Focus ring: the global `:focus-visible` outline on the radio itself. No row-level ring is added.
+- The whole row is the target: the `<label>` is the panel's width and `--control-h` tall (28 px, 44 px with `pointer: coarse`).
+
+### Screen reader
+
+- The group is announced by its legend: "Min. severity, group". Each radio's name is its word and count, for example "warn 212, radio button, checked, 5 of 7". A partial count reads as "greater than or equal to 1,234" in common screen readers.
+- The hint is the fieldset's description (`aria-describedby="severity-hint"` while the hint shows), so it is read when focus enters the group.
+- No new live region. The status line stays the page's only `role="status"` and says nothing about counts. Counts change without being announced; a reader hears the new number when moving to a row. The rows reloading is already announced by the status line.
+
+### Tokens
+
+Reused unchanged: `.check` (moved to `app.css`: `display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); font-size: var(--text-md)`, and `.check input`: `flex: none; width: 1.25rem; height: 1.25rem; margin: 0; padding: 0`), `.hint` (`--color-text-muted`, `--text-sm`), the global `accent-color: var(--color-accent)` for the checked radio, and `:focus-visible`.
+
+New, scoped to the Logs page:
+
+- `fieldset`: `display: grid; min-width: 0; margin: 0; padding: 0; border: 0`. The grid stacks rows with no gap.
+- `fieldset label`: `text-transform: capitalize`. Only the row words change; the legend and hint keep their case, and the shared `.check` stays as it is for the Traces page.
+- `legend`: `padding: 0; margin-block-end: var(--space-1); font-size: var(--text-sm); font-weight: var(--weight-medium)`. This matches the Service and Attributes labels (`.field label`), which are the other labels in this panel, so the panel has one label style. It is not the uppercase `.label`.
+- `.count`: `margin-inline-start: auto; color: var(--color-text-muted); font: var(--text-sm) var(--font-mono)`. The count sits at the right edge of the row.
+
+Contrast: the words use `--color-text` on `--color-panel`, and the counts and hint use `--color-text-muted` on `--color-panel`, the pair already used for every hint and the status line (at least 4.5:1 in both schemes, see design-system.md). The checked radio uses `--color-accent`, a UI component at least 3:1.
+
+### Layout
+
+Desktop, filter panel 200 px (176 px content):
+
+```
+Service
+[api                 ]
+Exact service.name. …
+Min. severity
+(•) Any          2,199
+( ) Trace        2,180
+( ) Debug        2,180
+( ) Info         1,940
+( ) Warn           212
+( ) Error           37
+( ) Fatal            0
+Attributes
+[                    ]
+```
+
+The widest row, `( ) Debug   ≥ 50,000`, is 20 + 8 + about 40 + 8 + about 62 px, well inside 176 px. No count can exceed the 50,000-row budget, so "50,000" is the widest number.
+
+Phone, below 60rem: the same rows inside the existing Filters `<details>`, full width, 44 px tall each with `pointer: coarse`. The details opens on load when the URL sets `severity`, and "Filters (N active)" counts a chosen severity as 1, both as today. Nothing else changes.
+
+At 200% text the rows grow taller; the word and count stay on one line up to 200% at 320 px (word plus count is under 140 px at 100%). If a row ever wraps, the count drops after the word; nothing is clipped.
+
+### Copy
+
+- Legend: "Min. severity".
+- Rows: "Any", "Trace", "Debug", "Info", "Warn", "Error", "Fatal" (lowercase values in the DOM, capitalised by CSS).
+- Count: "2,199"; partial "≥ 2,199".
+- Partial hint: "Counts stop after 50,000 logs, so they are minimums."
+- Failed hint: "Counts are not available. The filter still works."
+- Gone: "Trace and above", "Debug and above", "Info and above", "Warn and above", "Error and above", "Fatal only".
+
+### e2e
+
+Edit `e2e/tests/logs-page.spec.js`: the check `field(page, "Min. severity")).toHaveValue("")` for `?severity=loud` becomes `page.getByRole("radio", { name: /^Any\b/ })` `toBeChecked()`. The test "a URL filter opens the phone panel…" keeps passing unchanged.
+
+New tests, against seeded logs with a known mix of levels (each fails without this change):
+
+1. Counts: with the seed's range, the group `getByRole("group", { name: "Min. severity" })` holds seven radios; each count equals the number of seeded logs at that level and above, and "Any" equals the total.
+2. Counts ignore the choice: load `?severity=error`; every row still shows the same counts as with no severity, and "Error" is checked.
+3. Click applies: click the "Warn" row; one search request carries `min_severity: "warn"`, the URL gains `severity=warn`, and the number of rows in "Logs, newest first" equals the count the Warn row showed. Focus is on the Warn radio.
+4. Keyboard: Tab to the group lands on the checked radio; ArrowDown checks the next level and starts a search.
+5. Other filters apply: with Message contains or Service set, the counts drop to the matching subset.
+6. Partial: a route fixture answers the counts request with the partial flag; every count starts with "≥ " and the partial hint shows and is the group's description.
+7. Failed: a route fixture fails the counts request with 500, and another aborts it; the rows show with empty counts, the failed hint shows, no error panel appears, the status line reads "Showing …", and clicking "Error" still searches with `min_severity: "error"`.
+8. Phone at 390 x 844: with `?severity=warn`, the Filters panel is open and the Warn radio is checked and visible.
+
+### Affected surfaces
+
+Hints for the architect: `routes/+page.svelte` (the severity field and the counts request next to the search), `lib/logs.js` (export `SEVERITY_VALUES`, count formatting if shared), `app.css` (receives `.check` from the Traces page), `routes/traces/+page.svelte` (loses its `.check` rules), the query API counts endpoint and ADR 0039, `e2e/tests/logs-page.spec.js`, and the seed if it lacks a level mix.
+
+### UI acceptance criteria
+
+At 1280 x 800 unless stated.
+
+1. The filter panel's second item is a `<fieldset>` with legend "Min. severity" and seven `type="radio"` inputs named `severity`, in the order Any, Trace, Debug, Info, Warn, Error, Fatal. No `<select id="severity">` remains.
+2. With no `severity` in the URL, or an invalid one, "Any" is checked. With `?severity=warn`, "Warn" is checked.
+3. Each row is a `<label class="check">`, at least `--control-h` tall (28 px; 44 px with `pointer: coarse`), the full panel width, with the radio on the left and the count right aligned in mono `--text-sm` `--color-text-muted`.
+4. Counts use en-US grouping ("1,234"). Each equals the seeded logs at that level and above with the other filters applied; "Any" equals the total, UNSET included; counts do not change when only the severity choice changes.
+5. Partial counts show "≥ " before every number and the partial hint shows; failed counts leave the counts empty and show the failed hint; neither shows an error panel or moves focus.
+6. Before counts arrive and after a new search starts, the count spans are empty and no row changes height or x position when the numbers arrive (measure each row's bounding box before and after).
+7. Choosing a row by click, arrow key or Space starts one search with that `min_severity`, writes `severity` to the URL, and leaves focus on the radio. A non-partial count equals the rows found for that level.
+8. Each radio's accessible name is its word and count ("warn 212"); the group's name is "Min. severity"; the hint, when shown, is the group's description. The page still has exactly one `role="status"`.
+9. Keyboard only: the group is one Tab stop between Service and Attributes, the focused radio shows the global focus ring, and arrow keys move the choice.
+10. Phone at 390 x 844 and 320 x 640, 100% and 200% text: rows sit inside the Filters disclosure, no horizontal scroll, word and count never overlap or clip.
+11. Light and dark schemes: words, counts and hint meet 4.5:1 on the panel; the checked radio meets 3:1.
+12. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, total at most 300 KiB and first load at most 150 KiB. The PR states the first-load bytes this story added; target under 1 KiB.
+
+### Open questions
+
+None blocking. For the PO to confirm: a click on a row searches at once (acceptance criterion 3 reads that way), which is a change from the `<select>`, which waited for Search. If the PO prefers Search to apply it, remove the `onchange` and criterion 7's "starts one search" becomes "after Search".
 
 ## What the API gives us
 
