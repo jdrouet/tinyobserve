@@ -198,7 +198,7 @@ If the measured cost does not fit, stop and bring it back to the PO, as the issu
   <label class="check"><input type="radio" name="severity" value="warn" /> warn <span class="count">212</span></label>
   <label class="check"><input type="radio" name="severity" value="error" /> error <span class="count">37</span></label>
   <label class="check"><input type="radio" name="severity" value="fatal" /> fatal <span class="count">0</span></label>
-  <p class="hint" id="severity-hint">Counts stop after 50,000 logs, so they are minimums.</p>  <!-- only when partial or failed -->
+  <p class="hint" id="severity-hint">Counts stop after 50,000 logs or 32 MiB read, so they are minimums.</p>  <!-- only when partial or failed -->
 </fieldset>
 ```
 
@@ -215,7 +215,7 @@ If the measured cost does not fit, stop and bring it back to the PO, as the issu
 - The counts request goes with each new search (Search, Enter, a radio change, Try again, a page load or Back/Forward), with the same start and end as that search, so a non-partial count equals what the row table finds. "Load older logs" does not request counts. A newer search replaces an older counts request like it replaces an older search, and a late counts response is ignored.
 - The API must supply the "Any" total along with the six levels. How the server returns them (per level and summed in the page, or already summed) is the architect's choice. The display needs only the seven numbers and one partial flag.
 - Format: `n.toLocaleString("en-US")`, the format every other page uses ("1,234"). Zero shows "0".
-- Partial: when the server stopped at the 50,000-row budget, every count shows as `≥ 1,234` (U+2265, a normal space, the number), and the hint under the rows reads "Counts stop after 50,000 logs, so they are minimums." The flag covers all rows at once, because the budget is shared.
+- Partial: when the server stopped at its read budget (50,000 rows or 32 MiB), every count shows as `≥ 1,234` (U+2265, a normal space, the number), and the hint under the rows reads "Counts stop after 50,000 logs or 32 MiB read, so they are minimums." The flag covers all rows at once, because the budget is shared.
 
 ### States
 
@@ -224,7 +224,7 @@ If the measured cost does not fit, stop and bring it back to the PO, as the issu
 | Page load, counts not back yet | All seven, current choice checked, usable | Empty `<span>` | None |
 | New search started | Usable; the choice stays | Cleared to empty at once, so a number that no longer matches the filters never shows | Cleared |
 | Counts arrived | Usable | One number per row | None |
-| Partial | Usable | `≥ n` on every row | "Counts stop after 50,000 logs, so they are minimums." |
+| Partial | Usable | `≥ n` on every row | "Counts stop after 50,000 logs or 32 MiB read, so they are minimums." |
 | Counts failed or timed out (any non-2xx, network error) | Usable; choosing one still searches | Empty | "Counts are not available. The filter still works." |
 | Search itself failed | Usable | Whatever the counts request returned, handled as above | As above |
 | Disabled | Nothing is disabled, as on the rest of the page | | |
@@ -232,7 +232,7 @@ If the measured cost does not fit, stop and bring it back to the PO, as the issu
 - No layout jump: the empty count `<span>` stays in the row, the row height is set by `.check` (`min-height: var(--control-h)`), and the value word is left aligned, so nothing moves when numbers appear. The hint appears below the last row and only pushes down the Attributes field, which is the cost of telling the reader why.
 - Clearing on each new search means a radio click blanks and refills the counts with the same numbers. That is accepted: it needs no comparison code, and keeping old numbers while a different range or text is being counted would show wrong counts next to new rows.
 - No spinner and no "…" placeholder: the status line already says "Searching…".
-- A failed counts request never shows an error panel, never moves focus, and never changes the status line. Only the hint reports it.
+- A failed counts request never shows an error panel, never moves focus, and never changes the status line. Only the hint reports it. The one exception is a 401: the counts request uses the same request path as the search, so a 401 on it ends the Session like any request and shows sign-in.
 
 ### Interaction and keyboard
 
@@ -293,7 +293,7 @@ At 200% text the rows grow taller; the word and count stay on one line up to 200
 - Legend: "Min. severity".
 - Rows: "Any", "Trace", "Debug", "Info", "Warn", "Error", "Fatal" (lowercase values in the DOM, capitalised by CSS).
 - Count: "2,199"; partial "≥ 2,199".
-- Partial hint: "Counts stop after 50,000 logs, so they are minimums."
+- Partial hint: "Counts stop after 50,000 logs or 32 MiB read, so they are minimums."
 - Failed hint: "Counts are not available. The filter still works."
 - Gone: "Trace and above", "Debug and above", "Info and above", "Warn and above", "Error and above", "Fatal only".
 

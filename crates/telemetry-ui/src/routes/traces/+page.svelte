@@ -408,22 +408,6 @@
     font-size: var(--text-sm);
   }
 
-  .check {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    min-height: var(--control-h);
-    font-size: var(--text-md);
-  }
-
-  .check input {
-    flex: none;
-    width: 1.25rem;
-    height: 1.25rem;
-    margin: 0;
-    padding: 0;
-  }
-
   summary {
     display: list-item;
     align-content: center;
