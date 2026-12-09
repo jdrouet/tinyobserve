@@ -99,7 +99,7 @@
 
   $effect(() => {
     if (!aggregations.includes(form.agg)) {
-      if (missing !== null && form.agg) missing = [missing, `Aggregation ${form.agg === "quantile" ? `quantile ${form.quantile}` : (AGG[form.agg] ?? form.agg)}`].filter(Boolean).join("; ");
+      if (missing !== null && form.agg) missing = [missing, `Aggregation ${form.agg === "quantile" ? `quantile ${form.quantile}` : (Object.hasOwn(AGG, form.agg) ? AGG[form.agg] : form.agg)}`].filter(Boolean).join("; ");
       form.agg = aggregations[0];
     }
   });
@@ -141,7 +141,7 @@
     const params = new URLSearchParams(search);
     const resumed = takeResume();
     missing = resumed ? resumed.missing : (params.get("missing") ?? (params.get("agg") ? "" : null));
-    alerted = params.has("missing");
+    alerted = resumed ? resumed.alerted : params.has("missing");
     form = resumed?.form ?? readMetricsUrl(search);
     moreOpen = activeCount(form) > 0;
     errors = {};
@@ -185,7 +185,7 @@
     return true;
   }
 
-  const expired = () => ({ form: $state.snapshot(form), missing });
+  const expired = () => ({ form: $state.snapshot(form), missing, alerted });
   const mark = () => SENT.map((key) => form[key]).join("\n");
 
   async function start(withTags = true, navigation) {
