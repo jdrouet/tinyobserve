@@ -3,7 +3,6 @@
   import { MediaQuery } from "svelte/reactivity";
   import { beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
-  import LogDetail from "../lib/LogDetail.svelte";
   import RangeFields from "../lib/RangeFields.svelte";
   import { request, takeResume } from "../lib/session.svelte.js";
   import { entry, isObsolete, replaceUrl } from "../lib/url.js";
@@ -45,6 +44,8 @@
   let paged = $state(false);
   let open = $state.raw(null);
   let opener;
+  let Detail = $state.raw(null);
+  let detailLoad;
   let errorHeading = $state();
   let moreRetry = $state();
   let loadButton = $state();
@@ -138,7 +139,24 @@
     }
     open = row;
     opener = button;
-    tick().then(() => document.getElementById("detail-title")?.focus());
+    loadDetail()
+      .then(tick)
+      .then(
+        () => open === row && document.getElementById("detail-title")?.focus(),
+        () => open === row && close(),
+      );
+  }
+
+  // The detail panel is a separate chunk, fetched once rows show. A failed fetch is retried by the next click.
+  function loadDetail() {
+    detailLoad ??= import("../lib/LogDetail.svelte").then(
+      (m) => (Detail = m.default),
+      (e) => {
+        detailLoad = undefined;
+        throw e;
+      },
+    );
+    return detailLoad;
   }
 
   function close() {
@@ -228,6 +246,7 @@
     cursor = data.next_cursor;
     services = [...names].sort();
     moreError = "";
+    if (rows.length) loadDetail().catch(() => {});
     if (hadFocus && !hasMore) tick().then(() => endNote?.focus());
 
     if (!added.length && cursor !== null) {
@@ -415,8 +434,8 @@
         {/if}
       </div>
     </section>
-    {#if open}
-      <LogDetail row={open} range={rangeParams(form)} onclose={close} />
+    {#if open && Detail}
+      <Detail row={open} range={rangeParams(form)} onclose={close} />
     {/if}
   </div>
 </form>

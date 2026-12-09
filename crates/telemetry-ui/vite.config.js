@@ -90,17 +90,18 @@ export default defineConfig({
       build: {
         rolldownOptions: {
           output: {
-            // svelte and clsx go in whole, app modules only if on the first load. Never route pages or lazy-only code: e2e finds chunks by
-            // their text, and the OWNED check catches only the modules it lists (ADR 0038). start.js must import only the payload and
-            // preload chunks: Kit reads the payload when its runtime evaluates.
+            // "shared" takes svelte and clsx whole and app modules only if on the first load: never route pages or lazy-only code. e2e finds
+            // chunks by their text, and the OWNED check catches only the modules it lists (ADR 0038). The log detail modules are the one
+            // lazy group (ADR 0040). start.js must import only the payload and preload chunks: Kit reads the payload when its runtime evaluates.
             codeSplitting: {
               groups: [
                 { name: "payload", test: new RegExp(`${KIT_CLIENT_RE}payload\\.js$`), priority: 2 },
                 {
                   name: "shared",
                   priority: 1,
-                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte|Pairs\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
+                  test: /node_modules\/(svelte|clsx)\/|\/src\/lib\/(logs\.js|session\.svelte\.js|url\.js|RangeFields\.svelte)|\/src\/routes\/\+(layout|error)\.svelte/,
                 },
+                { name: "detail", priority: 0, test: /\/src\/lib\/(LogDetail\.svelte|Pairs\.svelte|detail\.js)$/ },
               ],
             },
           },

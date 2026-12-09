@@ -1222,3 +1222,118 @@ test("a failed counts request leaves the rows and the filter working", async ({ 
   await search(page).click();
   await settled();
 });
+
+const within = (promise) => {
+  let timer;
+  const deadline = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("timed out after 5 s")), 5000)));
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+};
+const rowButton = (page) => list(page).getByRole("button").first();
+const logAttributes = (page) => page.getByRole("heading", { level: 3, name: "Log attributes" });
+const detailTitle = (page) =>
+  page
+    .getByRole("complementary")
+    .filter({ has: page.getByRole("button", { name: "Close" }) })
+    .getByRole("heading", { level: 2 });
+
+// Holds the JS chunk with the detail panel's text until release(). `seen` settles with its URL once it is requested.
+async function holdDetailChunk(page) {
+  let reached;
+  let release;
+  const seen = new Promise((go) => (reached = go));
+  const held = new Promise((go) => (release = go));
+  await page.route("**/_app/immutable/chunks/*.js", async (route) => {
+    const response = await route.fetch({ timeout: 5000 });
+    if ((await response.text()).includes("detail-message")) {
+      reached(route.request().url());
+      await held;
+    }
+    await route.fulfill({ response }).catch(() => {});
+  });
+  return { seen, release };
+}
+
+test("a row clicked before the detail code arrives opens once it does", async ({ page }) => {
+  const chunk = await holdDetailChunk(page);
+  try {
+    await signIn(page, "/?text=order");
+    await expect(status(page)).toContainText("Showing 100 logs");
+    await within(chunk.seen);
+    await rowButton(page).click();
+    await expect(rowButton(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(logAttributes(page)).toHaveCount(0);
+    chunk.release();
+    await expect(logAttributes(page)).toBeVisible();
+    await expect(detailTitle(page)).toBeFocused();
+  } finally {
+    chunk.release();
+  }
+});
+
+test("Escape before the detail code arrives keeps the detail closed", async ({ page }) => {
+  const chunk = await holdDetailChunk(page);
+  try {
+    await signIn(page, "/?text=order");
+    await expect(status(page)).toContainText("Showing 100 logs");
+    const url = await within(chunk.seen);
+    await rowButton(page).click();
+    await page.keyboard.press("Escape");
+    await expect(rowButton(page)).toBeFocused();
+    await expect(rowButton(page)).toHaveAttribute("aria-expanded", "false");
+    const arrived = page.waitForResponse(url, { timeout: 5000 });
+    chunk.release();
+    await arrived;
+    await frames(page);
+    await expect(logAttributes(page)).toHaveCount(0);
+    await expect(rowButton(page)).toBeFocused();
+  } finally {
+    chunk.release();
+  }
+});
+
+test("the first view of the Logs page fetches no lazy CSS", async ({ page }) => {
+  const sheets = [];
+  page.on("request", (request) => /\/_app\/immutable\/assets\/[^/]+\.css$/.test(request.url()) && sheets.push(request.url()));
+  let reached;
+  let release;
+  const seen = new Promise((go) => (reached = go));
+  const held = new Promise((go) => (release = go));
+  let first = true;
+  await page.route("**/api/logs/search", async (route) => {
+    if (first) {
+      first = false;
+      reached();
+      await held;
+    }
+    await route.continue();
+  });
+  try {
+    await signIn(page, "/?text=order");
+    await within(seen);
+    const before = [...sheets];
+    release();
+    await expect(status(page)).toContainText("Showing");
+    await expect.poll(() => sheets.length - before.length, { timeout: 5000 }).toBeGreaterThan(0);
+    expect(sheets.slice(before.length).filter((url) => before.includes(url))).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
+test("a failed detail chunk collapses the row, and the next click retries", async ({ page }) => {
+  let blocked = true;
+  await page.route("**/_app/immutable/chunks/*.js", async (route) => {
+    const response = await route.fetch({ timeout: 5000 });
+    if (blocked && (await response.text()).includes("detail-message")) return route.abort();
+    await route.fulfill({ response }).catch(() => {});
+  });
+  await signIn(page, "/?text=order");
+  await expect(status(page)).toContainText("Showing 100 logs");
+  await frames(page);
+  await rowButton(page).click();
+  await expect(rowButton(page)).toHaveAttribute("aria-expanded", "false", { timeout: 5000 });
+  await expect(rowButton(page)).toBeFocused();
+  blocked = false;
+  await rowButton(page).click();
+  await expect(logAttributes(page)).toBeVisible({ timeout: 5000 });
+});
