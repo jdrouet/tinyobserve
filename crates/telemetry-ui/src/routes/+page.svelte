@@ -63,13 +63,13 @@
         ? "Counts stop after 50,000 logs or 32 MiB read, so they are minimums."
         : "",
   );
-  const names = new Set();
   let controller;
   let counting;
   let accepted = null;
   let written;
 
-  const show = (n) => (n === undefined ? "" : (counts.partial ? "≥ " : "") + n.toLocaleString("en-US"));
+  const show = (n) => (n == null ? "" : (counts.partial ? "≥ " : "") + n.toLocaleString("en-US"));
+  const submit = (e) => e.currentTarget.form.requestSubmit();
   const stop = () => {
     controller?.abort();
     counting?.abort();
@@ -102,12 +102,6 @@
     form = takeResume() ?? readUrl(search);
     phoneOpen = activeCount(form) > 0;
     begin(form, navigation);
-  }
-
-  function toRow(log) {
-    const row = logRow(log);
-    if (!row.noService) names.add(row.service);
-    return row;
   }
 
   async function reject(found) {
@@ -215,7 +209,10 @@
       const result = await request("/api/logs/counts", encode(body), mine.signal, () => $state.snapshot(form), () => isObsolete(from));
       if (!result || !fresh()) return;
       if (result.error) countsFailed = true;
-      else counts = result.data;
+      else {
+        counts = result.data;
+        services = counts.services.top;
+      }
     } catch {
       if (fresh()) countsFailed = true;
     }
@@ -238,13 +235,12 @@
   }
 
   function render(data, body, more) {
-    const added = data.logs.map(toRow);
+    const added = data.logs.map(logRow);
     const hadFocus = document.activeElement === loadButton;
     if (!more) open = null;
     rows = more ? [...rows, ...added] : added;
     paged = more;
     cursor = data.next_cursor;
-    services = [...names].sort();
     moreError = "";
     if (rows.length) loadDetail().catch(() => {});
     if (hadFocus && !hasMore) tick().then(() => endNote?.focus());
@@ -310,23 +306,39 @@
               type="text"
               id="service"
               name="service"
-              list="services"
               autocomplete="off"
               autocapitalize="off"
               spellcheck="false"
               aria-describedby="service-hint"
               bind:value={form.service}
             />
-            <datalist id="services">
-              {#each services as name}
-                <option value={name}></option>
-              {/each}
-            </datalist>
             <p class="hint" id="service-hint">Exact service.name. Leave empty for all services.</p>
           </div>
           <fieldset
+            class="services"
+            aria-describedby={[counts?.services.more && "services-more", hint && "services-hint"].filter(Boolean).join(" ") || undefined}
+            onchange={submit}
+          >
+            <legend>Services found</legend>
+            <label class="check"
+              ><input type="radio" name="services" value="" bind:group={form.service} /> Any service
+              <span class="count">{show(counts?.services.total)}</span></label
+            >
+            <div class="service-list">
+              {#each services as s (s.name)}
+                <label class="check"
+                  ><input type="radio" name="services" value={s.name} bind:group={form.service} /> {s.name}
+                  <span class="count">{show(counts && s.count)}</span></label
+                >
+              {/each}
+            </div>
+            {#if counts?.services.more}<p class="hint" id="services-more">More services sent logs than this list holds. Type a name above to filter by one.</p>{/if}
+            {#if hint}<p class="hint" id="services-hint">{hint}</p>{/if}
+          </fieldset>
+          <fieldset
+            class="severity"
             aria-describedby={hint ? "severity-hint" : undefined}
-            onchange={(event) => event.currentTarget.form.requestSubmit()}
+            onchange={submit}
           >
             <legend>Min. severity</legend>
             <label class="check"
@@ -493,8 +505,19 @@
     border: 0;
   }
 
-  fieldset label {
+  .severity label {
     text-transform: capitalize;
+  }
+
+  .services label {
+    overflow-wrap: anywhere;
+  }
+
+  .service-list {
+    max-height: calc(10.5 * var(--control-h));
+    overflow-y: auto;
+    padding-inline-start: var(--space-1);
+    margin-inline-start: calc(-1 * var(--space-1));
   }
 
   legend {
@@ -505,6 +528,7 @@
   }
 
   .count {
+    flex: none;
     margin-inline-start: auto;
     color: var(--color-text-muted);
     font: var(--text-sm) var(--font-mono);
