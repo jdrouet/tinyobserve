@@ -157,14 +157,18 @@ impl FilterCounter {
             return;
         }
         self.total += 1;
+        // The page trims the Service field, so only a name equal to its trim can be selected.
         let name = record
             .resource_attributes
             .iter()
             .find_map(|kv| match (&*kv.key, &kv.value) {
-                ("service.name", Some(AnyValue::String(name))) => Some(name),
+                ("service.name", Some(AnyValue::String(name)))
+                    if !name.is_empty() && name.trim() == name =>
+                {
+                    Some(name)
+                }
                 _ => None,
-            })
-            .filter(|name| !name.is_empty());
+            });
         if let Some(name) = name {
             match self.services.get_mut(name) {
                 Some(count) => *count += 1,
@@ -1043,6 +1047,26 @@ mod tests {
             }
         );
         assert!(!found.partial);
+    }
+
+    #[test]
+    fn filter_counter_lists_only_names_the_page_can_select() {
+        let mut twice = with(record(), None, 9);
+        twice.resource_attributes =
+            Arc::from(vec![kv("service.name", s("")), kv("service.name", s("a"))]);
+        let records = [
+            with(record(), Some(s("api ")), 9),
+            with(record(), Some(s("  ")), 9),
+            with(record(), Some(s("my api")), 9),
+            with(record(), Some(s("api")), 9),
+            twice,
+        ];
+        let found = counted(query(), &records).services;
+        assert_eq!(
+            found.top,
+            vec![("a".into(), 1), ("api".into(), 1), ("my api".into(), 1)]
+        );
+        assert_eq!(found.total, 5);
     }
 
     #[test]
