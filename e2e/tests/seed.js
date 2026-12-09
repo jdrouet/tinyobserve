@@ -50,10 +50,10 @@ const attributes = (field, list) =>
     message(field, [string(1, name), message(2, [anyValue(value)])]),
   );
 
-const resourceEntry = (env, extra = []) => (items) =>
+const resourceEntry = (env, extra = [], service = "checkout") => (items) =>
   message(1, [
     message(1, attributes(1, [
-      ["service.name", "checkout"],
+      ["service.name", service],
       ["deployment.environment", env],
       ...extra,
     ])),
@@ -112,8 +112,21 @@ function logsFor(now, env, parity) {
   return resourceEntry(env, [["build.id", id]])(records);
 }
 
+// A second, smaller service: 6 INFO, 4 WARN and 2 ERROR logs, none matching the checkout filters.
+function billingLogs(now) {
+  const severities = [
+    ...Array(6).fill([9, "INFO"]),
+    ...Array(4).fill([13, "WARN"]),
+    ...Array(2).fill([17, "ERROR"]),
+  ];
+  const records = severities.map(([number, name], k) =>
+    logRecord(now - 90n * SEC - BigInt(k) * 40n * SEC, number, name, `invoice ${k} sent`, []),
+  );
+  return resourceEntry("production", [], "billing")(records);
+}
+
 export function logsBatch(now) {
-  return cat([logsFor(now, "production", 1), logsFor(now, "staging", 0)]);
+  return cat([logsFor(now, "production", 1), logsFor(now, "staging", 0), billingLogs(now)]);
 }
 
 export const SEEDED_TRACE_ID = "5eed".repeat(8);

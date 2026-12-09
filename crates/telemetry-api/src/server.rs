@@ -27,8 +27,8 @@ use crate::metrics::{
 };
 use crate::traces::{encode_trace, encode_trace_page, parse_trace_request, parse_traces_request};
 use crate::{
-    Alerts, Assets, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, encode_page, encode_severity_counts,
-    parse_request, session,
+    Alerts, Assets, MAX_BODY_BYTES, MAX_RESPONSE_BYTES, encode_counts, encode_page, parse_request,
+    session,
 };
 
 const MAX_IN_FLIGHT: usize = 4;
@@ -355,8 +355,8 @@ async fn count_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
         "log count",
         state.config.search_timeout_secs,
         "count timed out",
-        state.search.severity_counts(query),
-        encode_severity_counts,
+        state.search.filter_counts(query),
+        encode_counts,
     )
     .await
 }

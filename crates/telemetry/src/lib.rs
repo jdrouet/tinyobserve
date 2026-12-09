@@ -399,12 +399,13 @@ pub trait LogStore: Send + Sync {
         query: LogCountQuery,
     ) -> impl Future<Output = Result<Vec<LogCount>, QueryError>> + Send;
 
-    /// Counts the matching records, newest first, in total and per minimum severity. Stops at the
-    /// store's read budget and sets `partial` when more candidates remain.
-    fn count_severities(
+    /// Counts the records, newest first, per minimum severity and per service, each grouping
+    /// ignoring its own filter. Stops at the store's read budget and sets `partial` when more
+    /// candidates remain.
+    fn count_filters(
         &self,
         query: Query,
-    ) -> impl Future<Output = Result<SeverityCounts, QueryError>> + Send;
+    ) -> impl Future<Output = Result<FilterCounts, QueryError>> + Send;
 }
 
 /// Storage for metric points.
@@ -795,14 +796,17 @@ mod tests {
             std::future::ready(Ok(Vec::new()))
         }
 
-        fn count_severities(
+        fn count_filters(
             &self,
             query: Query,
-        ) -> impl Future<Output = Result<SeverityCounts, QueryError>> + Send {
+        ) -> impl Future<Output = Result<FilterCounts, QueryError>> + Send {
             self.2.lock().unwrap().push(query);
-            std::future::ready(Ok(SeverityCounts {
-                total: 3,
-                at_least: [3, 2, 2, 1, 1, 0],
+            std::future::ready(Ok(FilterCounts {
+                severity: SeverityCounts {
+                    total: 3,
+                    at_least: [3, 2, 2, 1, 1, 0],
+                },
+                services: ServiceCounts::default(),
                 partial: true,
             }))
         }
@@ -880,26 +884,28 @@ mod tests {
     }
 
     #[test]
-    fn severity_counts_ignore_min_severity_and_clamp_the_end() {
+    fn filter_counts_pass_the_whole_query_and_clamp_the_end() {
         let seen = SeverityScans::default();
         let search = Search::new(Fake(Mutex::default(), Scans::default(), Arc::clone(&seen)));
         let start = i64::MAX as u64 - DAY;
         let q = Query {
+            service: Some("api".into()),
             min_severity_number: Some(17),
             ..query(start, u64::MAX)
         };
-        let counts = poll_ready(search.severity_counts(q)).unwrap();
-        assert_eq!(counts.total, 3);
+        let counts = poll_ready(search.filter_counts(q)).unwrap();
+        assert_eq!(counts.severity.total, 3);
         assert!(counts.partial);
         {
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
-            assert_eq!(seen[0].min_severity_number, None);
+            assert_eq!(seen[0].min_severity_number, Some(17));
+            assert_eq!(seen[0].service.as_deref(), Some("api"));
             assert_eq!(seen[0].end_unix_nano, i64::MAX as u64 + 1);
         }
 
         for (start, end) in [(5, 5), (6, 5)] {
-            let result = poll_ready(search.severity_counts(query(start, end)));
+            let result = poll_ready(search.filter_counts(query(start, end)));
             assert!(matches!(result, Err(QueryError::InvalidQuery(_))));
         }
         assert_eq!(seen.lock().unwrap().len(), 1);

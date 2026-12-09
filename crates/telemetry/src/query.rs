@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     AnyValue, DEFAULT_TRACE_LIMIT, KeyValue, LogRecord, LogStore, MAX_STEPS, MAX_TRACE_LIMIT,
     MetricQuery, MetricResult, MetricStore, Trace, TracePage, TraceQuery, TraceStore,
@@ -76,8 +78,6 @@ pub struct SeverityCounts {
     pub total: u64,
     /// Matching records at or above each level of `Severity::ALL`.
     pub at_least: [u64; 6],
-    /// The read stopped at its budget while more candidates remained, so counts are lower bounds.
-    pub partial: bool,
 }
 
 impl SeverityCounts {
@@ -86,6 +86,114 @@ impl SeverityCounts {
         self.total += 1;
         for (count, level) in self.at_least.iter_mut().zip(Severity::ALL) {
             *count += u64::from(passes(severity_number, level.number()));
+        }
+    }
+}
+
+/// Matching records per `service.name`, largest count first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServiceCounts {
+    /// Every matching record, with or without a `service.name`.
+    pub total: u64,
+    /// At most `MAX_LOG_GROUPS` services; ties by name ascending.
+    pub top: Vec<(String, u64)>,
+    /// More services matched than `top` holds.
+    pub more: bool,
+}
+
+/// Severity and service counts of one read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FilterCounts {
+    /// Applies every filter but `min_severity_number`.
+    pub severity: SeverityCounts,
+    /// Applies every filter but `service`.
+    pub services: ServiceCounts,
+    /// The read stopped at its budget while more candidates remained, so counts are lower bounds.
+    pub partial: bool,
+}
+
+/// Feeds each record to both groupings, each ignoring only its own filter.
+pub struct FilterCounter {
+    base: Query,
+    service: Option<AnyValue>,
+    min: Option<i32>,
+    severity: SeverityCounts,
+    total: u64,
+    services: HashMap<String, u64>,
+}
+
+impl FilterCounter {
+    /// Starts an empty count for `query`.
+    #[must_use]
+    pub fn new(mut query: Query) -> Self {
+        let service = query.service.take().map(AnyValue::String);
+        let min = query.min_severity_number.take();
+        Self {
+            base: query,
+            service,
+            min,
+            severity: SeverityCounts::default(),
+            total: 0,
+            services: HashMap::new(),
+        }
+    }
+
+    /// Counts the record in each grouping whose filters it passes.
+    pub fn record(&mut self, record: &LogRecord) {
+        if !self.base.matches(record) {
+            return;
+        }
+        let in_service = self
+            .service
+            .as_ref()
+            .is_none_or(|service| has(&record.resource_attributes, "service.name", service));
+        if in_service {
+            self.severity.add(record.severity_number);
+        }
+        if !self
+            .min
+            .is_none_or(|min| passes(record.severity_number, min))
+        {
+            return;
+        }
+        self.total += 1;
+        // The page trims the Service field, so only a name equal to its trim can be selected.
+        let name = record
+            .resource_attributes
+            .iter()
+            .find_map(|kv| match (&*kv.key, &kv.value) {
+                ("service.name", Some(AnyValue::String(name)))
+                    if !name.is_empty() && name.trim() == name =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            });
+        if let Some(name) = name {
+            match self.services.get_mut(name) {
+                Some(count) => *count += 1,
+                None => {
+                    self.services.insert(name.clone(), 1);
+                }
+            }
+        }
+    }
+
+    /// The counts; `partial` says the read stopped before the end of the range.
+    #[must_use]
+    pub fn finish(self, partial: bool) -> FilterCounts {
+        let mut top: Vec<_> = self.services.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let more = top.len() > MAX_LOG_GROUPS;
+        top.truncate(MAX_LOG_GROUPS);
+        FilterCounts {
+            severity: self.severity,
+            services: ServiceCounts {
+                total: self.total,
+                top,
+                more,
+            },
+            partial,
         }
     }
 }
@@ -397,12 +505,11 @@ impl<S: LogStore> Search<S> {
         self.store.count(query).await
     }
 
-    /// Counts matching logs in total and per minimum severity, newest first within the store's
-    /// read budget. `min_severity_number` is ignored. Rejects an invalid range.
-    pub async fn severity_counts(&self, mut query: Query) -> Result<SeverityCounts, QueryError> {
+    /// Counts matching logs per minimum severity and per service, newest first within the store's
+    /// read budget. Each grouping ignores its own filter. Rejects an invalid range.
+    pub async fn filter_counts(&self, mut query: Query) -> Result<FilterCounts, QueryError> {
         query.end_unix_nano = checked_range(query.start_unix_nano, query.end_unix_nano)?;
-        query.min_severity_number = None;
-        self.store.count_severities(query).await
+        self.store.count_filters(query).await
     }
 }
 
@@ -878,13 +985,113 @@ mod tests {
             counts.add(number);
             counts
         };
-        let counts = |total, at_least| SeverityCounts {
-            total,
-            at_least,
-            partial: false,
-        };
+        let counts = |total, at_least| SeverityCounts { total, at_least };
         assert_eq!(added(0), counts(1, [0; 6]));
         assert_eq!(added(14), counts(1, [1, 1, 1, 1, 0, 0]));
         assert_eq!(added(30), counts(1, [1; 6]));
+    }
+
+    fn with(mut r: LogRecord, service: Option<AnyValue>, severity: i32) -> LogRecord {
+        r.severity_number = severity;
+        r.resource_attributes = Arc::from(
+            service
+                .map(|v| kv("service.name", v))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        );
+        r
+    }
+
+    fn counted(q: Query, records: &[LogRecord]) -> FilterCounts {
+        let mut counter = FilterCounter::new(q);
+        for r in records {
+            counter.record(r);
+        }
+        counter.finish(false)
+    }
+
+    #[test]
+    fn filter_counter_ignores_each_groupings_own_filter() {
+        let r = |service: Option<&str>, severity| with(record(), service.map(s), severity);
+        let mut hidden = r(Some("a"), 17);
+        hidden.body = Some(s("other"));
+        let records = [
+            r(Some("a"), 17),
+            r(Some("a"), 9),
+            r(Some("a"), 0),
+            r(Some("b"), 21),
+            r(Some("b"), 13),
+            r(None, 17),
+            hidden,
+        ];
+        let q = Query {
+            service: Some("a".into()),
+            min_severity_number: Some(17),
+            text: Some("disk".into()),
+            ..query()
+        };
+        let found = counted(q, &records);
+        assert_eq!(
+            found.severity,
+            SeverityCounts {
+                total: 3,
+                at_least: [2, 2, 2, 1, 1, 0]
+            }
+        );
+        assert_eq!(
+            found.services,
+            ServiceCounts {
+                total: 3,
+                top: vec![("a".into(), 1), ("b".into(), 1)],
+                more: false
+            }
+        );
+        assert!(!found.partial);
+    }
+
+    #[test]
+    fn filter_counter_lists_only_names_the_page_can_select() {
+        let mut twice = with(record(), None, 9);
+        twice.resource_attributes =
+            Arc::from(vec![kv("service.name", s("")), kv("service.name", s("a"))]);
+        let records = [
+            with(record(), Some(s("api ")), 9),
+            with(record(), Some(s("  ")), 9),
+            with(record(), Some(s("my api")), 9),
+            with(record(), Some(s("api")), 9),
+            twice,
+        ];
+        let found = counted(query(), &records).services;
+        assert_eq!(
+            found.top,
+            vec![("a".into(), 1), ("api".into(), 1), ("my api".into(), 1)]
+        );
+        assert_eq!(found.total, 5);
+    }
+
+    #[test]
+    fn filter_counter_keeps_the_largest_services_and_flags_more() {
+        let name = |i: usize| format!("s{i:03}");
+        let mut records: Vec<_> = (0..=100)
+            .map(|i| with(record(), Some(s(&name(i))), 9))
+            .collect();
+        records.extend([100, 100, 50].map(|i| with(record(), Some(s(&name(i))), 9)));
+        records.extend([
+            with(record(), Some(AnyValue::Int(5)), 9),
+            with(record(), Some(s("")), 9),
+            with(record(), None, 9),
+        ]);
+        let found = counted(query(), &records).services;
+        assert_eq!(found.top.len(), 100);
+        assert_eq!(found.top[0], ("s100".into(), 3));
+        assert_eq!(found.top[1], ("s050".into(), 2));
+        assert_eq!(found.top[2], ("s000".into(), 1));
+        assert!(found.top.iter().all(|(n, _)| n != "s099"));
+        assert!(found.more);
+        assert_eq!(found.total, 107);
+
+        let found = counted(query(), &records[1..]).services;
+        assert_eq!(found.top.len(), 100);
+        assert!(!found.more);
     }
 }

@@ -1,5 +1,7 @@
 # The Logs page counts severity levels within the search budget
 
+Amended by ADR 0041: the response also counts services; `min_severity` is no longer ignored, since the service counts apply it (points 1, 3, 7).
+
 Issue #549. The Logs page shows how many matching logs each minimum severity would return, so a user sees the effect of a choice before making it. `POST /api/logs/counts` serves these counts.
 
 ## Decision
