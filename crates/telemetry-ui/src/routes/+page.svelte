@@ -169,13 +169,15 @@
       if (!result || mine.signal.aborted) return;
       handled = true;
       if (result.data) reviveLogs(result.data);
-      if (result.error) return showError(failure(result.error), more);
-      if (!more) {
-        accepted = { body, window };
-        const s = replaceUrl("?" + snapshot(sent), from);
-        if (s !== undefined) written = s;
+      if (result.error) showError(failure(result.error), more);
+      else {
+        if (!more) {
+          accepted = { body, window };
+          const s = replaceUrl("?" + snapshot(sent), from);
+          if (s !== undefined) written = s;
+        }
+        render(result.data, body, more);
       }
-      render(result.data, body, more);
     } catch {
       if (!mine.signal.aborted) {
         handled = true;
