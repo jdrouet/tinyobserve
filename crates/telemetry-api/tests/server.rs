@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tinyobserve_telemetry::{
-    Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, KeyValue, LogCount,
-    LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind, MetricQuery,
-    MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query, QueryError,
-    Scalar, Search, SeverityCounts, Span, Tag, TagKind, TagValue, TimeRange, TimeseriesPanel,
-    Trace, TracePage, TraceQuery, TraceRoot, TraceStore, TraceSummary,
+    Aggregation, AnyValue, BucketMismatch, Cursor, Dashboard, Error, FilterCounts, KeyValue,
+    LogCount, LogCountQuery, LogRecord, LogStore, MetricGroup, MetricName, MetricNameKind,
+    MetricQuery, MetricResult, MetricStore, MetricTags, Page, Panel, PanelQuery, Point, Query,
+    QueryError, Scalar, Search, ServiceCounts, SeverityCounts, Span, Tag, TagKind, TagValue,
+    TimeRange, TimeseriesPanel, Trace, TracePage, TraceQuery, TraceRoot, TraceStore, TraceSummary,
 };
 use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
 
@@ -89,21 +89,35 @@ impl LogStore for Fake {
         std::future::ready(Ok(Vec::new()))
     }
 
-    async fn count_severities(&self, query: Query) -> Result<SeverityCounts, QueryError> {
+    async fn count_filters(&self, query: Query) -> Result<FilterCounts, QueryError> {
         match query.service.as_deref() {
             Some("slow") => {
                 std::future::pending::<()>().await;
                 unreachable!()
             }
             Some("down") => Err(QueryError::StorageUnavailable),
-            Some("partial") => Ok(SeverityCounts {
-                total: 7,
-                at_least: [6, 5, 4, 3, 2, 1],
+            Some("partial") => Ok(FilterCounts {
+                severity: SeverityCounts {
+                    total: 7,
+                    at_least: [6, 5, 4, 3, 2, 1],
+                },
+                services: ServiceCounts {
+                    total: 5,
+                    top: vec![("api".into(), 5)],
+                    more: true,
+                },
                 partial: true,
             }),
-            _ => Ok(SeverityCounts {
-                total: 100,
-                at_least: [90, 80, 70, 60, 50, 40],
+            _ => Ok(FilterCounts {
+                severity: SeverityCounts {
+                    total: 100,
+                    at_least: [90, 80, 70, 60, 50, 40],
+                },
+                services: ServiceCounts {
+                    total: 90,
+                    top: vec![("api".into(), 60), ("say \"hi\"".into(), 30)],
+                    more: false,
+                },
                 partial: false,
             }),
         }
@@ -1905,7 +1919,7 @@ fn counts(addr: SocketAddr, body: &str) -> Response {
 }
 
 #[test]
-fn severity_counts_are_served_as_json() {
+fn counts_are_served_as_json() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
     let response = counts(addr, VALID);
     assert_eq!(
@@ -1916,7 +1930,7 @@ fn severity_counts_are_served_as_json() {
     );
     assert_eq!(
         String::from_utf8(response.body).unwrap(),
-        r#"{"total":100,"severity":{"trace":90,"debug":80,"info":70,"warn":60,"error":50,"fatal":40},"partial":false}"#
+        r#"{"total":100,"severity":{"trace":90,"debug":80,"info":70,"warn":60,"error":50,"fatal":40},"services":{"total":90,"top":[{"name":"api","count":60},{"name":"say \"hi\"","count":30}],"more":false},"partial":false}"#
     );
     let partial = counts(
         addr,
@@ -1924,19 +1938,19 @@ fn severity_counts_are_served_as_json() {
     );
     assert_eq!(
         String::from_utf8(partial.body).unwrap(),
-        r#"{"total":7,"severity":{"trace":6,"debug":5,"info":4,"warn":3,"error":2,"fatal":1},"partial":true}"#
+        r#"{"total":7,"severity":{"trace":6,"debug":5,"info":4,"warn":3,"error":2,"fatal":1},"services":{"total":5,"top":[{"name":"api","count":5}],"more":true},"partial":true}"#
     );
 }
 
 #[test]
-fn severity_counts_accept_and_ignore_search_paging_fields() {
+fn counts_accept_and_ignore_search_paging_fields() {
     let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
     let body = r#"{"start_unix_nano":1,"end_unix_nano":1000,"min_severity":"error","limit":1,"cursor":"5.7"}"#;
     assert_eq!(counts(addr, body).status, 200);
 }
 
 #[test]
-fn severity_counts_refuse_what_search_refuses() {
+fn counts_refuse_what_search_refuses() {
     let addr = start(LONG_TIMEOUT_SECS, 1);
     for body in [
         r#"{"start_unix_nano":1,"end_unix_nano":1000,"cursor":"x"}"#,

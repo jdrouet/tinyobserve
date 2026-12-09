@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 use tinyobserve_telemetry::{
-    AnyValue, Cursor, KeyValue, LogRecord, Page, Query, Severity, SeverityCounts,
+    AnyValue, Cursor, FilterCounts, KeyValue, LogRecord, Page, Query, Severity,
 };
 
 mod config;
@@ -236,14 +236,28 @@ fn encode_page(page: Page, max_bytes: usize) -> Vec<u8> {
     )
 }
 
-fn encode_severity_counts(counts: SeverityCounts) -> Vec<u8> {
-    let mut out = format!(r#"{{"total":{},"severity":{{"#, counts.total);
-    for (i, (level, count)) in Severity::ALL.iter().zip(counts.at_least).enumerate() {
+fn encode_counts(counts: FilterCounts) -> Vec<u8> {
+    let severity = counts.severity;
+    let mut out = format!(r#"{{"total":{},"severity":{{"#, severity.total);
+    for (i, (level, count)) in Severity::ALL.iter().zip(severity.at_least).enumerate() {
         let name = serde_json::to_string(level).expect("a level serializes");
         let comma = if i == 0 { "" } else { "," };
         write!(out, "{comma}{name}:{count}").expect("a string takes writes");
     }
-    write!(out, r#"}},"partial":{}}}"#, counts.partial).expect("a string takes writes");
+    let services = counts.services;
+    write!(out, r#"}},"services":{{"total":{},"top":["#, services.total)
+        .expect("a string takes writes");
+    for (i, (name, count)) in services.top.iter().enumerate() {
+        let comma = if i == 0 { "" } else { "," };
+        let name = serde_json::to_string(name).expect("a name serializes");
+        write!(out, r#"{comma}{{"name":{name},"count":{count}}}"#).expect("a string takes writes");
+    }
+    write!(
+        out,
+        r#"],"more":{}}},"partial":{}}}"#,
+        services.more, counts.partial
+    )
+    .expect("a string takes writes");
     out.into_bytes()
 }
 

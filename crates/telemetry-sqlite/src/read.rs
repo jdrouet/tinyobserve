@@ -21,10 +21,10 @@ use crate::{
     SqliteStore, wire,
 };
 use tinyobserve_telemetry::{
-    self as telemetry, Aggregator, AnyValue, Cursor, KeyValue, LogCount, LogCountQuery, LogCounter,
-    LogRecord, MetricKind, MetricLimits, MetricQuery, MetricResult, Page, Point, Query, QueryError,
-    SeverityCounts, Signal, Span, Temporality, Trace, TracePage, TraceQuery, TraceRoot,
-    TraceSummary,
+    self as telemetry, Aggregator, AnyValue, Cursor, FilterCounter, FilterCounts, KeyValue,
+    LogCount, LogCountQuery, LogCounter, LogRecord, MetricKind, MetricLimits, MetricQuery,
+    MetricResult, Page, Point, Query, QueryError, Signal, Span, Temporality, Trace, TracePage,
+    TraceQuery, TraceRoot, TraceSummary,
 };
 
 pub(crate) const SERIES_TAGS_SQL: &str =
@@ -622,26 +622,26 @@ impl SqliteStore {
         })
     }
 
-    /// Counts matching records newest first in total and per minimum severity, under the same
+    /// Counts records newest first per minimum severity and per service, under the same
     /// accounting as `search`. `partial` is set when the budget ends with a candidate row left.
-    pub fn count_severities(
+    pub fn count_filters(
         &self,
         query: &Query,
         budget: Budget,
         cancelled: impl Fn() -> bool,
-    ) -> Result<SeverityCounts, Error> {
+    ) -> Result<FilterCounts, Error> {
         let deadline = Deadline::new(self.statement_deadline);
         let _guard = lock(&self.files);
-        let mut counts = SeverityCounts::default();
         let Some(window) = Window::new(query.start_unix_nano..query.end_unix_nano) else {
-            return Ok(counts);
+            return Ok(FilterCounts::default());
         };
+        let mut counter = FilterCounter::new(query.clone());
         let (start, last) = window.sql();
         let (mut examined_rows, mut examined_bytes) = (0, 0);
         let mut spent = false;
         for day_index in window.days().rev() {
             if cancelled() {
-                return Ok(SeverityCounts::default());
+                return Ok(FilterCounts::default());
             }
             let path = self.path(Signal::Logs, &day_name(day_index));
             if !path.exists() {
@@ -653,7 +653,7 @@ impl SqliteStore {
             let mut rows = select.query(params![start, last, i32::MIN, i64::MAX, i64::MAX])?;
             loop {
                 if cancelled() {
-                    return Ok(SeverityCounts::default());
+                    return Ok(FilterCounts::default());
                 }
                 deadline.arm();
                 let Some(row) = rows.next()? else {
@@ -661,19 +661,16 @@ impl SqliteStore {
                 };
                 // Once the budget is spent, any further row only proves the counts are partial.
                 if spent {
-                    counts.partial = true;
-                    return Ok(counts);
+                    return Ok(counter.finish(true));
                 }
                 let record = read_record(row)?;
                 examined_rows += 1;
                 examined_bytes += usize::try_from(row.get::<_, i64>(13)?)?;
-                if query.matches(&record) {
-                    counts.add(record.severity_number);
-                }
+                counter.record(&record);
                 spent = examined_rows >= budget.rows || examined_bytes >= budget.examined_bytes;
             }
         }
-        Ok(counts)
+        Ok(counter.finish(false))
     }
 
     /// Streams the matching records of every day file into a counter. A cancelled read

@@ -498,9 +498,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use tinyobserve_telemetry::{
-        Aggregation, Cursor, LogCount, LogCountQuery, LogRecord, MAX_RANGE_NANOS, MetricGroup,
-        MetricName, MetricQuery, MetricResult, MetricTags, Page, Point, Query, QueryError,
-        Severity, SeverityCounts,
+        Aggregation, Cursor, FilterCounts, LogCount, LogCountQuery, LogRecord, MAX_RANGE_NANOS,
+        MetricGroup, MetricName, MetricQuery, MetricResult, MetricTags, Page, Point, Query,
+        QueryError, Severity,
     };
 
     use super::*;
@@ -552,11 +552,11 @@ mod tests {
             })
         }
 
-        fn count_severities(
+        fn count_filters(
             &self,
             _: Query,
-        ) -> impl Future<Output = Result<SeverityCounts, QueryError>> + Send {
-            std::future::ready(Ok(SeverityCounts::default()))
+        ) -> impl Future<Output = Result<FilterCounts, QueryError>> + Send {
+            std::future::ready(Ok(FilterCounts::default()))
         }
     }
 

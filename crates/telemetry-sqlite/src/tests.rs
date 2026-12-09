@@ -1,7 +1,7 @@
 use super::*;
 use std::future::Future;
 use std::task::{Context, Waker};
-use tinyobserve_telemetry::{Severity, SeverityCounts};
+use tinyobserve_telemetry::{FilterCounts, ServiceCounts, Severity, SeverityCounts};
 const DAY: u64 = NANOS_PER_DAY;
 
 /// A test folder that is removed when dropped.
@@ -1007,16 +1007,17 @@ fn rated(time: u64, severity: i32) -> LogRecord {
     }
 }
 
-fn counts(total: u64, at_least: [u64; 6], partial: bool) -> SeverityCounts {
-    SeverityCounts {
-        total,
-        at_least,
-        partial,
-    }
+fn counts(total: u64, at_least: [u64; 6]) -> SeverityCounts {
+    SeverityCounts { total, at_least }
 }
 
-fn severities(store: &SqliteStore, query: &Query, budget: Budget) -> SeverityCounts {
-    store.count_severities(query, budget, || false).unwrap()
+fn filters(store: &SqliteStore, query: &Query, budget: Budget) -> FilterCounts {
+    store.count_filters(query, budget, || false).unwrap()
+}
+
+fn severities(store: &SqliteStore, query: &Query, budget: Budget) -> (SeverityCounts, bool) {
+    let found = filters(store, query, budget);
+    (found.severity, found.partial)
 }
 
 fn rated_store(name: &str, rows: &[(u64, i32)]) -> (TempDir, SqliteStore) {
@@ -1067,8 +1068,9 @@ fn severity_counts_match_search_for_every_level() {
         ..query(start, end)
     };
 
-    let found = severities(&store, &filtered, DEFAULT_BUDGET);
-    assert_eq!(found, counts(6, [5, 5, 5, 3, 2, 1], false));
+    let (found, partial) = severities(&store, &filtered, DEFAULT_BUDGET);
+    assert_eq!(found, counts(6, [5, 5, 5, 3, 2, 1]));
+    assert!(!partial);
     for (index, level) in Severity::ALL.into_iter().enumerate() {
         let searched = Query {
             min_severity_number: Some(level.number()),
@@ -1088,6 +1090,69 @@ fn severity_counts_match_search_for_every_level() {
 }
 
 #[test]
+fn filter_counts_match_search_for_every_service() {
+    let dir = temp_dir("svc_parity");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let (start, end) = (DAY - 5, DAY + 50);
+    let row = |time, service: Option<&str>, severity| LogRecord {
+        severity_number: severity,
+        resource_attributes: service.map_or_else(|| Arc::from(Vec::new()), attrs),
+        ..record(time, &attrs("unused"))
+    };
+    let mut records = vec![
+        row(DAY - 4, Some("a"), 17),
+        row(DAY + 1, Some("a"), 17),
+        row(DAY + 2, Some("a"), 13),
+        row(DAY + 3, Some("a"), 9),
+        row(DAY + 10, Some("a"), 21),
+        row(DAY + 11, Some("b"), 17),
+        row(DAY + 12, Some("b"), 13),
+        row(DAY + 14, Some("c"), 9),
+        row(DAY + 15, None, 17),
+    ];
+    records.push(LogRecord {
+        body: Some(AnyValue::String("other".into())),
+        ..row(DAY + 13, Some("b"), 21)
+    });
+    store.append(&records).unwrap();
+    let filtered = Query {
+        service: Some("a".into()),
+        min_severity_number: Some(13),
+        text: Some("MSG".into()),
+        ..query(start, end)
+    };
+
+    let found = filters(&store, &filtered, DEFAULT_BUDGET);
+    assert_eq!(found.severity, counts(5, [5, 5, 5, 4, 3, 1]));
+    assert_eq!(
+        found.services,
+        ServiceCounts {
+            total: 7,
+            top: vec![("a".into(), 4), ("b".into(), 2)],
+            more: false
+        }
+    );
+    let rows = |q: &Query| -> u64 {
+        pages_with(&store, q, 1, DEFAULT_BUDGET)
+            .iter()
+            .map(|page| page.records.len() as u64)
+            .sum()
+    };
+    for (name, count) in &found.services.top {
+        let searched = Query {
+            service: Some(name.clone()),
+            ..filtered.clone()
+        };
+        assert_eq!(rows(&searched), *count, "{name}");
+    }
+    let any = Query {
+        service: None,
+        ..filtered
+    };
+    assert_eq!(rows(&any), found.services.total);
+}
+
+#[test]
 fn severity_counts_stop_at_the_row_budget() {
     let rejected = |time, severity| LogRecord {
         attributes: vec![kv("k", Some(AnyValue::Int(8)))],
@@ -1104,10 +1169,10 @@ fn severity_counts_stop_at_the_row_budget() {
         rows: 3,
         ..UNLIMITED
     };
-    assert_eq!(
-        severities(&store, &filtered, budget),
-        counts(2, [2, 2, 2, 2, 2, 1], true)
-    );
+    let found = filters(&store, &filtered, budget);
+    assert!(found.partial);
+    assert_eq!(found.severity, counts(2, [2, 2, 2, 2, 2, 1]));
+    assert_eq!(found.services.total, 2);
 }
 
 #[test]
@@ -1122,17 +1187,11 @@ fn severity_counts_know_when_the_budget_ended_exactly() {
     };
     // The day 0 file is in the window but its only row is before the start.
     let all = query(100, 3 * DAY);
-    let exact = counts(3, [3, 3, 3, 2, 1, 0], false);
-    assert_eq!(severities(&store, &all, budget), exact);
+    let exact = counts(3, [3, 3, 3, 2, 1, 0]);
+    assert_eq!(severities(&store, &all, budget), (exact, false));
 
     store.append(&[rated(200, 21)]).unwrap();
-    assert_eq!(
-        severities(&store, &all, budget),
-        SeverityCounts {
-            partial: true,
-            ..exact
-        }
-    );
+    assert_eq!(severities(&store, &all, budget), (exact, true));
 }
 
 #[test]
@@ -1164,7 +1223,7 @@ fn severity_counts_charge_rejected_rows_to_the_bytes_budget() {
     // time 2 without decoding or counting it.
     assert_eq!(
         severities(&store, &filtered, budget),
-        counts(1, [1, 1, 1, 1, 1, 0], true)
+        (counts(1, [1, 1, 1, 1, 1, 0]), true)
     );
 }
 
@@ -1179,19 +1238,19 @@ fn cancelled_severity_counts_are_empty() {
     .unwrap();
     let all = query(0, 2 * DAY);
     assert_eq!(
-        store.count_severities(&all, UNLIMITED, || true).unwrap(),
-        SeverityCounts::default()
+        store.count_filters(&all, UNLIMITED, || true).unwrap(),
+        FilterCounts::default()
     );
 
     let (_dir, store) = rated_store("sev_cancel_row", &[(1, 5), (2, 9), (3, 13)]);
     let calls = std::cell::Cell::new(0);
     let after_a_row = store
-        .count_severities(&query(0, 100), UNLIMITED, || {
+        .count_filters(&query(0, 100), UNLIMITED, || {
             calls.set(calls.get() + 1);
             calls.get() > 2
         })
         .unwrap();
-    assert_eq!(after_a_row, SeverityCounts::default());
+    assert_eq!(after_a_row, FilterCounts::default());
     assert_eq!(calls.get(), 3);
 }
 
@@ -1199,10 +1258,7 @@ fn cancelled_severity_counts_are_empty() {
 fn severity_counts_of_an_empty_window_are_zero() {
     let (_dir, store) = rated_store("sev_empty", &[(DAY + 1, 9)]);
     for q in [query(5 * DAY, 6 * DAY), query(u64::MAX - 1, u64::MAX)] {
-        assert_eq!(
-            severities(&store, &q, DEFAULT_BUDGET),
-            SeverityCounts::default()
-        );
+        assert_eq!(filters(&store, &q, DEFAULT_BUDGET), FilterCounts::default());
     }
 }
 
