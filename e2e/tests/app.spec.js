@@ -479,11 +479,12 @@ test("the range fields have one rule set", async ({ page }) => {
   await nav.getByRole("link", { name: "Metrics" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Metrics", exact: true })).toBeVisible();
   await expect(page.getByLabel("Time range")).toBeVisible();
-  const rules = await page.evaluate(() =>
-    [...document.styleSheets]
-      .flatMap((sheet) => [...sheet.cssRules])
-      .filter((rule) => rule.selectorText && /^\.field-inline(\._[\w-]+)?$/.test(rule.selectorText))
-      .map((rule) => rule.selectorText),
-  );
+  const rules = await page.evaluate(() => {
+    const flat = (list) => [...list].flatMap((rule) => [rule, ...(rule.cssRules ? flat(rule.cssRules) : [])]);
+    return [...document.styleSheets]
+      .flatMap((sheet) => flat(sheet.cssRules))
+      .flatMap((rule) => (rule.selectorText ?? "").split(",").map((s) => s.trim()))
+      .filter((s) => /^\.field-inline(\._[\w-]+)?$/.test(s));
+  });
   expect(rules).toEqual([".field-inline"]);
 });
