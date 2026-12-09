@@ -4,7 +4,7 @@ Note: round 3 (2026-12-06) replaced the round-2 look with the observability cons
 
 Note: #463 (2026-12-06) re-specifies `--chart-height` at the `60rem` breakpoint and adds `--chart-sample-w` and the legend slot classes; `metrics-page.md` has the page.
 
-Note: #462 (2026-12-06) builds the Logs panels at parity with today's Logs page (PO decision on #462). Facet value rows with counts wait for #470 and the histogram strip for #471. Page panels below says what #462 builds; `logs-page.md` has the page.
+Note: #462 (2026-12-06) builds the Logs panels at parity with today's Logs page (PO decision on #462). Facet value rows with counts wait for #470; the histogram strip is built in #471. Page panels below says what #462 builds; `logs-page.md` has the page.
 
 Note: #464 (2026-12-07) adds the Range fields component that Logs, Metrics and Traces share, re-specifies the waterfall tokens at the `60rem` breakpoint, adds `--traces-columns`, allows script-set custom properties for waterfall geometry only, and stops the nav links from keeping a stale range; `traces-page.md` has the page.
 
@@ -205,7 +205,7 @@ The spacing scale is a 4 px grid.
 | `--sidebar-w` | `12.5rem` (200) | Sidebar width |
 | `--facets-w` | `12.5rem` (200) | Facet panel width (#462) |
 | `--detail-w` | `20rem` (320) | Detail panel width (#462) |
-| `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#471; unused until then) |
+| `--histogram-h` | `4rem` (64) | Bar area of the histogram strip (#471) |
 | `--rows-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr)` | Desktop columns of the Logs row table: time, level, service, message. Used on an element whose font is `--font-mono` `--text-sm`, so `23ch` is 23 mono characters (#462) |
 | `--panes-min-h` | `20rem` (320) | Minimum height of the Logs page on desktop, so a short window scrolls the document instead of crushing the panels (#462) |
 | `--chart-height` | `15rem` (240); `20rem` (320) from `60rem` up | Plot height of a chart (#463) |
@@ -441,7 +441,7 @@ Markup, rendered with no wrapper element, so every node is a direct child of `.p
 
 ## Page panels
 
-These panels are specified here so every page inherits them. #462 (Logs) builds the filter panel, the row table and the detail panel. The facet value rows (#470) start with Min. severity in #549; the histogram strip (#471) is specified but not built yet. Traces and Metrics reuse the panels where they fit.
+These panels are specified here so every page inherits them. #462 (Logs) builds the filter panel, the row table and the detail panel. The facet value rows (#470) start with Min. severity in #549; the histogram strip is built in #471. Traces and Metrics reuse the panels where they fit.
 
 ### Desktop arrangement of the Logs page (built in #462)
 
