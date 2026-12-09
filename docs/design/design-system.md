@@ -261,7 +261,7 @@ No gradients. Depth comes from the ground-to-panel step, the hairline and `--sha
 
 The CSP is `default-src 'self'` with only the hashed bootstrap script (ADR 0033). These follow from it:
 
-- No `style=` attribute and no Svelte `style:` directive. State shows through classes, `[hidden]`, `aria-*` and `data-*` attributes styled in CSS. Histogram bar heights (#462) therefore cannot be inline styles: draw the strip with uPlot (canvas) or with a fixed set of height classes; the Logs story decides.
+- No `style=` attribute and no Svelte `style:` directive. State shows through classes, `[hidden]`, `aria-*` and `data-*` attributes styled in CSS. Histogram bar heights (#462) therefore cannot be inline styles: #471 draws them with 16 height classes, not uPlot.
 - One exception (#464): the waterfall's per-row geometry (`--depth`, `--start`, `--width`) is continuous data that no fixed class set can hold. A Svelte action sets those three custom properties with `node.style.setProperty`, which the CSP allows (it governs markup and `setAttribute("style")`, not the CSSOM), as today's page and uPlot do. Nothing else uses it: colours, states and every other size stay in classes and tokens.
 - No `<style>` in `<svelte:head>` and no compiler option that injects CSS at runtime (`css: "injected"`). Component `<style>` blocks are fine: the build extracts them to files.
 - No `{@html}`, no images or fonts by `data:` URL, no request to another host.
@@ -466,7 +466,7 @@ Height and scroll, desktop (60rem and up). This is the only place the page gets 
 
 Phone (below 60rem): no fixed height and no inner scroll. The form, the filter panel, the row table and the detail panel are in normal flow and the document scrolls, as in the shell.
 
-When #471 lands, the histogram strip goes between the toolbar and `.panes`, `flex: none`.
+The histogram strip (#471) goes between the toolbar and `.panes`. It needs no flex rule: it never shrinks below its content.
 
 ### Facets (filter panel built in #462, severity rows built in #549)
 
@@ -481,10 +481,14 @@ When #471 lands, the histogram strip goes between the toolbar and `.panes`, `fle
 - Each value is a `<label class="check">` row (shared with the Traces page: `display: flex; align-items: center; gap: var(--space-2)`, min height `--control-h`, `--text-md`) holding a native `type="radio"` (`accent-color` gives the accent), the value, one space, then the count in `--font-mono` `--text-sm` `--color-text-muted` pushed right with `margin-inline-start: auto`. No hover background, to keep the CSS small; the label is the whole row's click target.
 - Counts use `toLocaleString("en-US")`. A partial count shows as `≥ 1,234`, with a `.hint` under the rows saying why; a failed count leaves the count empty, with a `.hint` saying the filter still works. Counts are part of each radio's name and are never announced in a live region.
 
-### Histogram strip (#471, not built in #462)
+### Histogram strip (#471)
 
-- A full-width panel. First line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the strip's accessible text. Below it the bar area, `--histogram-h` tall, `aria-hidden="true"`.
+`logs-page.md`, "#471: the histogram strip", has the full spec.
+
+- A full-width panel, a `<section>` named by its first line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the strip's accessible text. Below it the bar area, `--histogram-h` tall, `aria-hidden="true"`.
 - Bars: one per time bucket, gap 2 px, top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bucket sits on top in `--color-sev-error`.
+- Heights are 16 classes, `h1` to `h16`, each `k * --histogram-h / 16`, rounded up so any non-zero count shows at least one step. The error part is a child of its bar and uses the same classes.
+- When the count stopped at the read budget, buckets it did not reach are full-height `--color-surface-strong` blocks, and the summary says the counts are minimums.
 - The strip is a summary, not a control, in this direction. Selecting a range by dragging is out of scope until a story asks for it.
 
 ### Row table (built in #462)
