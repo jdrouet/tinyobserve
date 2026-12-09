@@ -43,10 +43,12 @@ for (const [name, path] of statusPages) {
     await expect(page.getByRole("heading", { level: 1, name: "Logs", exact: true })).toBeVisible({ timeout: 5000 });
 
     await page.goto(path, { timeout: 5000 });
-    const line = page.locator("p.status[role=status]");
+    // On Metrics the tags summary is also a status, so look inside the Chart region.
+    const scope = name === "Metrics" ? page.getByRole("region", { name: "Chart" }) : page;
+    const line = scope.getByRole("status");
     await expect(line).toHaveCount(1, { timeout: 5000 });
-    // The error page shares the selector, so rule it out.
-    await expect(line).not.toHaveText(/did not load/);
+    // The error page is also a status, so rule it out.
+    await expect(line).not.toHaveText(/page did not load/);
     await expect(line).toHaveAttribute("aria-atomic", "true");
   });
 }
