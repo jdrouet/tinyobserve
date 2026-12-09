@@ -1949,6 +1949,7 @@ fn severity_counts_refuse_what_search_refuses() {
         r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"down"}"#,
     );
     assert_eq!(down.status, 503);
+    assert_eq!(down.error(), "storage is not available");
     let slow = counts(
         addr,
         r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"slow"}"#,
