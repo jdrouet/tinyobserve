@@ -586,7 +586,6 @@ test("Back after a nav link superseded the Alert row leaves focus alone", async 
 
 const navLink = (page) => page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: /^Alerts/ });
 const badge = (page) => page.locator(".nav-count");
-const isAlerts = (request) => request.method() === "POST" && new URL(request.url()).pathname === "/api/alerts";
 
 // One Monitor whose Alerts take the given states.
 const withStates = (states) =>
@@ -625,18 +624,30 @@ test("Searching Logs does not refetch the Alert count", async ({ page }) => {
   await page.route("**/api/alerts", (route) =>
     route.fulfill({ body: withStates(["firing"]), contentType: "application/json" }),
   );
+  // Counted when the page calls fetch, so a refetch shows before Playwright reports the request.
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.counted = 0;
+    window.fetch = function (input) {
+      const url = input instanceof Request ? input.url : input;
+      if (new URL(url, location.href).pathname === "/api/alerts") window.counted++;
+      return send.apply(this, arguments);
+    };
+  });
   await signIn(page, "/");
   await expect(badge(page)).toHaveText("1");
-  let calls = 0;
-  page.on("request", (request) => isAlerts(request) && calls++);
+  const before = await page.evaluate(() => ({ count: window.counted, origin: performance.timeOrigin }));
+  expect(before.count).toBeGreaterThanOrEqual(1);
   for (const text of ["first", "second"]) {
     await page.getByLabel("Message contains", { exact: true }).fill(text);
-    const searched = page.waitForResponse((r) => r.url().endsWith("/api/logs/search"));
     await page.getByRole("button", { name: "Search", exact: true }).click();
-    await searched;
     await expect(page).toHaveURL(new RegExp(`text=${text}`));
+    // Catches refetches started synchronously or by microtasks after the URL write; one behind a later timer or network reply can escape.
+    const after = await page.evaluate(
+      () => new Promise((done) => setTimeout(() => done({ count: window.counted, origin: performance.timeOrigin }))),
+    );
+    expect(after).toEqual(before);
   }
-  expect(calls).toBe(0);
 });
 
 const alertsReply = (page) => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/alerts");
