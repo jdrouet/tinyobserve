@@ -408,7 +408,7 @@ test("Alert rows open Metrics and Logs with the Monitor query and the group", as
   const logs = block(page, "m-logs");
   await logs.getByRole("link", { name: /^FIRING .* Open in Logs$/ }).click();
   await expect(field(page, "service")).toHaveValue("api");
-  await expect(field(page, "severity")).toHaveValue("error");
+  await expect(page.getByRole("radio", { name: /^error\b/i })).toBeChecked();
   await expect(field(page, "text")).toHaveValue("timeout");
   await expect(field(page, "attributes")).toHaveValue("order.id=9007199254740993\nservice.name=api");
   await notice("pod=(none).");
