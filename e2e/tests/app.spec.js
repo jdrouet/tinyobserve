@@ -242,6 +242,19 @@ test("A sign-out reply that arrives after a new sign-in does not end it", async 
   expect(await flag(page)).toBe("1");
 });
 
+test("A page opened right after signing in is signed in", async ({ page }) => {
+  await page.route("**/api/session", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue().catch(() => {});
+  });
+  await signIn(page, "/");
+  await page.goto("/dashboards");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
+  await page.unroute("**/api/session");
+});
+
 test("The shell fits a 320 px screen with 32 px tabs and 28 px controls", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await signedIn(page);
