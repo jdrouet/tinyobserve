@@ -37,6 +37,25 @@ pub(crate) const SERIES_NAMES_SQL: &str =
     "SELECT name, kind, monotonic, unit, id FROM series NOT INDEXED
      ORDER BY name, kind, monotonic, unit, id";
 
+pub(crate) const POINTS_IN_RANGE_SQL: &str = "SELECT time, start_time, flags, value FROM points
+     WHERE series = ?1 AND time >= ?2 AND time <= ?3 ORDER BY time, seq";
+pub(crate) const POINTS_IN_RANGE_ROWID_SQL: &str =
+    "SELECT time, start_time, flags, value FROM points
+     WHERE series = ?1 AND time >= ?2 AND time <= ?3 ORDER BY time, rowid";
+pub(crate) const POINTS_BEFORE_SQL: &str = "SELECT time, start_time, flags, value FROM points
+     WHERE series = ?1 AND time < ?2 ORDER BY time DESC, seq DESC";
+pub(crate) const POINTS_BEFORE_ROWID_SQL: &str = "SELECT time, start_time, flags, value FROM points
+     WHERE series = ?1 AND time < ?2 ORDER BY time DESC, rowid DESC";
+
+/// Whether the day file stores `points` clustered by (series, time, seq), as new files do.
+pub(crate) fn clustered(conn: &Connection) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('points') WHERE name = 'seq')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 // Row 13 is the stored size of the record.
 pub(crate) const SEARCH_SQL: &str =
     "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
@@ -155,7 +174,8 @@ impl SqliteStore {
         Ok(Some(Trace { summary, spans }))
     }
 
-    /// Points with `time_unix_nano` in `range`, ascending by time.
+    /// Points with `time_unix_nano` in `range`, ascending by time. Equal times are in stored
+    /// order in a rowid file and by Series, then stored order, in a clustered file.
     pub fn scan_metrics(&self, range: Range<u64>) -> Result<Vec<Point>, Error> {
         let _guard = lock(&self.files);
         let Some(window) = Window::new(range) else {
@@ -169,12 +189,17 @@ impl SqliteStore {
                 continue;
             }
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let mut select = conn.prepare(
+            let order = if clustered(&conn)? {
+                "p.time, p.series, p.seq"
+            } else {
+                "p.time, p.rowid"
+            };
+            let mut select = conn.prepare(&format!(
                 "SELECT s.name, s.unit, s.kind, s.monotonic, s.temporality, s.resource_attributes,
                     s.attributes, p.start_time, p.time, p.flags, p.value
                  FROM points p JOIN series s ON s.id = p.series
-                 WHERE p.time >= ?1 AND p.time <= ?2 ORDER BY p.time, p.rowid",
-            )?;
+                 WHERE p.time >= ?1 AND p.time <= ?2 ORDER BY {order}"
+            ))?;
             let mut rows = select.query(params![start, last])?;
             while let Some(row) = rows.next()? {
                 out.push(read_point(row)?);
@@ -263,10 +288,11 @@ impl SqliteStore {
                 let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                     continue;
                 };
-                let mut select = conn.prepare(
-                    "SELECT time, start_time, flags, value FROM points
-                     WHERE series = ?1 AND time < ?2 ORDER BY time DESC, rowid DESC",
-                )?;
+                let mut select = conn.prepare(if clustered(&conn)? {
+                    POINTS_BEFORE_SQL
+                } else {
+                    POINTS_BEFORE_ROWID_SQL
+                })?;
                 for id in &baseline {
                     if aggregator.has_baseline(*id) {
                         continue;
@@ -297,10 +323,11 @@ impl SqliteStore {
             let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
-            let mut select = conn.prepare(
-                "SELECT time, start_time, flags, value FROM points
-                 WHERE series = ?1 AND time >= ?2 AND time <= ?3 ORDER BY time, rowid",
-            )?;
+            let mut select = conn.prepare(if clustered(&conn)? {
+                POINTS_IN_RANGE_SQL
+            } else {
+                POINTS_IN_RANGE_ROWID_SQL
+            })?;
             for id in ids {
                 if cancelled() {
                     return empty();

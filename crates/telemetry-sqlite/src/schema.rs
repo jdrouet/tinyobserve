@@ -17,7 +17,8 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS logs(
 CREATE INDEX IF NOT EXISTS logs_time ON logs(time);";
 
 // A Series is one metric of one resource with one set of point attributes. Its id is a hash, so
-// the rare 64-bit collision is accepted.
+// the rare 64-bit collision is accepted. Points cluster by Series (ADR 0043); `seq` orders equal
+// times.
 pub(crate) const METRICS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS series(
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -31,11 +32,12 @@ pub(crate) const METRICS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS series(
 CREATE TABLE IF NOT EXISTS points(
     series INTEGER NOT NULL,
     time INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
     start_time INTEGER NOT NULL,
     flags INTEGER NOT NULL,
-    value ANY
-) STRICT;
-CREATE INDEX IF NOT EXISTS points_series_time ON points(series, time);";
+    value ANY,
+    PRIMARY KEY(series, time, seq)
+) STRICT, WITHOUT ROWID;";
 
 // Run after METRICS_SCHEMA, and alone on day files written before the index existed.
 pub(crate) const SERIES_NAME_INDEX: &str =
