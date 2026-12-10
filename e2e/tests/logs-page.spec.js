@@ -1725,6 +1725,7 @@ test("a counts reply read after a new search replaced its search changes nothing
   await signIn(page, `/?${absolute()}`);
   await hasCount(page, "any", "\\d.*");
   await summarised(page);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
   await page.waitForLoadState("networkidle");
   // The armed search's counts continue; the counts of the search that replaces it are held.
   let calls = 0;
@@ -1741,8 +1742,9 @@ test("a counts reply read after a new search replaced its search changes nothing
     await waitFor(page, () => window.fired);
     await expect.poll(() => calls, { timeout: 5000 }).toBe(2);
     await frames(page);
-    for (const word of WORDS) await hasCount(page, word, "");
+    await expect(serviceRow(page, "checkout")).toHaveAccessibleName("checkout");
     await expect(anyService(page)).toHaveAccessibleName("Any service");
+    for (const word of WORDS) await hasCount(page, word, "");
     await expect(strip(page)).toHaveAccessibleName("Counting…");
   } finally {
     open();
