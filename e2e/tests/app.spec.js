@@ -252,7 +252,6 @@ test("A page opened right after signing in is signed in", async ({ page }) => {
   await page.goto("/dashboards");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Sign in" })).toHaveCount(0);
-  await page.unroute("**/api/session");
 });
 
 test("The shell fits a 320 px screen with 32 px tabs and 28 px controls", async ({ page }) => {
