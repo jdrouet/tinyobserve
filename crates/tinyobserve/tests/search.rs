@@ -1967,6 +1967,34 @@ fn mcp_get_trace_stays_under_twice_the_cap() {
 }
 
 #[test]
+fn counts_drop_services_past_the_response_cap() {
+    let server = Server::start("search_counts_cap");
+    let now = now_nanos();
+    let names: Vec<String> = (0..100)
+        .map(|i| format!("{i:03}{}", "x".repeat(64 << 10)))
+        .collect();
+    for name in &names {
+        server.ingest(name, vec![record(now - 1000, 9, "info", 200)]);
+    }
+    let response = server.api_post("/api/logs/counts", &[READER_AUTH], &range(now));
+    assert_eq!(response.status, 200);
+    assert!(
+        response.body.len() <= tinyobserve_telemetry_api::MAX_RESPONSE_BYTES,
+        "{}",
+        response.body.len()
+    );
+    let result: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(result["services"]["more"], json!(true));
+    assert_eq!(result["services"]["total"], json!(100));
+    assert_eq!(result["partial"], json!(false));
+    let top = result["services"]["top"].as_array().unwrap();
+    assert!(!top.is_empty() && top.len() < 100, "{}", top.len());
+    for (entry, name) in top.iter().zip(&names) {
+        assert_eq!(entry, &json!({"name": name, "count": 1}));
+    }
+}
+
+#[test]
 fn filter_counts_equal_the_search_paged_to_exhaustion() {
     let server = Server::start("search_filter_counts");
     let now = now_nanos();

@@ -356,7 +356,7 @@ async fn count_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
         state.config.search_timeout_secs,
         "count timed out",
         state.search.filter_counts(query),
-        encode_counts,
+        |counts| encode_counts(counts, MAX_RESPONSE_BYTES),
     )
     .await
 }
