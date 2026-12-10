@@ -1626,14 +1626,15 @@ test.describe("the strip span, in UTC at 2026-12-10 15:30:45", () => {
     const spans = [
       ["range=1h", "14:30–15:30"],
       [day, "14:00–15:00"],
-      ["range=custom&from=2026-12-09T23:30&to=2026-12-10T00:30", "12-09 23:30–00:30"],
-      ["range=custom&from=2026-12-03T15:03&to=2026-12-10T15:03", "12-03 15:03–15:03"],
+      ["range=custom&from=2026-12-09T23:30&to=2026-12-10T00:30", "12-09 23:30–12-10 00:30"],
+      ["range=custom&from=2026-12-03T15:03&to=2026-12-10T15:03", "12-03 15:03–12-10 15:03"],
       ["range=custom&from=2026-11-30T22:00&to=2026-12-01T02:00", "11-30 22:00–12-01 02:00"],
+      ["range=custom&from=2026-12-10T14:00&to=2026-12-11T02:00", "14:00–12-11 02:00"],
     ];
     await signIn(page, `/?${spans[0][0]}`);
     for (const [query, span] of spans) {
       if (query !== spans[0][0]) await page.goto(`/?${query}`);
-      await expect(strip(page)).toHaveAccessibleName(`3 logs · 1 error · ${span}`);
+      await expect.soft(strip(page)).toHaveAccessibleName(`3 logs · 1 error · ${span}`);
     }
   });
 

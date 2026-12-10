@@ -221,7 +221,10 @@
       if (!result || !fresh()) return;
       if (result.error) countsFailed = true;
       else {
-        result.data.span = [body.start_unix_nano, body.end_unix_nano].map((n) => rowTime(new Date(millis(n))).slice(0, -7)).join("–");
+        const [a, b] = [body.start_unix_nano, body.end_unix_nano].map((n) => new Date(millis(n)));
+        const s = rowTime(a).slice(0, -7);
+        const d = s.length > 5;
+        result.data.span = s + "–" + rowTime(b, d).slice(d ? 5 : 0, -7);
         counts = result.data;
         services = counts.services.top;
       }
