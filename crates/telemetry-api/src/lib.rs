@@ -59,8 +59,9 @@ pub trait Alerts: Send + Sync + 'static {
 
 pub const MAX_BODY_BYTES: usize = 64 << 10;
 
-/// Most bytes of a log search, trace search or trace get response body. A single first search
-/// item that does not fit alone is still returned alone; a trace get may keep no span.
+/// Most bytes of a log search, log counts, trace search or trace get response body. A single first
+/// search item that does not fit alone is still returned alone; a trace get may keep no span;
+/// counts drop services from the end of `top` and set `more`.
 pub const MAX_RESPONSE_BYTES: usize = 4 << 20;
 
 #[derive(Deserialize)]
@@ -236,31 +237,54 @@ fn encode_page(page: Page, max_bytes: usize) -> Vec<u8> {
     )
 }
 
-fn encode_counts(counts: FilterCounts) -> Vec<u8> {
+/// Keeps the longest prefix of `top` that fits `max_bytes`, and sets `more` when it cuts.
+fn encode_counts(counts: FilterCounts, max_bytes: usize) -> Vec<u8> {
+    use std::io::Write as _;
+
     let severity = counts.severity;
-    let mut out = format!(r#"{{"total":{},"severity":{{"#, severity.total);
+    let mut head = format!(r#"{{"total":{},"severity":{{"#, severity.total);
     for (i, (level, count)) in Severity::ALL.iter().zip(severity.at_least).enumerate() {
         let name = serde_json::to_string(level).expect("a level serializes");
         let comma = if i == 0 { "" } else { "," };
-        write!(out, "{comma}{name}:{count}").expect("a string takes writes");
+        write!(head, "{comma}{name}:{count}").expect("a string takes writes");
     }
     let services = counts.services;
-    write!(out, r#"}},"services":{{"total":{},"top":["#, services.total)
-        .expect("a string takes writes");
-    for (i, (name, count)) in services.top.iter().enumerate() {
-        let comma = if i == 0 { "" } else { "," };
-        let name = serde_json::to_string(name).expect("a name serializes");
-        write!(out, r#"{comma}{{"name":{name},"count":{count}}}"#).expect("a string takes writes");
-    }
-    let steps = counts.steps;
-    let list = serde_json::to_string(&steps.steps).expect("steps serialize");
     write!(
-        out,
-        r#"],"more":{}}},"histogram":{{"total":{},"errors":{},"steps":{list}}},"partial":{}}}"#,
-        services.more, steps.total, steps.errors, counts.partial
+        head,
+        r#"}},"services":{{"total":{},"top":["#,
+        services.total
     )
     .expect("a string takes writes");
-    out.into_bytes()
+    let mut out = head.into_bytes();
+    let steps = counts.steps;
+    let list = serde_json::to_string(&steps.steps).expect("steps serialize");
+    let tail = |more: bool| {
+        format!(
+            r#"],"more":{more}}},"histogram":{{"total":{},"errors":{},"steps":{list}}},"partial":{}}}"#,
+            steps.total, steps.errors, counts.partial
+        )
+    };
+    // `false` is the longest tail, so a cut reply ending in `true` always fits.
+    let limit = max_bytes.saturating_sub(tail(false).len());
+    let mut more = services.more;
+    for (i, (name, count)) in services.top.iter().enumerate() {
+        let mark = out.len();
+        if i > 0 {
+            out.push(b',');
+        }
+        let name = serde_json::to_string(name).expect("a name serializes");
+        let mut bounded = Bounded {
+            out: &mut out,
+            limit,
+        };
+        if write!(bounded, r#"{{"name":{name},"count":{count}}}"#).is_err() {
+            out.truncate(mark);
+            more = true;
+            break;
+        }
+    }
+    out.extend_from_slice(tail(more).as_bytes());
+    out
 }
 
 fn encode_capped<T>(
@@ -664,5 +688,22 @@ mod tests {
             sequence: 4,
         };
         assert_eq!(encode(Vec::new(), Some(next))["next_cursor"], "12.4");
+    }
+
+    #[test]
+    fn counts_drop_the_smallest_services_past_the_cap() {
+        let mut counts = FilterCounts::default();
+        counts.services.top = vec![("a".into(), 3), ("bb".into(), 2), ("c".into(), 1)];
+        let full = encode_counts(counts.clone(), usize::MAX);
+        assert_eq!(encode_counts(counts.clone(), full.len()), full);
+
+        let max = full.len() - 1;
+        let cut = encode_counts(counts, max);
+        assert!(cut.len() <= max, "{}", cut.len());
+        let expected = String::from_utf8(full)
+            .unwrap()
+            .replace(r#",{"name":"c","count":1}"#, "")
+            .replace(r#""more":false"#, r#""more":true"#);
+        assert_eq!(String::from_utf8(cut).unwrap(), expected);
     }
 }
