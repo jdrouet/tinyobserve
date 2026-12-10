@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+# Ramps OTLP ingest and API queries against a jailed tinyobserve to find where it breaks.
+# Usage: scripts/stress.sh [duration]. Knobs are in stress/README.md.
+set -euo pipefail
+
+K6=grafana/k6@sha256:3d8e5c7f1d53ec59408c2ffbd9943602a0985ffcbd4a2430ec00f3ffca89796e
+TOOLS=alpine:3.24
+IMAGE=tinyobserve:stress
+KNOBS='^(HOSTS|SERIES_PER_HOST|HOSTS_PER_REQUEST|LOGS_PER_REQUEST|LOG_SERVICES|METRICS_[A-Z_]+|LOGS_[A-Z_]+|QUERY_VUS|REQUEST_TIMEOUT)='
+
+STRESS_MEMORY="${STRESS_MEMORY:-1g}"
+STRESS_CPUS="${STRESS_CPUS:-2}"
+SAMPLE_INTERVAL=5
+TINY_CPUSET=""
+K6_CPUSET=""
+
+DURATION="${1:-10m}"
+cd "$(dirname "$0")/.."
+
+RUN="st-$(date -u +%Y%m%dT%H%M%SZ)"
+OUT="target/stress/$RUN"
+LABEL="tinyobserve.stress=$RUN"
+TINY="$RUN-tinyobserve"
+HELPER="$RUN-helper"
+K6C="$RUN-k6"
+TMP=""
+CGROUP=""
+INGEST=""
+API=""
+
+command -v docker >/dev/null || { echo "missing prerequisite: docker" >&2; exit 1; }
+command -v openssl >/dev/null || { echo "missing prerequisite: openssl" >&2; exit 1; }
+
+cleanup() {
+  trap - EXIT INT TERM
+  set +e
+  docker ps -aq --filter "label=$LABEL" | xargs docker rm -f -v >/dev/null 2>&1
+  docker network rm "$RUN" >/dev/null 2>&1
+  docker volume rm "$RUN-data" >/dev/null 2>&1
+  [ -n "$TMP" ] && rm -rf "$TMP"
+  return 0
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+write_config() {
+  INGEST="$(openssl rand -hex 32)"
+  API="$(openssl rand -hex 32)"
+  sed -e "s/replace-with-ingest-token/$INGEST/" -e "s/replace-with-api-token/$API/" \
+    deploy/config.container.toml > "$TMP/config.toml"
+  chmod 0644 "$TMP/config.toml"
+}
+
+# tinyobserve gets the first CPUs, k6 the rest, so the client never competes with the target.
+split_cpus() {
+  local ncpu need
+  ncpu="$(docker info --format '{{.NCPU}}')"
+  need="$(awk -v c="$STRESS_CPUS" 'BEGIN {n = int(c); if (n < c) n++; print n}')"
+  if [ "$need" -lt 1 ] || [ "$ncpu" -lt $((need + 1)) ]; then
+    echo "need at least $((need + 1)) host CPUs ($need for tinyobserve, 1 for k6), docker reports $ncpu" >&2
+    exit 1
+  fi
+  TINY_CPUSET="0-$((need - 1))"
+  K6_CPUSET="$need-$((ncpu - 1))"
+}
+
+start_tinyobserve() {
+  docker run -d --name "$TINY" --network "$RUN" --network-alias stress-tinyobserve \
+    --label "$LABEL" --memory="$STRESS_MEMORY" --memory-swap="$STRESS_MEMORY" --cpus="$STRESS_CPUS" --cpuset-cpus="$TINY_CPUSET" \
+    -v "$TMP/config.toml:/etc/tinyobserve/config.toml:ro" \
+    -v "$RUN-data:/var/lib/tinyobserve" "$IMAGE" >/dev/null
+}
+
+start_helper() {
+  docker run -d --name "$HELPER" --pid=host --cgroupns=host --network "$RUN" \
+    --label "$LABEL" "$TOOLS" sleep infinity >/dev/null
+}
+
+# Without a readable cgroup the CSV keeps the docker stats columns only and memory.peak is unavailable.
+resolve_cgroup() {
+  local pid id line dir
+  pid="$(docker inspect -f '{{.State.Pid}}' "$TINY")"
+  id="$(docker inspect -f '{{.Id}}' "$TINY")"
+  line="$(docker exec "$HELPER" sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null || true)"
+  for dir in "/sys/fs/cgroup$line" "/sys/fs/cgroup/docker/$id" "/sys/fs/cgroup/system.slice/docker-$id.scope"; do
+    if [ "$dir" != /sys/fs/cgroup ] && docker exec "$HELPER" test -r "$dir/memory.current"; then
+      CGROUP="$dir"
+      return 0
+    fi
+  done
+  echo "warning: cannot read the cgroup of $TINY, memory.peak is unavailable" >&2
+}
+
+cgroup_read() {
+  [ -n "$CGROUP" ] || return 0
+  docker exec "$HELPER" cat "$CGROUP/$1" 2>/dev/null || true
+}
+
+wait_ready() {
+  local i=0
+  until docker exec "$HELPER" wget -q -O /dev/null http://stress-tinyobserve:8080/; do
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || { echo "tinyobserve did not become ready" >&2; docker logs "$TINY" >&2; exit 1; }
+    sleep 1
+  done
+}
+
+write_run_info() {
+  {
+    echo "run: $RUN"
+    echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "commit: $(git rev-parse HEAD)"
+    echo "duration: $DURATION"
+    echo "memory: $STRESS_MEMORY"
+    echo "cpus: $STRESS_CPUS"
+    echo "tinyobserve cpuset: $TINY_CPUSET"
+    echo "k6 cpuset: $K6_CPUSET"
+    echo "cgroup: ${CGROUP:-unavailable}"
+    docker info --format 'NCPU: {{.NCPU}}
+MemTotal: {{.MemTotal}}
+KernelVersion: {{.KernelVersion}}'
+    echo "image: $K6"
+    env | grep -E "$KNOBS" || true
+  } > "$OUT/run.txt"
+}
+
+# The k6 container runs as the caller so it can write into the results directory.
+start_k6() {
+  local line args=(-e "DURATION=$DURATION")
+  while read -r line; do
+    args+=(-e "$line")
+  done < <(env | grep -E "$KNOBS" || true)
+  docker run -d --name "$K6C" --network "$RUN" --label "$LABEL" --user "$(id -u):$(id -g)" --cpuset-cpus="$K6_CPUSET" \
+    -v "$PWD/stress:/stress:ro" -v "$PWD/$OUT:/out" \
+    -e INGEST_URL=http://stress-tinyobserve:4318 -e API_URL=http://stress-tinyobserve:8080 \
+    -e "INGEST_TOKEN=$INGEST" -e "API_TOKEN=$API" "${args[@]}" \
+    "$K6" run --quiet --summary-export /out/summary.json --out csv=/out/k6-points.csv.gz /stress/k6.js >/dev/null
+}
+
+k6_running() {
+  [ "$(docker inspect -f '{{.State.Running}}' "$K6C")" = true ]
+}
+
+sample() {
+  local began=$SECONDS left stat cpu k6cpu
+  stat="$(docker stats --no-stream --format '{{.MemUsage}},{{.CPUPerc}}' "$TINY" 2>/dev/null || echo ',')"
+  cpu="$(cgroup_read cpu.stat | awk '$1 == "usage_usec" {u = $2} $1 == "nr_throttled" {t = $2} END {print u "," t}')"
+  k6cpu="$(docker stats --no-stream --format '{{.CPUPerc}}' "$K6C" 2>/dev/null || true)"
+  echo "$(date +%s),$(cgroup_read memory.current),$(cgroup_read memory.peak),$cpu,$stat,$k6cpu" >> "$OUT/samples.csv"
+  left=$((SAMPLE_INTERVAL - (SECONDS - began)))
+  [ "$left" -le 0 ] || sleep "$left"
+}
+
+sample_until_k6_exits() {
+  echo "epoch,memory_current,memory_peak,usage_usec,nr_throttled,docker_mem,docker_cpu,k6_cpu" > "$OUT/samples.csv"
+  while k6_running; do
+    sample
+  done
+}
+
+finish() {
+  local peak
+  peak="$(cgroup_read memory.peak)"
+  {
+    echo "memory_peak_bytes: ${peak:-unavailable}"
+    docker inspect -f 'tinyobserve: oom_killed={{.State.OOMKilled}} exit_code={{.State.ExitCode}} running={{.State.Running}} restarts={{.RestartCount}}' "$TINY"
+    echo "cgroup_oom_kill: $(cgroup_read memory.events | awk '$1 == "oom_kill" {print $2}')"
+    echo "cgroup_cpu_stat:"
+    cgroup_read cpu.stat
+  } > "$OUT/peak.txt"
+  docker logs "$K6C" > "$OUT/k6.log" 2>&1 || true
+  docker logs "$TINY" > "$OUT/tinyobserve.log" 2>&1 || true
+  cat "$OUT/peak.txt"
+  echo "k6 exit code: $(docker inspect -f '{{.State.ExitCode}}' "$K6C")"
+  echo "results: $OUT"
+}
+
+main() {
+  TMP="$(mktemp -d)"
+  mkdir -p "$OUT"
+  docker build -t "$IMAGE" .
+  split_cpus
+  write_config
+  docker network create --label "$LABEL" "$RUN" >/dev/null
+  docker volume create --label "$LABEL" "$RUN-data" >/dev/null
+  start_tinyobserve
+  start_helper
+  resolve_cgroup
+  wait_ready
+  docker pull -q "$K6" >/dev/null
+  write_run_info
+  start_k6
+  sample_until_k6_exits
+  finish
+}
+
+main
