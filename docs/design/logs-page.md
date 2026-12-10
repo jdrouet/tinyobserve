@@ -717,15 +717,15 @@ At 1280 x 800 unless stated.
 
 None blocking. For the PO, both left out of or added to the approved design for bytes or clarity:
 
-- The strip has no time labels, so "when" is read from a bar's position across the range in the toolbar. Appending the existing range text ("between 13:03 and 14:03 today", the empty-state helper `between`) to the summary would cost an estimated 50 to 100 B. A per-bar tooltip would work for the mouse only.
+- The strip has no time labels, so "when" is read from a bar's position across the range in the toolbar. Appending the existing range text ("between 13:03 and 14:03 today", the empty-state helper `between`) to the summary would cost an estimated 50 to 100 B. A per-bar tooltip would work for the mouse only. Resolved by #560: see Time span.
 - Buckets the read did not reach are marked with a grey block. If the PO prefers them empty, drop one rule and the `null` handling; the summary still says partial.
 
 ### Time span (#560)
 
-The summary ends with the span the bars cover, after a third " · ": "2,199 logs · 37 errors · 14:03–15:03". It replaces the first open question above; no labels under the bars.
+The summary ends with the span the bars cover, after a third " · ": "2,199 logs · 37 errors · 14:03–15:03". No labels under the bars.
 
 - Format: each end is `rowTime(date)` in its narrow form with the seconds and milliseconds cut (`.slice(0, -7)`), joined by an en dash (U+2013) with no spaces. One fixed form at every width: on wide screens the span does not take the rows' `YYYY-MM-DD` prefix.
-- Ends: the range start and end the counts request covered (ADR 0042 point 3), never the first and last log. Times are local, like the rows; the status line already names the time zone.
+- Ends: the range start and end the counts request covered (ADR 0042 point 3), never the first and last log. Times are local, like the rows.
 - Precision: minutes, cut, not rounded. Last 1 hour started at 14:03:27 reads "14:03–15:03". An error of under a minute at each end is accepted: it matches `between()` in the empty state, and Last 1 hour already draws one-minute bars.
 - Date: an end shows `MM-DD ` when its day is not today, as the rows do. A span that crosses midnight or lasts more than a day has its ends on different days, so at least one end shows its date.
 - Partial: the span is still the whole range, grey buckets included. It ends the counts part, before ". " and the partial sentence.
