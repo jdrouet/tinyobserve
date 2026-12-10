@@ -75,7 +75,7 @@
     countsFailed
       ? "Counts are not available."
       : counts
-        ? `${word(counts.histogram.total, "log")} · ${word(counts.histogram.errors, "error")}${counts.partial ? ". " + PARTIAL : ""}`
+        ? `${word(counts.histogram.total, "log")} · ${word(counts.histogram.errors, "error")} · ${counts.span}${counts.partial ? ". " + PARTIAL : ""}`
         : "Counting…",
   );
   const max = $derived(Math.max(1, ...(counts?.histogram.steps ?? []).map((b) => b?.[0] ?? 0)));
@@ -221,6 +221,10 @@
       if (!result || !fresh()) return;
       if (result.error) countsFailed = true;
       else {
+        const [a, b] = [body.start_unix_nano, body.end_unix_nano].map((n) => new Date(millis(n)));
+        const s = rowTime(a).slice(0, -7);
+        const d = s.length > 5;
+        result.data.span = s + "–" + rowTime(b, d).slice(d ? 5 : 0, -7);
         counts = result.data;
         services = counts.services.top;
       }
