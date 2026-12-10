@@ -1556,7 +1556,7 @@ const histogramReply = (steps, partial = false) => {
 const withSteps = (page, steps, partial) =>
   page.route("**/api/logs/counts", (route) => route.fulfill({ json: histogramReply(steps, partial) }));
 const grouped = (n) => n.toLocaleString("en-US");
-const spanned = (text) => new RegExp(`^${text} · (\\d{2}-\\d{2} )?\\d{2}:\\d{2}–(\\d{2}-\\d{2} )?\\d{2}:\\d{2}$`);
+const spanned = (pattern) => new RegExp(`^${pattern} · (\\d{2}-\\d{2} )?\\d{2}:\\d{2}–(\\d{2}-\\d{2} )?\\d{2}:\\d{2}$`);
 const toolbar = (page) => page.getByRole("heading", { name: "Logs", level: 1 }).locator("..");
 
 test("the strip summary names the logs and errors the severity rows count", async ({ page }) => {
