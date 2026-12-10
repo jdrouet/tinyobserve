@@ -1,0 +1,19 @@
+[package]
+name = "parquet-metrics-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Throwaway prototype: kept out of the tinyobserve workspace, its gate and its lockfile.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+arrow-array = "60.2"
+arrow-schema = "60.2"
+parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
+prost = "0.14"
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[profile.release]
+debug = false
