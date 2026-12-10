@@ -354,6 +354,7 @@ name = "parquet-metrics-prototype"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "parquet",
  "prost",
  "rusqlite",

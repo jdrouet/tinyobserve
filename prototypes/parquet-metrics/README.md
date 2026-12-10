@@ -31,18 +31,21 @@ is 5.9 MB. The same prototype on arrow's reader and writer was 14.4 MB.
 | | SQLite | Parquet |
 |---|---|---|
 | File | 2,020.6 MB | 71.5 MB (3.9 bytes per point) |
-| Convert | | 38 s, peak RSS 77 MiB |
+| Convert | | 62 s, peak RSS 36 MiB |
+
+Writing encodes 8,192 rows at a time into one in-memory column chunk per column, so a row group
+holds only compressed pages. Reading decodes 8,192 records at a time from each column.
 
 24-hour query, 60 s steps, results equal on both sides. Measured on a workstation with the whole
-SQLite file in page cache, so the SQLite times are a best case.
+SQLite file in page cache, so the SQLite times are a best case. Another load ran on the same
+machine during this run; earlier runs without it gave SQLite 2.4 s and 1.4 s on the first two rows.
 
 | Metric | Series | Points | SQLite | Parquet | Row groups read | Parquet peak RSS |
 |---|---|---|---|---|---|---|
-| http.server.request.duration | 614 | 1,338,020 | 2.441 s | 0.313 s | 11/148 | 56 MiB |
-| system.network.io | 254 | 995,328 | 1.444 s | 0.082 s | 9/148 | 17 MiB |
-| system.cpu.utilization | 48 | 272,800 | 0.403 s | 0.029 s | 3/148 | 17 MiB |
-| traefik_service_requests_total | 167 | 446,856 | 0.957 s | 0.071 s | 5/148 | 17 MiB |
-| tinyobserve.storage.size | 3 | 4,320 | 0.009 s | 0.017 s | 1/148 | 30 MiB |
+| http.server.request.duration | 614 | 1,338,020 | 4.153 s | 0.297 s | 11/148 | 11 MiB |
+| system.network.io | 254 | 995,328 | 2.242 s | 0.091 s | 9/148 | 7 MiB |
+| system.cpu.utilization | 48 | 272,800 | 0.632 s | 0.033 s | 3/148 | 8 MiB |
+| traefik_service_requests_total | 167 | 446,856 | 1.063 s | 0.046 s | 5/148 | 8 MiB |
+| tinyobserve.storage.size | 3 | 4,320 | 0.013 s | 0.015 s | 1/148 | 10 MiB |
 
-SQLite peaked at 6 MiB. The prototype buffers a whole row group when writing and reads whole column
-chunks, so its memory grows with the row group size; reading and writing in batches would bound it.
+SQLite peaked at 6 to 7 MiB.

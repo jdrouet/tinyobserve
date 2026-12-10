@@ -10,23 +10,32 @@
 use std::{collections::BTreeMap, env, fs::File, sync::Arc, time::Instant};
 
 use anyhow::{Result, bail, ensure};
+use bytes::Bytes;
 use parquet::{
     basic::{Compression, Encoding, ZstdLevel},
-    column::reader::get_typed_column_reader,
+    column::{
+        reader::{ColumnReaderImpl, get_typed_column_reader},
+        writer::{ColumnCloseResult, ColumnWriter, get_column_writer, get_typed_column_writer_mut},
+    },
     data_type::{ByteArray, ByteArrayType, DataType, DoubleType, Int32Type, Int64Type},
     file::{
-        properties::{EnabledStatistics, WriterProperties},
+        properties::{EnabledStatistics, WriterProperties, WriterPropertiesPtr},
         reader::{FileReader, RowGroupReader, SerializedFileReader},
         statistics::Statistics,
-        writer::{SerializedFileWriter, SerializedRowGroupWriter},
+        writer::{SerializedFileWriter, SerializedPageWriter, TrackedWrite},
     },
-    schema::{parser::parse_message_type, types::ColumnPath},
+    schema::{
+        parser::parse_message_type,
+        types::{ColumnPath, SchemaDescriptor},
+    },
 };
 use prost::Message;
-use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, Statement, types::ValueRef};
 
 const KIND_HISTOGRAM: i64 = 3;
 const ROW_GROUP_ROWS: usize = 131_072;
+// Rows held in memory at once, writing or reading; a row group holds only encoded pages.
+const BATCH_ROWS: usize = 8_192;
 
 // Column order matters: the reader addresses columns by the indexes below.
 const SCHEMA: &str = "message point {
@@ -92,7 +101,7 @@ fn open(db: &str) -> Result<Connection> {
     )?)
 }
 
-/// Values and levels of one column for the current row group.
+/// Values and levels of one column for the current batch.
 struct Col<T> {
     values: Vec<T>,
     def: Vec<i16>,
@@ -132,15 +141,10 @@ impl<T> Col<T> {
         }
     }
 
-    fn write<D: DataType<T = T>>(
-        &mut self,
-        rg: &mut SerializedRowGroupWriter<'_, File>,
-    ) -> Result<()> {
-        let mut col = rg.next_column()?.expect("schema and writer agree");
+    fn write<D: DataType<T = T>>(&mut self, writer: &mut ColumnWriter<'_>) -> Result<()> {
         let def = (!self.def.is_empty()).then_some(self.def.as_slice());
         let rep = (!self.rep.is_empty()).then_some(self.rep.as_slice());
-        col.typed::<D>().write_batch(&self.values, def, rep)?;
-        col.close()?;
+        get_typed_column_writer_mut::<D>(writer).write_batch(&self.values, def, rep)?;
         self.values.clear();
         self.def.clear();
         self.rep.clear();
@@ -149,7 +153,7 @@ impl<T> Col<T> {
 }
 
 #[derive(Default)]
-struct RowGroup {
+struct Batch {
     name: Col<ByteArray>,
     series: Col<i64>,
     time: Col<i64>,
@@ -164,50 +168,184 @@ struct RowGroup {
     h_counts: Col<i64>,
     h_bounds: Col<f64>,
     blob: Col<ByteArray>,
-    rows: usize,
 }
 
-impl RowGroup {
-    fn no_histogram(&mut self) {
-        self.h_count.opt(None);
-        self.h_sum.opt(None);
-        self.h_min.opt(None);
-        self.h_max.opt(None);
-        self.h_counts.list([]);
-        self.h_bounds.list([]);
+impl Batch {
+    #[allow(clippy::cast_possible_wrap)] // OTLP counts are stored as int64 and fit
+    fn push(&mut self, name: &ByteArray, kind: i64, row: &rusqlite::Row<'_>) -> Result<()> {
+        self.name.set(name.clone());
+        self.series.set(row.get(0)?);
+        self.time.set(row.get(1)?);
+        self.start_time.set(row.get(2)?);
+        self.flags.set(row.get(3)?);
+        match row.get_ref(4)? {
+            ValueRef::Blob(bytes) if kind == KIND_HISTOGRAM => {
+                let h = Histogram::decode(bytes)?;
+                self.int_value.opt(None);
+                self.real_value.opt(None);
+                self.h_count.opt(Some(h.count as i64));
+                self.h_sum.opt(h.sum);
+                self.h_min.opt(h.min);
+                self.h_max.opt(h.max);
+                self.h_counts
+                    .list(h.bucket_counts.into_iter().map(|c| c as i64));
+                self.h_bounds.list(h.explicit_bounds);
+                self.blob.opt(None);
+            }
+            value => {
+                let (int, real, blob) = match value {
+                    ValueRef::Integer(v) => (Some(v), None, None),
+                    ValueRef::Real(v) => (None, Some(v), None),
+                    ValueRef::Null => (None, None, None),
+                    ValueRef::Blob(b) => (None, None, Some(ByteArray::from(b.to_vec()))),
+                    ValueRef::Text(_) => bail!("text value"),
+                };
+                self.int_value.opt(int);
+                self.real_value.opt(real);
+                self.h_count.opt(None);
+                self.h_sum.opt(None);
+                self.h_min.opt(None);
+                self.h_max.opt(None);
+                self.h_counts.list([]);
+                self.h_bounds.list([]);
+                self.blob.opt(blob);
+            }
+        }
+        Ok(())
     }
 
-    fn flush(&mut self, file: &mut SerializedFileWriter<File>) -> Result<()> {
-        let mut rg = file.next_row_group()?;
-        self.name.write::<ByteArrayType>(&mut rg)?;
-        self.series.write::<Int64Type>(&mut rg)?;
-        self.time.write::<Int64Type>(&mut rg)?;
-        self.start_time.write::<Int64Type>(&mut rg)?;
-        self.flags.write::<Int32Type>(&mut rg)?;
-        self.int_value.write::<Int64Type>(&mut rg)?;
-        self.real_value.write::<DoubleType>(&mut rg)?;
-        self.h_count.write::<Int64Type>(&mut rg)?;
-        self.h_sum.write::<DoubleType>(&mut rg)?;
-        self.h_min.write::<DoubleType>(&mut rg)?;
-        self.h_max.write::<DoubleType>(&mut rg)?;
-        self.h_counts.write::<Int64Type>(&mut rg)?;
-        self.h_bounds.write::<DoubleType>(&mut rg)?;
-        self.blob.write::<ByteArrayType>(&mut rg)?;
-        rg.close()?;
-        self.rows = 0;
+    /// Encodes the batch into the row group's column writers, in schema order, and empties it.
+    fn write(&mut self, w: &mut [ColumnWriter<'_>]) -> Result<()> {
+        self.name.write::<ByteArrayType>(&mut w[0])?;
+        self.series.write::<Int64Type>(&mut w[1])?;
+        self.time.write::<Int64Type>(&mut w[2])?;
+        self.start_time.write::<Int64Type>(&mut w[3])?;
+        self.flags.write::<Int32Type>(&mut w[4])?;
+        self.int_value.write::<Int64Type>(&mut w[5])?;
+        self.real_value.write::<DoubleType>(&mut w[6])?;
+        self.h_count.write::<Int64Type>(&mut w[7])?;
+        self.h_sum.write::<DoubleType>(&mut w[8])?;
+        self.h_min.write::<DoubleType>(&mut w[9])?;
+        self.h_max.write::<DoubleType>(&mut w[10])?;
+        self.h_counts.write::<Int64Type>(&mut w[11])?;
+        self.h_bounds.write::<DoubleType>(&mut w[12])?;
+        self.blob.write::<ByteArrayType>(&mut w[13])?;
         Ok(())
     }
 }
 
-#[allow(clippy::cast_possible_wrap)] // OTLP counts are stored as int64 and fit
+/// Points in name, series and time order, handed out a batch at a time.
+struct Source<'c> {
+    stmt: Statement<'c>,
+    series: Vec<(i64, i64, ByteArray)>,
+    at: usize,
+    // Keyset position within the current series: (time, rowid) of the last row handed out.
+    after: (i64, i64),
+}
+
+impl<'c> Source<'c> {
+    fn new(conn: &'c Connection) -> Result<Self> {
+        // Name order keeps a metric's series in neighbouring row groups, so a query reads few.
+        let series = conn
+            .prepare("SELECT id, kind, name FROM series ORDER BY name, id")?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    ByteArray::from(r.get::<_, String>(2)?.as_str()),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let stmt = conn.prepare(
+            "SELECT series, time, start_time, flags, value, rowid FROM points
+             WHERE series = ?1 AND (time, rowid) > (?2, ?3) ORDER BY time, rowid LIMIT ?4",
+        )?;
+        Ok(Self {
+            stmt,
+            series,
+            at: 0,
+            after: (i64::MIN, i64::MIN),
+        })
+    }
+
+    /// Appends up to `max` rows to `batch`; returns how many, 0 at the end.
+    fn fill(&mut self, batch: &mut Batch, max: usize) -> Result<usize> {
+        let Self {
+            stmt,
+            series,
+            at,
+            after,
+        } = self;
+        let mut n = 0;
+        while n < max && *at < series.len() {
+            let (id, kind, name) = &series[*at];
+            let want = max - n;
+            let mut rows = stmt.query((id, after.0, after.1, i64::try_from(want)?))?;
+            let mut got = 0;
+            while let Some(row) = rows.next()? {
+                batch.push(name, *kind, row)?;
+                *after = (row.get(1)?, row.get(5)?);
+                got += 1;
+            }
+            n += got;
+            if got < want {
+                *at += 1;
+                *after = (i64::MIN, i64::MIN);
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Writes one row group, encoding batch by batch; returns its row count, 0 when the source is done.
+fn write_row_group(
+    file: &mut SerializedFileWriter<File>,
+    schema: &SchemaDescriptor,
+    props: &WriterPropertiesPtr,
+    source: &mut Source<'_>,
+    batch: &mut Batch,
+) -> Result<usize> {
+    let mut sinks: Vec<TrackedWrite<Vec<u8>>> = (0..schema.num_columns())
+        .map(|_| TrackedWrite::new(Vec::new()))
+        .collect();
+    let mut writers: Vec<ColumnWriter<'_>> = sinks
+        .iter_mut()
+        .zip(schema.columns())
+        .map(|(sink, descr)| {
+            get_column_writer(
+                descr.clone(),
+                props.clone(),
+                Box::new(SerializedPageWriter::new(sink)),
+            )
+        })
+        .collect();
+    let mut rows = 0;
+    while rows < ROW_GROUP_ROWS {
+        let n = source.fill(batch, BATCH_ROWS.min(ROW_GROUP_ROWS - rows))?;
+        if n == 0 {
+            break;
+        }
+        batch.write(&mut writers)?;
+        rows += n;
+    }
+    let closed: Vec<ColumnCloseResult> = writers
+        .into_iter()
+        .map(ColumnWriter::close)
+        .collect::<parquet::errors::Result<_>>()?;
+    if rows == 0 {
+        return Ok(0);
+    }
+    let mut rg = file.next_row_group()?;
+    for (sink, close) in sinks.into_iter().zip(closed) {
+        rg.append_column(&Bytes::from(sink.into_inner()?), close)?;
+    }
+    rg.close()?;
+    Ok(rows)
+}
+
 fn convert(db: &str, out: &str) -> Result<()> {
     let started = Instant::now();
     let conn = open(db)?;
-    // Name order keeps a metric's series in neighbouring row groups, so a query reads few of them.
-    let series: Vec<(i64, i64, String)> = conn
-        .prepare("SELECT id, kind, name FROM series ORDER BY name, id")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?;
 
     let mut props = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
@@ -220,63 +358,23 @@ fn convert(db: &str, out: &str) -> Result<()> {
     props = props
         .set_column_dictionary_enabled(ColumnPath::from("real_value"), false)
         .set_column_encoding(ColumnPath::from("real_value"), Encoding::BYTE_STREAM_SPLIT);
+    let props = Arc::new(props.build());
 
     let mut file = SerializedFileWriter::new(
         File::create(out)?,
         Arc::new(parse_message_type(SCHEMA)?),
-        Arc::new(props.build()),
+        props.clone(),
     )?;
-    let mut g = RowGroup::default();
-    let mut stmt = conn.prepare(
-        "SELECT series, time, start_time, flags, value FROM points WHERE series = ? ORDER BY time",
-    )?;
-    let mut total = 0u64;
-    for (id, kind, name) in series {
-        let name = ByteArray::from(name.as_str());
-        let mut rows = stmt.query([id])?;
-        while let Some(row) = rows.next()? {
-            g.name.set(name.clone());
-            g.series.set(row.get(0)?);
-            g.time.set(row.get(1)?);
-            g.start_time.set(row.get(2)?);
-            g.flags.set(row.get(3)?);
-            match row.get_ref(4)? {
-                ValueRef::Blob(bytes) if kind == KIND_HISTOGRAM => {
-                    let h = Histogram::decode(bytes)?;
-                    g.int_value.opt(None);
-                    g.real_value.opt(None);
-                    g.h_count.opt(Some(h.count as i64));
-                    g.h_sum.opt(h.sum);
-                    g.h_min.opt(h.min);
-                    g.h_max.opt(h.max);
-                    g.h_counts
-                        .list(h.bucket_counts.into_iter().map(|c| c as i64));
-                    g.h_bounds.list(h.explicit_bounds);
-                    g.blob.opt(None);
-                }
-                value => {
-                    let (int, real, blob) = match value {
-                        ValueRef::Integer(v) => (Some(v), None, None),
-                        ValueRef::Real(v) => (None, Some(v), None),
-                        ValueRef::Null => (None, None, None),
-                        ValueRef::Blob(b) => (None, None, Some(ByteArray::from(b.to_vec()))),
-                        ValueRef::Text(_) => bail!("text value in series {id}"),
-                    };
-                    g.int_value.opt(int);
-                    g.real_value.opt(real);
-                    g.no_histogram();
-                    g.blob.opt(blob);
-                }
-            }
-            g.rows += 1;
-            total += 1;
-            if g.rows == ROW_GROUP_ROWS {
-                g.flush(&mut file)?;
-            }
+    let schema = file.schema_descr().clone();
+    let mut source = Source::new(&conn)?;
+    let mut batch = Batch::default();
+    let mut total = 0;
+    loop {
+        let rows = write_row_group(&mut file, &schema, &props, &mut source, &mut batch)?;
+        if rows == 0 {
+            break;
         }
-    }
-    if g.rows > 0 {
-        g.flush(&mut file)?;
+        total += rows;
     }
     let meta = file.close()?;
     println!(
@@ -364,37 +462,60 @@ fn query_sqlite(conn: &Connection, ids: &[i64], start: i64, end: i64, step: i64)
     Ok(steps)
 }
 
-/// One column chunk read whole: its values, and its definition levels unless it is required.
-fn read_column<T: DataType>(
-    rg: &dyn RowGroupReader,
-    index: usize,
-    rows: usize,
-) -> Result<(Vec<T::T>, Vec<i16>)> {
-    let descr = rg.metadata().column(index).column_descr_ptr();
-    let mut reader = get_typed_column_reader::<T>(rg.get_column_reader(index)?);
-    let (mut values, mut def, mut rep) = (Vec::new(), Vec::new(), Vec::new());
-    let (read, _, _) = reader.read_records(
-        rows,
-        (descr.max_def_level() > 0).then_some(&mut def),
-        (descr.max_rep_level() > 0).then_some(&mut rep),
-        &mut values,
-    )?;
-    ensure!(read == rows, "column {index}: read {read} of {rows} rows");
-    Ok((values, def))
+/// A column chunk read a batch of records at a time.
+struct ColumnBatches<T: DataType> {
+    reader: ColumnReaderImpl<T>,
+    optional: bool,
+    repeated: bool,
+    values: Vec<T::T>,
+    def: Vec<i16>,
+    rep: Vec<i16>,
 }
 
-/// Expands an optional column to one entry per row.
-fn per_row<T: Copy>(values: &[T], def: &[i16]) -> Vec<Option<T>> {
-    let mut values = values.iter();
-    def.iter()
-        .map(|d| {
+impl<T: DataType> ColumnBatches<T> {
+    fn new(rg: &dyn RowGroupReader, index: usize) -> Result<Self> {
+        let descr = rg.metadata().column(index).column_descr_ptr();
+        Ok(Self {
+            reader: get_typed_column_reader::<T>(rg.get_column_reader(index)?),
+            optional: descr.max_def_level() > 0,
+            repeated: descr.max_rep_level() > 0,
+            values: Vec::new(),
+            def: Vec::new(),
+            rep: Vec::new(),
+        })
+    }
+
+    /// Replaces the buffers with the next `rows` records.
+    fn next(&mut self, rows: usize) -> Result<()> {
+        self.values.clear();
+        self.def.clear();
+        self.rep.clear();
+        let (read, _, _) = self.reader.read_records(
+            rows,
+            self.optional.then_some(&mut self.def),
+            self.repeated.then_some(&mut self.rep),
+            &mut self.values,
+        )?;
+        ensure!(read == rows, "read {read} of {rows} records");
+        Ok(())
+    }
+}
+
+impl<T: DataType> ColumnBatches<T>
+where
+    T::T: Copy,
+{
+    /// The value of each record of an optional, non-repeated column.
+    fn per_row(&self) -> impl Iterator<Item = Option<T::T>> + '_ {
+        let mut values = self.values.iter();
+        self.def.iter().map(move |d| {
             if *d == 1 {
                 values.next().copied()
             } else {
                 None
             }
         })
-        .collect()
+    }
 }
 
 fn int_stats(stats: Option<&Statistics>) -> Option<(i64, i64)> {
@@ -436,34 +557,41 @@ fn query_parquet(
             continue;
         }
         read += 1;
-        let rows = usize::try_from(rg_meta.num_rows())?;
         let rg = reader.get_row_group(i)?;
         let rg = rg.as_ref();
-        let (series, _) = read_column::<Int64Type>(rg, SERIES, rows)?;
-        let (time, _) = read_column::<Int64Type>(rg, TIME, rows)?;
-        let (ints, def) = read_column::<Int64Type>(rg, INT_VALUE, rows)?;
-        let ints = per_row(&ints, &def);
-        let (reals, def) = read_column::<DoubleType>(rg, REAL_VALUE, rows)?;
-        let reals = per_row(&reals, &def);
-        let (counts, def) = read_column::<Int64Type>(rg, H_COUNT, rows)?;
-        let counts = per_row(&counts, &def);
-        // Decode the buckets too, as a p95 query would.
-        let _buckets = read_column::<Int64Type>(rg, H_COUNTS, rows)?;
-        for row in 0..rows {
-            let t = time[row];
-            if t < start || t >= end || ids.binary_search(&series[row]).is_err() {
-                continue;
+        let mut series = ColumnBatches::<Int64Type>::new(rg, SERIES)?;
+        let mut time = ColumnBatches::<Int64Type>::new(rg, TIME)?;
+        let mut ints = ColumnBatches::<Int64Type>::new(rg, INT_VALUE)?;
+        let mut reals = ColumnBatches::<DoubleType>::new(rg, REAL_VALUE)?;
+        let mut counts = ColumnBatches::<Int64Type>::new(rg, H_COUNT)?;
+        // Decoded too, as a p95 query would.
+        let mut buckets = ColumnBatches::<Int64Type>::new(rg, H_COUNTS)?;
+        let mut left = usize::try_from(rg_meta.num_rows())?;
+        while left > 0 {
+            let n = left.min(BATCH_ROWS);
+            series.next(n)?;
+            time.next(n)?;
+            ints.next(n)?;
+            reals.next(n)?;
+            counts.next(n)?;
+            buckets.next(n)?;
+            left -= n;
+            let rows = series
+                .values
+                .iter()
+                .zip(&time.values)
+                .zip(ints.per_row().zip(reals.per_row()).zip(counts.per_row()));
+            for ((id, t), ((int, real), count)) in rows {
+                if *t < start || *t >= end || ids.binary_search(id).is_err() {
+                    continue;
+                }
+                let Some(value) = int.map(|v| v as f64).or(real).or(count.map(|v| v as f64)) else {
+                    continue;
+                };
+                let entry = steps.entry((t - start) / step).or_default();
+                entry.0 += 1;
+                entry.1 += value;
             }
-            let Some(value) = ints[row]
-                .map(|v| v as f64)
-                .or(reals[row])
-                .or(counts[row].map(|v| v as f64))
-            else {
-                continue;
-            };
-            let entry = steps.entry((t - start) / step).or_default();
-            entry.0 += 1;
-            entry.1 += value;
         }
     }
     Ok((steps, read, total))
