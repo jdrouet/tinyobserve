@@ -34,6 +34,25 @@ tests/mcp.spec.js runs the pinned MCP Inspector CLI from the `playwright` servic
 - To bump the Inspector or Ajv, change the exact versions in package.json and regenerate package-lock.json in the Playwright image.
 - config.toml declares four Monitors, none with a Connector, so list_monitors and the Alerts page have every state to show: `e2e-quiet` stays `ok`, `e2e-firing` goes `firing` at its first check, `e2e-silent` goes `no_data` within about 10 s, and `e2e-pending` has no Alert at all. The stack never produces a failed Notification or a grouped Alert, so tests/alerts-page.spec.js mocks those.
 
+## Run one spec or one test
+
+One spec file, in Firefox:
+
+    scripts/e2e.sh run --rm playwright sh -c "npm ci && npx playwright test tests/traces.spec.js --project=firefox"
+
+One test, by a part of its title:
+
+    scripts/e2e.sh run --rm playwright sh -c "npm ci && npx playwright test tests/pages.spec.js -g 'Sign in by clicking the button' --project=firefox"
+
+- `run` replaces the service command, so the command runs `npm ci` itself.
+- `run` builds tinyobserve if its image is missing, starts it and leaves it running.
+- The `seed` project runs first, except for `collector.spec.js`. On a running stack it finds the seeded data and seeds nothing. Once that data is more than 30 minutes old the seed fails: run `scripts/e2e.sh down`.
+- Use `--project=chromium` for Chromium.
+- `collector.spec.js` and `mcp.spec.js` are not run by the browser projects, so leave out `--project` for them. `collector.spec.js` also needs the Collector, which `run` does not start: run `scripts/e2e.sh up -d collector` first.
+- After an app change, run `scripts/e2e.sh build tinyobserve` and then `scripts/e2e.sh down`. A running tinyobserve keeps its old image until `down`. The next `run` starts the new image with an empty store.
+
+Clean up with `scripts/e2e.sh down --rmi local`, as above.
+
 ## Seeded tinyobserve on localhost
 
     scripts/localhost.sh
