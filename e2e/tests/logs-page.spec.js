@@ -1556,6 +1556,7 @@ const histogramReply = (steps, partial = false) => {
 const withSteps = (page, steps, partial) =>
   page.route("**/api/logs/counts", (route) => route.fulfill({ json: histogramReply(steps, partial) }));
 const grouped = (n) => n.toLocaleString("en-US");
+const spanned = (text) => new RegExp(`^${text} · (\\d{2}-\\d{2} )?\\d{2}:\\d{2}–(\\d{2}-\\d{2} )?\\d{2}:\\d{2}$`);
 const toolbar = (page) => page.getByRole("heading", { name: "Logs", level: 1 }).locator("..");
 
 test("the strip summary names the logs and errors the severity rows count", async ({ page }) => {
@@ -1563,19 +1564,19 @@ test("the strip summary names the logs and errors the severity rows count", asyn
   await hasCount(page, "any", "\\d.*");
   const [any, error] = [await number(level(page, "any")), await number(level(page, "error"))];
   expect(error).toBeGreaterThan(0);
-  await expect(strip(page)).toHaveAccessibleName(`${grouped(any)} logs · ${grouped(error)} errors`);
+  await expect(strip(page)).toHaveAccessibleName(spanned(`${grouped(any)} logs · ${grouped(error)} errors`));
 });
 
 test("the strip applies the minimum severity and the service", async ({ page }) => {
   await signIn(page, `/?${absolute()}&severity=error`);
   await hasCount(page, "error", "\\d.*");
   const error = await number(level(page, "error"));
-  await expect(strip(page)).toHaveAccessibleName(`${grouped(error)} logs · ${grouped(error)} errors`);
+  await expect(strip(page)).toHaveAccessibleName(spanned(`${grouped(error)} logs · ${grouped(error)} errors`));
 
   await page.goto(`/?${absolute()}&service=billing`);
   await expect(serviceRow(page, "billing")).toHaveAccessibleName(/ \d+$/);
   const billing = await number(serviceRow(page, "billing"));
-  await expect(strip(page)).toHaveAccessibleName(new RegExp(`^${grouped(billing)} logs · \\d+ errors?$`));
+  await expect(strip(page)).toHaveAccessibleName(spanned(`${grouped(billing)} logs · \\d+ errors?`));
 });
 
 test("the bars are hidden from the accessibility tree", async ({ page }) => {
@@ -1601,7 +1602,7 @@ test("the strip draws 60 bars for the last hour and 31 for 31 days", async ({ pa
 test("bar heights follow the largest bucket in steps of a sixteenth, and errors show red", async ({ page }) => {
   await withSteps(page, [[0, 0], [1, 1], [50, 0], [100, 100]]);
   await signIn(page, `/?${absolute()}`);
-  await expect(strip(page)).toHaveAccessibleName("151 logs · 101 errors");
+  await expect(strip(page)).toHaveAccessibleName(spanned("151 logs · 101 errors"));
   const found = await bars(strip(page));
   const red = await errorColour(page);
   expect(found.map((bar) => bar.height)).toEqual([0, 4, 32, 64]);
@@ -1612,20 +1613,49 @@ test("bar heights follow the largest bucket in steps of a sixteenth, and errors 
 test("one log and one error read in the singular", async ({ page }) => {
   await withSteps(page, [[1, 1]]);
   await signIn(page, `/?${absolute()}`);
-  await expect(strip(page)).toHaveAccessibleName("1 log · 1 error");
+  await expect(strip(page)).toHaveAccessibleName(spanned("1 log · 1 error"));
 });
 
-test("a partial strip shows minimums, the sentence, and grey blocks for the buckets not read", async ({ page }) => {
-  await withSteps(page, [null, null, [0, 0], [5, 2]], true);
-  await signIn(page, `/?${absolute()}`);
-  await expect(strip(page)).toHaveAccessibleName(
-    "≥ 5 logs · ≥ 2 errors. Counts stop after 50,000 logs or 32 MiB read, so they are minimums.",
-  );
-  const found = await bars(strip(page));
-  expect(found.map((bar) => bar.height)).toEqual([64, 64, 0, 64]);
-  const grey = await tokenColour(page, "--color-surface-strong");
-  expect([found[0].fill, found[1].fill]).toEqual([grey, grey]);
-  expect(found[3].fill).not.toBe(grey);
+test.describe("the strip span, in UTC at 2026-12-10 15:30:45", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-12-10T15:30:45Z")));
+  const day = "range=custom&from=2026-12-10T14:00&to=2026-12-10T15:00";
+
+  test("the strip summary ends with the span its bars cover, in the rows' time format", async ({ page }) => {
+    await withSteps(page, [[3, 1]]);
+    const spans = [
+      ["range=1h", "14:30–15:30"],
+      [day, "14:00–15:00"],
+      ["range=custom&from=2026-12-09T23:30&to=2026-12-10T00:30", "12-09 23:30–00:30"],
+      ["range=custom&from=2026-12-03T15:03&to=2026-12-10T15:03", "12-03 15:03–15:03"],
+      ["range=custom&from=2026-11-30T22:00&to=2026-12-01T02:00", "11-30 22:00–12-01 02:00"],
+    ];
+    await signIn(page, `/?${spans[0][0]}`);
+    for (const [query, span] of spans) {
+      if (query !== spans[0][0]) await page.goto(`/?${query}`);
+      await expect(strip(page)).toHaveAccessibleName(`3 logs · 1 error · ${span}`);
+    }
+  });
+
+  test("a partial strip shows minimums, the sentence, and grey blocks for the buckets not read", async ({ page }) => {
+    await withSteps(page, [null, null, [0, 0], [5, 2]], true);
+    await signIn(page, `/?${day}`);
+    await expect(strip(page)).toHaveAccessibleName(
+      "≥ 5 logs · ≥ 2 errors · 14:00–15:00. Counts stop after 50,000 logs or 32 MiB read, so they are minimums.",
+    );
+    const found = await bars(strip(page));
+    expect(found.map((bar) => bar.height)).toEqual([64, 64, 0, 64]);
+    const grey = await tokenColour(page, "--color-surface-strong");
+    expect([found[0].fill, found[1].fill]).toEqual([grey, grey]);
+    expect(found[3].fill).not.toBe(grey);
+  });
+
+  test("the span comes from the counted range even when the search fails", async ({ page }) => {
+    await page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+    await withSteps(page, [[3, 1]]);
+    await signIn(page, `/?${day}`);
+    await expect(strip(page)).toHaveAccessibleName("3 logs · 1 error · 14:00–15:00");
+  });
 });
 
 test("a failed counts request leaves the strip saying so and the rows alone", async ({ page }) => {
@@ -1666,7 +1696,7 @@ test("a new search shows Counting… and clears the bars until the counts return
 
 test("no matching logs gives 0 logs · 0 errors and bars with nothing drawn", async ({ page }) => {
   await signIn(page, `/?${absolute()}&text=e2e-no-such-message`);
-  await expect(strip(page)).toHaveAccessibleName("0 logs · 0 errors");
+  await expect(strip(page)).toHaveAccessibleName(spanned("0 logs · 0 errors"));
   await expect(page.getByRole("heading", { name: "No logs found" })).toBeVisible();
   const found = await bars(strip(page));
   expect(found.length).toBeGreaterThan(0);
