@@ -1,4 +1,5 @@
-//! Prototype: a closed metrics day file rewritten as Parquet, read without a query engine.
+//! Prototype: a closed metrics day file rewritten as Parquet, read without a query engine and
+//! without arrow, through the `parquet` crate's column readers and writers.
 //!
 //!   convert <day.sqlite> <day.parquet>
 //!   query   <day.sqlite> <day.parquet> <metric name> [step seconds]
@@ -9,31 +10,48 @@
 use std::{collections::BTreeMap, env, fs::File, sync::Arc, time::Instant};
 
 use anyhow::{Result, bail, ensure};
-use arrow_array::{
-    Array, ArrayRef, Float64Array, Int64Array, ListArray, RecordBatch, UInt64Array,
-    builder::{
-        BinaryBuilder, Float64Builder, Int32Builder, Int64Builder, ListBuilder, StringBuilder,
-        UInt64Builder,
-    },
-    cast::AsArray,
-    types::{Float64Type, Int64Type, UInt64Type},
-};
-use arrow_schema::{DataType, Field, Schema};
 use parquet::{
-    arrow::{ArrowWriter, ProjectionMask, arrow_reader::ParquetRecordBatchReaderBuilder},
     basic::{Compression, Encoding, ZstdLevel},
+    column::reader::get_typed_column_reader,
+    data_type::{ByteArray, ByteArrayType, DataType, DoubleType, Int32Type, Int64Type},
     file::{
         properties::{EnabledStatistics, WriterProperties},
+        reader::{FileReader, RowGroupReader, SerializedFileReader},
         statistics::Statistics,
+        writer::{SerializedFileWriter, SerializedRowGroupWriter},
     },
-    schema::types::ColumnPath,
+    schema::{parser::parse_message_type, types::ColumnPath},
 };
 use prost::Message;
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 
 const KIND_HISTOGRAM: i64 = 3;
 const ROW_GROUP_ROWS: usize = 131_072;
-const BATCH_ROWS: usize = 8_192;
+
+// Column order matters: the reader addresses columns by the indexes below.
+const SCHEMA: &str = "message point {
+    required binary name (STRING);
+    required int64 series;
+    required int64 time;
+    required int64 start_time;
+    required int32 flags;
+    optional int64 int_value;
+    optional double real_value;
+    optional int64 h_count;
+    optional double h_sum;
+    optional double h_min;
+    optional double h_max;
+    repeated int64 h_counts;
+    repeated double h_bounds;
+    optional binary blob;
+}";
+const NAME: usize = 0;
+const SERIES: usize = 1;
+const TIME: usize = 2;
+const INT_VALUE: usize = 5;
+const REAL_VALUE: usize = 6;
+const H_COUNT: usize = 7;
+const H_COUNTS: usize = 11;
 
 // Same tags as the SQLite adapter's stored histogram.
 #[derive(Clone, PartialEq, Message)]
@@ -74,103 +92,114 @@ fn open(db: &str) -> Result<Connection> {
     )?)
 }
 
-fn schema() -> Arc<Schema> {
-    let list = |t: DataType| DataType::List(Arc::new(Field::new("item", t, false)));
-    Arc::new(Schema::new(vec![
-        Field::new("name", DataType::Utf8, false),
-        Field::new("series", DataType::Int64, false),
-        Field::new("time", DataType::Int64, false),
-        Field::new("start_time", DataType::Int64, false),
-        Field::new("flags", DataType::Int32, false),
-        Field::new("int_value", DataType::Int64, true),
-        Field::new("real_value", DataType::Float64, true),
-        Field::new("h_count", DataType::UInt64, true),
-        Field::new("h_sum", DataType::Float64, true),
-        Field::new("h_min", DataType::Float64, true),
-        Field::new("h_max", DataType::Float64, true),
-        Field::new("h_counts", list(DataType::UInt64), true),
-        Field::new("h_bounds", list(DataType::Float64), true),
-        // Summaries, kept as the adapter stores them.
-        Field::new("blob", DataType::Binary, true),
-    ]))
+/// Values and levels of one column for the current row group.
+struct Col<T> {
+    values: Vec<T>,
+    def: Vec<i16>,
+    rep: Vec<i16>,
 }
 
-struct Builders {
-    name: StringBuilder,
-    series: Int64Builder,
-    time: Int64Builder,
-    start_time: Int64Builder,
-    flags: Int32Builder,
-    int_value: Int64Builder,
-    real_value: Float64Builder,
-    h_count: UInt64Builder,
-    h_sum: Float64Builder,
-    h_min: Float64Builder,
-    h_max: Float64Builder,
-    h_counts: ListBuilder<UInt64Builder>,
-    h_bounds: ListBuilder<Float64Builder>,
-    blob: BinaryBuilder,
-    len: usize,
-}
-
-impl Builders {
-    fn new() -> Self {
-        let item = |f: &Field| f.clone();
-        let schema = schema();
-        let inner = |name: &str| match schema.field_with_name(name).unwrap().data_type() {
-            DataType::List(f) => item(f),
-            _ => unreachable!(),
-        };
+impl<T> Default for Col<T> {
+    fn default() -> Self {
         Self {
-            name: StringBuilder::new(),
-            series: Int64Builder::new(),
-            time: Int64Builder::new(),
-            start_time: Int64Builder::new(),
-            flags: Int32Builder::new(),
-            int_value: Int64Builder::new(),
-            real_value: Float64Builder::new(),
-            h_count: UInt64Builder::new(),
-            h_sum: Float64Builder::new(),
-            h_min: Float64Builder::new(),
-            h_max: Float64Builder::new(),
-            h_counts: ListBuilder::new(UInt64Builder::new()).with_field(inner("h_counts")),
-            h_bounds: ListBuilder::new(Float64Builder::new()).with_field(inner("h_bounds")),
-            blob: BinaryBuilder::new(),
-            len: 0,
+            values: Vec::new(),
+            def: Vec::new(),
+            rep: Vec::new(),
+        }
+    }
+}
+
+impl<T> Col<T> {
+    fn set(&mut self, value: T) {
+        self.values.push(value);
+    }
+
+    fn opt(&mut self, value: Option<T>) {
+        self.def.push(i16::from(value.is_some()));
+        self.values.extend(value);
+    }
+
+    fn list(&mut self, values: impl IntoIterator<Item = T>) {
+        let before = self.values.len();
+        self.values.extend(values);
+        let n = self.values.len() - before;
+        self.rep.push(0);
+        if n == 0 {
+            self.def.push(0);
+        } else {
+            self.def.extend(std::iter::repeat_n(1, n));
+            self.rep.extend(std::iter::repeat_n(1, n - 1));
         }
     }
 
-    fn histogram_nulls(&mut self) {
-        self.h_count.append_null();
-        self.h_sum.append_null();
-        self.h_min.append_null();
-        self.h_max.append_null();
-        self.h_counts.append_null();
-        self.h_bounds.append_null();
-    }
-
-    fn finish(&mut self) -> Result<RecordBatch> {
-        self.len = 0;
-        let columns: Vec<ArrayRef> = vec![
-            Arc::new(self.name.finish()),
-            Arc::new(self.series.finish()),
-            Arc::new(self.time.finish()),
-            Arc::new(self.start_time.finish()),
-            Arc::new(self.flags.finish()),
-            Arc::new(self.int_value.finish()),
-            Arc::new(self.real_value.finish()),
-            Arc::new(self.h_count.finish()),
-            Arc::new(self.h_sum.finish()),
-            Arc::new(self.h_min.finish()),
-            Arc::new(self.h_max.finish()),
-            Arc::new(self.h_counts.finish()),
-            Arc::new(self.h_bounds.finish()),
-            Arc::new(self.blob.finish()),
-        ];
-        Ok(RecordBatch::try_new(schema(), columns)?)
+    fn write<D: DataType<T = T>>(
+        &mut self,
+        rg: &mut SerializedRowGroupWriter<'_, File>,
+    ) -> Result<()> {
+        let mut col = rg.next_column()?.expect("schema and writer agree");
+        let def = (!self.def.is_empty()).then_some(self.def.as_slice());
+        let rep = (!self.rep.is_empty()).then_some(self.rep.as_slice());
+        col.typed::<D>().write_batch(&self.values, def, rep)?;
+        col.close()?;
+        self.values.clear();
+        self.def.clear();
+        self.rep.clear();
+        Ok(())
     }
 }
 
+#[derive(Default)]
+struct RowGroup {
+    name: Col<ByteArray>,
+    series: Col<i64>,
+    time: Col<i64>,
+    start_time: Col<i64>,
+    flags: Col<i32>,
+    int_value: Col<i64>,
+    real_value: Col<f64>,
+    h_count: Col<i64>,
+    h_sum: Col<f64>,
+    h_min: Col<f64>,
+    h_max: Col<f64>,
+    h_counts: Col<i64>,
+    h_bounds: Col<f64>,
+    blob: Col<ByteArray>,
+    rows: usize,
+}
+
+impl RowGroup {
+    fn no_histogram(&mut self) {
+        self.h_count.opt(None);
+        self.h_sum.opt(None);
+        self.h_min.opt(None);
+        self.h_max.opt(None);
+        self.h_counts.list([]);
+        self.h_bounds.list([]);
+    }
+
+    fn flush(&mut self, file: &mut SerializedFileWriter<File>) -> Result<()> {
+        let mut rg = file.next_row_group()?;
+        self.name.write::<ByteArrayType>(&mut rg)?;
+        self.series.write::<Int64Type>(&mut rg)?;
+        self.time.write::<Int64Type>(&mut rg)?;
+        self.start_time.write::<Int64Type>(&mut rg)?;
+        self.flags.write::<Int32Type>(&mut rg)?;
+        self.int_value.write::<Int64Type>(&mut rg)?;
+        self.real_value.write::<DoubleType>(&mut rg)?;
+        self.h_count.write::<Int64Type>(&mut rg)?;
+        self.h_sum.write::<DoubleType>(&mut rg)?;
+        self.h_min.write::<DoubleType>(&mut rg)?;
+        self.h_max.write::<DoubleType>(&mut rg)?;
+        self.h_counts.write::<Int64Type>(&mut rg)?;
+        self.h_bounds.write::<DoubleType>(&mut rg)?;
+        self.blob.write::<ByteArrayType>(&mut rg)?;
+        rg.close()?;
+        self.rows = 0;
+        Ok(())
+    }
+}
+
+#[allow(clippy::cast_possible_wrap)] // OTLP counts are stored as int64 and fit
 fn convert(db: &str, out: &str) -> Result<()> {
     let started = Instant::now();
     let conn = open(db)?;
@@ -180,87 +209,76 @@ fn convert(db: &str, out: &str) -> Result<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
 
-    let delta = |b: parquet::file::properties::WriterPropertiesBuilder, col: &str| {
-        b.set_column_dictionary_enabled(ColumnPath::from(col), false)
-            .set_column_encoding(ColumnPath::from(col), Encoding::DELTA_BINARY_PACKED)
-    };
     let mut props = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
-        .set_max_row_group_row_count(Some(ROW_GROUP_ROWS))
         .set_statistics_enabled(EnabledStatistics::Page);
     for col in ["series", "time", "start_time", "int_value"] {
-        props = delta(props, col);
+        props = props
+            .set_column_dictionary_enabled(ColumnPath::from(col), false)
+            .set_column_encoding(ColumnPath::from(col), Encoding::DELTA_BINARY_PACKED);
     }
     props = props
         .set_column_dictionary_enabled(ColumnPath::from("real_value"), false)
         .set_column_encoding(ColumnPath::from("real_value"), Encoding::BYTE_STREAM_SPLIT);
 
-    let mut writer = ArrowWriter::try_new(File::create(out)?, schema(), Some(props.build()))?;
-    let mut b = Builders::new();
+    let mut file = SerializedFileWriter::new(
+        File::create(out)?,
+        Arc::new(parse_message_type(SCHEMA)?),
+        Arc::new(props.build()),
+    )?;
+    let mut g = RowGroup::default();
     let mut stmt = conn.prepare(
         "SELECT series, time, start_time, flags, value FROM points WHERE series = ? ORDER BY time",
     )?;
     let mut total = 0u64;
     for (id, kind, name) in series {
+        let name = ByteArray::from(name.as_str());
         let mut rows = stmt.query([id])?;
         while let Some(row) = rows.next()? {
-            b.name.append_value(&name);
-            b.series.append_value(row.get(0)?);
-            b.time.append_value(row.get(1)?);
-            b.start_time.append_value(row.get(2)?);
-            b.flags.append_value(row.get(3)?);
+            g.name.set(name.clone());
+            g.series.set(row.get(0)?);
+            g.time.set(row.get(1)?);
+            g.start_time.set(row.get(2)?);
+            g.flags.set(row.get(3)?);
             match row.get_ref(4)? {
-                ValueRef::Integer(v) => {
-                    b.int_value.append_value(v);
-                    b.real_value.append_null();
-                    b.histogram_nulls();
-                    b.blob.append_null();
-                }
-                ValueRef::Real(v) => {
-                    b.int_value.append_null();
-                    b.real_value.append_value(v);
-                    b.histogram_nulls();
-                    b.blob.append_null();
-                }
-                ValueRef::Null => {
-                    b.int_value.append_null();
-                    b.real_value.append_null();
-                    b.histogram_nulls();
-                    b.blob.append_null();
-                }
                 ValueRef::Blob(bytes) if kind == KIND_HISTOGRAM => {
                     let h = Histogram::decode(bytes)?;
-                    b.int_value.append_null();
-                    b.real_value.append_null();
-                    b.h_count.append_value(h.count);
-                    b.h_sum.append_option(h.sum);
-                    b.h_min.append_option(h.min);
-                    b.h_max.append_option(h.max);
-                    b.h_counts
-                        .append_value(h.bucket_counts.into_iter().map(Some));
-                    b.h_bounds
-                        .append_value(h.explicit_bounds.into_iter().map(Some));
-                    b.blob.append_null();
+                    g.int_value.opt(None);
+                    g.real_value.opt(None);
+                    g.h_count.opt(Some(h.count as i64));
+                    g.h_sum.opt(h.sum);
+                    g.h_min.opt(h.min);
+                    g.h_max.opt(h.max);
+                    g.h_counts
+                        .list(h.bucket_counts.into_iter().map(|c| c as i64));
+                    g.h_bounds.list(h.explicit_bounds);
+                    g.blob.opt(None);
                 }
-                ValueRef::Blob(bytes) => {
-                    b.int_value.append_null();
-                    b.real_value.append_null();
-                    b.histogram_nulls();
-                    b.blob.append_value(bytes);
+                value => {
+                    let (int, real, blob) = match value {
+                        ValueRef::Integer(v) => (Some(v), None, None),
+                        ValueRef::Real(v) => (None, Some(v), None),
+                        ValueRef::Null => (None, None, None),
+                        ValueRef::Blob(b) => (None, None, Some(ByteArray::from(b.to_vec()))),
+                        ValueRef::Text(_) => bail!("text value in series {id}"),
+                    };
+                    g.int_value.opt(int);
+                    g.real_value.opt(real);
+                    g.no_histogram();
+                    g.blob.opt(blob);
                 }
-                ValueRef::Text(_) => bail!("text value in series {id}"),
             }
-            b.len += 1;
+            g.rows += 1;
             total += 1;
-            if b.len == BATCH_ROWS {
-                writer.write(&b.finish()?)?;
+            if g.rows == ROW_GROUP_ROWS {
+                g.flush(&mut file)?;
             }
         }
     }
-    if b.len > 0 {
-        writer.write(&b.finish()?)?;
+    if g.rows > 0 {
+        g.flush(&mut file)?;
     }
-    let meta = writer.close()?;
+    let meta = file.close()?;
     println!(
         "converted {total} points into {} row groups in {:.1}s, peak RSS {} MiB",
         meta.num_row_groups(),
@@ -321,6 +339,7 @@ fn same(a: &Steps, b: &Steps) -> bool {
         })
 }
 
+#[allow(clippy::cast_precision_loss)] // aggregation is approximate by nature
 fn query_sqlite(conn: &Connection, ids: &[i64], start: i64, end: i64, step: i64) -> Result<Steps> {
     let mut steps = Steps::new();
     let mut stmt =
@@ -345,6 +364,39 @@ fn query_sqlite(conn: &Connection, ids: &[i64], start: i64, end: i64, step: i64)
     Ok(steps)
 }
 
+/// One column chunk read whole: its values, and its definition levels unless it is required.
+fn read_column<T: DataType>(
+    rg: &dyn RowGroupReader,
+    index: usize,
+    rows: usize,
+) -> Result<(Vec<T::T>, Vec<i16>)> {
+    let descr = rg.metadata().column(index).column_descr_ptr();
+    let mut reader = get_typed_column_reader::<T>(rg.get_column_reader(index)?);
+    let (mut values, mut def, mut rep) = (Vec::new(), Vec::new(), Vec::new());
+    let (read, _, _) = reader.read_records(
+        rows,
+        (descr.max_def_level() > 0).then_some(&mut def),
+        (descr.max_rep_level() > 0).then_some(&mut rep),
+        &mut values,
+    )?;
+    ensure!(read == rows, "column {index}: read {read} of {rows} rows");
+    Ok((values, def))
+}
+
+/// Expands an optional column to one entry per row.
+fn per_row<T: Copy>(values: &[T], def: &[i16]) -> Vec<Option<T>> {
+    let mut values = values.iter();
+    def.iter()
+        .map(|d| {
+            if *d == 1 {
+                values.next().copied()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn int_stats(stats: Option<&Statistics>) -> Option<(i64, i64)> {
     match stats? {
         Statistics::Int64(s) => Some((*s.min_opt()?, *s.max_opt()?)),
@@ -352,6 +404,7 @@ fn int_stats(stats: Option<&Statistics>) -> Option<(i64, i64)> {
     }
 }
 
+#[allow(clippy::cast_precision_loss)] // aggregation is approximate by nature
 fn query_parquet(
     path: &str,
     name: &str,
@@ -360,62 +413,52 @@ fn query_parquet(
     end: i64,
     step: i64,
 ) -> Result<(Steps, usize, usize)> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
-    let meta = builder.metadata().clone();
+    let reader = SerializedFileReader::new(File::open(path)?)?;
+    let meta = reader.metadata();
     let total = meta.num_row_groups();
-    // Row-group pruning from the series and time column statistics.
-    let groups: Vec<usize> = (0..total)
-        .filter(|&i| {
-            let rg = meta.row_group(i);
-            let time = int_stats(rg.column(2).statistics());
-            // Rows are sorted by name, so the name range prunes; hashed series ids do not.
-            let series_hit = match rg.column(0).statistics() {
-                Some(Statistics::ByteArray(s)) => match (s.min_opt(), s.max_opt()) {
-                    (Some(lo), Some(hi)) => {
-                        lo.data() <= name.as_bytes() && name.as_bytes() <= hi.data()
-                    }
-                    _ => true,
-                },
-                _ => true,
-            };
-            let time_hit = time.is_none_or(|(lo, hi)| lo < end && hi >= start);
-            series_hit && time_hit
-        })
-        .collect();
-    let read = groups.len();
-    let mask = ProjectionMask::roots(
-        builder.parquet_schema(),
-        [1, 2, 5, 6, 7, 11], // series, time, int_value, real_value, h_count, h_counts
-    );
-    let reader = builder
-        .with_row_groups(groups)
-        .with_projection(mask)
-        .with_batch_size(BATCH_ROWS)
-        .build()?;
-
     let mut steps = Steps::new();
-    for batch in reader {
-        let batch = batch?;
-        let series = batch.column(0).as_primitive::<Int64Type>();
-        let time = batch.column(1).as_primitive::<Int64Type>();
-        let ints: &Int64Array = batch.column(2).as_primitive::<Int64Type>();
-        let reals: &Float64Array = batch.column(3).as_primitive::<Float64Type>();
-        let counts: &UInt64Array = batch.column(4).as_primitive::<UInt64Type>();
-        // Touch the buckets so the comparison includes decoding them, as a p95 query would.
-        let buckets: &ListArray = batch.column(5).as_list::<i32>();
-        let _ = buckets.values().len();
-        for row in 0..batch.num_rows() {
-            let t = time.value(row);
-            if t < start || t >= end || ids.binary_search(&series.value(row)).is_err() {
+    let mut read = 0;
+    for i in 0..total {
+        let rg_meta = meta.row_group(i);
+        // Rows are sorted by name, so the name range prunes; hashed series ids do not.
+        let name_hit = match rg_meta.column(NAME).statistics() {
+            Some(Statistics::ByteArray(s)) => match (s.min_opt(), s.max_opt()) {
+                (Some(lo), Some(hi)) => {
+                    lo.data() <= name.as_bytes() && name.as_bytes() <= hi.data()
+                }
+                _ => true,
+            },
+            _ => true,
+        };
+        let time_hit = int_stats(rg_meta.column(TIME).statistics())
+            .is_none_or(|(lo, hi)| lo < end && hi >= start);
+        if !(name_hit && time_hit) {
+            continue;
+        }
+        read += 1;
+        let rows = usize::try_from(rg_meta.num_rows())?;
+        let rg = reader.get_row_group(i)?;
+        let rg = rg.as_ref();
+        let (series, _) = read_column::<Int64Type>(rg, SERIES, rows)?;
+        let (time, _) = read_column::<Int64Type>(rg, TIME, rows)?;
+        let (ints, def) = read_column::<Int64Type>(rg, INT_VALUE, rows)?;
+        let ints = per_row(&ints, &def);
+        let (reals, def) = read_column::<DoubleType>(rg, REAL_VALUE, rows)?;
+        let reals = per_row(&reals, &def);
+        let (counts, def) = read_column::<Int64Type>(rg, H_COUNT, rows)?;
+        let counts = per_row(&counts, &def);
+        // Decode the buckets too, as a p95 query would.
+        let _buckets = read_column::<Int64Type>(rg, H_COUNTS, rows)?;
+        for row in 0..rows {
+            let t = time[row];
+            if t < start || t >= end || ids.binary_search(&series[row]).is_err() {
                 continue;
             }
-            let value = if ints.is_valid(row) {
-                ints.value(row) as f64
-            } else if reals.is_valid(row) {
-                reals.value(row)
-            } else if counts.is_valid(row) {
-                counts.value(row) as f64
-            } else {
+            let Some(value) = ints[row]
+                .map(|v| v as f64)
+                .or(reals[row])
+                .or(counts[row].map(|v| v as f64))
+            else {
                 continue;
             };
             let entry = steps.entry((t - start) / step).or_default();

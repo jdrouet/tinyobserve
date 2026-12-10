@@ -1,7 +1,8 @@
 # Parquet metrics prototype
 
 Throwaway. Answers one question: is a closed metrics day file smaller and faster to query as
-Parquet, read with the `parquet` crate and no query engine? Not part of the workspace or the gate.
+Parquet, read with the `parquet` crate's column readers and writers, with no query engine and no
+arrow? Not part of the workspace or the gate.
 
 ```
 cargo run --release -- convert <day.sqlite> <day.parquet>
@@ -19,22 +20,29 @@ zstd 3, page statistics. `series`, `time`, `start_time` and `int_value` use delt
 bucket counts and bounds. Summaries keep the adapter's blob. A dictionary-encoded `name` column lets
 a query skip row groups by name: series ids are hashes, so their statistics prune nothing.
 
+## Dependencies
+
+`parquet` 60.2 with `default-features = false` and only `zstd`: 32 crates including itself, among
+them chrono, half, num-bigint, twox-hash and zstd-sys. The release binary, with rusqlite and prost,
+is 5.9 MB. The same prototype on arrow's reader and writer was 14.4 MB.
+
 ## Results, 2026-12-09 from oracle1 (19,298,130 points)
 
 | | SQLite | Parquet |
 |---|---|---|
-| File | 2,020.6 MB | 71.4 MB (3.9 bytes per point) |
-| Convert | | 38 s, peak RSS 36 MiB |
+| File | 2,020.6 MB | 71.5 MB (3.9 bytes per point) |
+| Convert | | 38 s, peak RSS 77 MiB |
 
 24-hour query, 60 s steps, results equal on both sides. Measured on a workstation with the whole
 SQLite file in page cache, so the SQLite times are a best case.
 
-| Metric | Series | Points | SQLite | Parquet | Row groups read |
-|---|---|---|---|---|---|
-| http.server.request.duration | 614 | 1,338,020 | 2.598 s | 0.394 s | 11/148 |
-| system.network.io | 254 | 995,328 | 1.440 s | 0.061 s | 9/148 |
-| system.cpu.utilization | 48 | 272,800 | 0.407 s | 0.021 s | 3/148 |
-| traefik_service_requests_total | 167 | 446,856 | 0.639 s | 0.034 s | 5/148 |
-| tinyobserve.storage.size | 3 | 4,320 | 0.010 s | 0.013 s | 1/148 |
+| Metric | Series | Points | SQLite | Parquet | Row groups read | Parquet peak RSS |
+|---|---|---|---|---|---|---|
+| http.server.request.duration | 614 | 1,338,020 | 2.441 s | 0.313 s | 11/148 | 56 MiB |
+| system.network.io | 254 | 995,328 | 1.444 s | 0.082 s | 9/148 | 17 MiB |
+| system.cpu.utilization | 48 | 272,800 | 0.403 s | 0.029 s | 3/148 | 17 MiB |
+| traefik_service_requests_total | 167 | 446,856 | 0.957 s | 0.071 s | 5/148 | 17 MiB |
+| tinyobserve.storage.size | 3 | 4,320 | 0.009 s | 0.017 s | 1/148 | 30 MiB |
 
-Peak RSS stayed at 15 MiB or less on both sides.
+SQLite peaked at 6 MiB. The prototype buffers a whole row group when writing and reads whole column
+chunks, so its memory grows with the row group size; reading and writing in batches would bound it.
