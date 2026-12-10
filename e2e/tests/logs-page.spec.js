@@ -1695,6 +1695,64 @@ test("a new search shows Counting… and clears the bars until the counts return
   expect((await bars(strip(page))).length).toBeGreaterThan(0);
 });
 
+test("a counts reply read after a new search replaced its search changes nothing", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    const read = Response.prototype.text;
+    let reply;
+    window.fired = false;
+    window.fetch = function (input) {
+      const sent = send.apply(this, arguments);
+      if (!String(input).endsWith("/api/logs/counts") || !window.armed) return sent;
+      window.armed = false;
+      return sent.then((response) => (reply = response));
+    };
+    // Starts a new search two microtasks after the body is read: after request() last checked, before the page resumes.
+    Response.prototype.text = function () {
+      const body = read.call(this);
+      if (this !== reply) return body;
+      return body.then((value) => {
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            window.fired = true;
+            [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Search").click();
+          }),
+        );
+        return value;
+      });
+    };
+  });
+  await signIn(page, `/?${absolute()}`);
+  await hasCount(page, "any", "\\d.*");
+  await summarised(page);
+  await expect(serviceRow(page, "checkout")).toHaveAccessibleName(/ \d+$/);
+  await page.waitForLoadState("networkidle");
+  // The armed search's counts continue; the counts of the search that replaces it are held.
+  let calls = 0;
+  let open;
+  const held = new Promise((done) => (open = done));
+  await page.route("**/api/logs/counts", async (route) => {
+    if (++calls < 2) return route.continue();
+    await held;
+    await route.fulfill({ json: countsReply() });
+  });
+  try {
+    await page.evaluate(() => (window.armed = true));
+    await search(page).click();
+    await waitFor(page, () => window.fired);
+    await expect.poll(() => calls, { timeout: 5000 }).toBe(2);
+    await frames(page);
+    await expect(serviceRow(page, "checkout")).toHaveAccessibleName("checkout");
+    await expect(anyService(page)).toHaveAccessibleName("Any service");
+    for (const word of WORDS) await hasCount(page, word, "");
+    await expect(strip(page)).toHaveAccessibleName("Counting…");
+  } finally {
+    open();
+  }
+  await hasCount(page, "any", "1,234");
+  await expect(strip(page)).toHaveAccessibleName(spanned("1,234 logs · 12 errors"));
+});
+
 test("no matching logs gives 0 logs · 0 errors and bars with nothing drawn", async ({ page }) => {
   await signIn(page, `/?${absolute()}&text=e2e-no-such-message`);
   await expect(strip(page)).toHaveAccessibleName(spanned("0 logs · 0 errors"));
