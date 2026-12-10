@@ -48,19 +48,34 @@ async function fillAndWatch(page) {
       () => true,
       () => false,
     );
-  return { posted };
+  const replied = page
+    .waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/session")
+    .then(
+      (r) => r.status(),
+      () => null,
+    );
+  return { posted, replied };
+}
+
+// A page opened before the reply arrives aborts the sign-in request, so the
+// helpers return only once the session is set.
+async function awaitReply(page, { posted, replied }, notSent) {
+  const status = await within(5000, replied, null);
+  if (status === 204) return;
+  if (status !== null) throw new Error("SIGN-IN REFUSED " + status);
+  const sent = await within(0, posted, false);
+  throw new Error((sent ? "SIGN-IN NOT ANSWERED " : notSent + " ") + JSON.stringify(await snapshot(page)));
 }
 
 // Firefox drops a press that arrives while the page's event handling is
 // suppressed (#379). This helper only needs a session, so it submits without a
 // mouse press; the click path has its own test.
 export async function submitSignIn(page) {
-  const { posted } = await fillAndWatch(page);
+  const watch = await fillAndWatch(page);
   const button = page.getByRole("button", { name: "Sign in" });
   await expect(button).toBeEnabled();
   await button.dispatchEvent("click");
-  if (await within(5000, posted, false)) return;
-  throw new Error("SIGN-IN NOT SUBMITTED " + JSON.stringify(await snapshot(page)));
+  await awaitReply(page, watch, "SIGN-IN NOT SUBMITTED");
 }
 
 export async function signIn(page, path) {
@@ -88,8 +103,7 @@ export async function clickSignIn(page, path) {
     }
   });
   await page.goto(path);
-  const { posted } = await fillAndWatch(page);
+  const watch = await fillAndWatch(page);
   await page.getByRole("button", { name: "Sign in" }).click();
-  if (await within(5000, posted, false)) return;
-  throw new Error("LOST CLICK " + JSON.stringify(await snapshot(page)));
+  await awaitReply(page, watch, "LOST CLICK");
 }
