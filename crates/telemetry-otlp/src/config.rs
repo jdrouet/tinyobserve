@@ -11,6 +11,8 @@ pub struct Config {
     pub tokens: Vec<String>,
     #[serde(default = "default_read_timeout_secs")]
     pub read_timeout_secs: u64,
+    #[serde(default = "default_max_in_flight")]
+    pub max_in_flight: usize,
 }
 
 impl std::fmt::Debug for Config {
@@ -19,11 +21,13 @@ impl std::fmt::Debug for Config {
             listen,
             tokens,
             read_timeout_secs,
+            max_in_flight,
         } = self;
         f.debug_struct("Config")
             .field("listen", listen)
             .field("tokens", &tinyobserve_telemetry::Redacted(tokens))
             .field("read_timeout_secs", read_timeout_secs)
+            .field("max_in_flight", max_in_flight)
             .finish()
     }
 }
@@ -36,6 +40,8 @@ pub enum ConfigError {
     EmptyToken,
     #[error("ingest.read_timeout_secs must be at least 1")]
     ZeroReadTimeout,
+    #[error("ingest.max_in_flight must be at least 1")]
+    ZeroMaxInFlight,
 }
 
 fn default_listen() -> SocketAddr {
@@ -46,6 +52,10 @@ fn default_read_timeout_secs() -> u64 {
     10
 }
 
+fn default_max_in_flight() -> usize {
+    4
+}
+
 impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         tinyobserve_telemetry::validate_tokens(&self.tokens).map_err(|err| match err {
@@ -54,6 +64,9 @@ impl Config {
         })?;
         if self.read_timeout_secs == 0 {
             return Err(ConfigError::ZeroReadTimeout);
+        }
+        if self.max_in_flight == 0 {
+            return Err(ConfigError::ZeroMaxInFlight);
         }
         Ok(())
     }
@@ -74,6 +87,7 @@ mod tests {
             listen: default_listen(),
             tokens: tokens.iter().map(|token| (*token).to_owned()).collect(),
             read_timeout_secs: default_read_timeout_secs(),
+            max_in_flight: default_max_in_flight(),
         }
     }
 

@@ -379,6 +379,7 @@ mod tests {
         assert_eq!(config.ingest.listen, "127.0.0.1:4318".parse().unwrap());
         assert_eq!(config.storage.data_dir, PathBuf::from("/data"));
         assert_eq!(config.ingest.read_timeout_secs, 10);
+        assert_eq!(config.ingest.max_in_flight, 4);
     }
 
     #[test]
@@ -386,6 +387,12 @@ mod tests {
         let text =
             "[ingest]\ntokens = [\"a\"]\nread_timeout_secs = 0\n[storage]\ndata_dir = \"/d\"";
         assert!(parse_err(text).contains("at least 1"));
+    }
+
+    #[test]
+    fn zero_max_in_flight_is_refused() {
+        let text = "[ingest]\ntokens = [\"a\"]\nmax_in_flight = 0\n[storage]\ndata_dir = \"/d\"";
+        assert!(parse_err(text).contains("max_in_flight must be at least 1"));
     }
 
     #[test]

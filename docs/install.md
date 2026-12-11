@@ -568,7 +568,7 @@ curl -s -X POST http://127.0.0.1:8080/api/metrics/query \
 - The first values of every metric above appear about 1 minute after the start, then one set every minute. Up to 1 minute of counts is lost when the process crashes or is killed.
 - Nothing is written while the disk is above its cap. The totals catch up at the first write after space is freed.
 - Every refused attempt counts, including a batch that the collector sends again. A set-aside record counts only when its batch is not refused.
-- Batches refused before ingest are not counted: bad or missing token, wrong path or method, wrong content type, body too large or not decodable, read timeout, and too many requests in flight.
+- Batches refused before ingest are not counted: bad or missing token, wrong path or method, wrong content type, body too large or not decodable, and read timeout. Too many requests in flight is counted as `busy`.
 
 ## 7. Change the config or the memory limit
 

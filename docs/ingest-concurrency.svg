@@ -1,0 +1,297 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="1080" font-family="sans-serif" font-size="11">
+<rect width="660" height="1080" fill="white"/>
+<rect x="10" y="1062" width="10" height="10" fill="#2a6fdb"/>
+<text x="24" y="1071">8 metric + 8 log req/s offered</text>
+<rect x="200" y="1062" width="10" height="10" fill="#d9480f"/>
+<text x="214" y="1071">20 metric + 20 log req/s offered</text>
+<text x="56" y="18" font-weight="bold">Accepted metric points/s</text>
+<line x1="56" y1="176" x2="314" y2="176" stroke="#888"/>
+<line x1="56" y1="30" x2="56" y2="176" stroke="#888"/>
+<text x="52" y="180.0" text-anchor="end">0</text>
+<text x="52" y="113.6" text-anchor="end">1093</text>
+<text x="52" y="47.3" text-anchor="end">2186</text>
+<text x="56.0" y="190" text-anchor="middle">1</text>
+<text x="107.6" y="190" text-anchor="middle">2</text>
+<text x="159.2" y="190" text-anchor="middle">4</text>
+<text x="210.8" y="190" text-anchor="middle">8</text>
+<text x="262.4" y="190" text-anchor="middle">16</text>
+<text x="314.0" y="190" text-anchor="middle">32</text>
+<text x="185.0" y="204" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="56.0,111.5 107.6,108.1 159.2,105.1 210.8,104.3 262.4,103.4 314.0,105.0" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="56.0" cy="111.5" r="3" fill="#2a6fdb"/>
+<circle cx="107.6" cy="108.1" r="3" fill="#2a6fdb"/>
+<circle cx="159.2" cy="105.1" r="3" fill="#2a6fdb"/>
+<circle cx="210.8" cy="104.3" r="3" fill="#2a6fdb"/>
+<circle cx="262.4" cy="103.4" r="3" fill="#2a6fdb"/>
+<circle cx="314.0" cy="105.0" r="3" fill="#2a6fdb"/>
+<polyline points="56.0,75.3 107.6,65.8 159.2,98.5 210.8,126.3 262.4,43.3 314.0,55.8" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="56.0" cy="75.3" r="3" fill="#d9480f"/>
+<circle cx="107.6" cy="65.8" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="132.3" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="64.7" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="126.6" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="126.0" r="3" fill="#d9480f"/>
+<circle cx="262.4" cy="43.3" r="3" fill="#d9480f"/>
+<circle cx="314.0" cy="55.8" r="3" fill="#d9480f"/>
+<text x="386" y="18" font-weight="bold">Accepted log records/s</text>
+<line x1="386" y1="176" x2="644" y2="176" stroke="#888"/>
+<line x1="386" y1="30" x2="386" y2="176" stroke="#888"/>
+<text x="382" y="180.0" text-anchor="end">0</text>
+<text x="382" y="113.6" text-anchor="end">1968</text>
+<text x="382" y="47.3" text-anchor="end">3936</text>
+<text x="386.0" y="190" text-anchor="middle">1</text>
+<text x="437.6" y="190" text-anchor="middle">2</text>
+<text x="489.2" y="190" text-anchor="middle">4</text>
+<text x="540.8" y="190" text-anchor="middle">8</text>
+<text x="592.4" y="190" text-anchor="middle">16</text>
+<text x="644.0" y="190" text-anchor="middle">32</text>
+<text x="515.0" y="204" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="386.0,134.9 437.6,100.9 489.2,97.3 540.8,96.6 592.4,96.4 644.0,99.4" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="386.0" cy="134.9" r="3" fill="#2a6fdb"/>
+<circle cx="437.6" cy="100.9" r="3" fill="#2a6fdb"/>
+<circle cx="489.2" cy="97.3" r="3" fill="#2a6fdb"/>
+<circle cx="540.8" cy="96.6" r="3" fill="#2a6fdb"/>
+<circle cx="592.4" cy="96.4" r="3" fill="#2a6fdb"/>
+<circle cx="644.0" cy="99.4" r="3" fill="#2a6fdb"/>
+<polyline points="386.0,99.3 437.6,60.9 489.2,94.5 540.8,144.1 592.4,67.2 644.0,61.0" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="386.0" cy="99.3" r="3" fill="#d9480f"/>
+<circle cx="437.6" cy="60.9" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="145.7" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="43.3" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="144.8" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="143.5" r="3" fill="#d9480f"/>
+<circle cx="592.4" cy="67.2" r="3" fill="#d9480f"/>
+<circle cx="644.0" cy="61.0" r="3" fill="#d9480f"/>
+<text x="56" y="228" font-weight="bold">Accepted p95 latency, metrics (ms)</text>
+<line x1="56" y1="386" x2="314" y2="386" stroke="#888"/>
+<line x1="56" y1="240" x2="56" y2="386" stroke="#888"/>
+<text x="52" y="390.0" text-anchor="end">0</text>
+<text x="52" y="323.6" text-anchor="end">509</text>
+<text x="52" y="257.3" text-anchor="end">1018</text>
+<text x="56.0" y="400" text-anchor="middle">1</text>
+<text x="107.6" y="400" text-anchor="middle">2</text>
+<text x="159.2" y="400" text-anchor="middle">4</text>
+<text x="210.8" y="400" text-anchor="middle">8</text>
+<text x="262.4" y="400" text-anchor="middle">16</text>
+<text x="314.0" y="400" text-anchor="middle">32</text>
+<text x="185.0" y="414" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="56.0,367.9 107.6,362.4 159.2,355.9 210.8,357.7 262.4,357.3 314.0,347.4" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="56.0" cy="367.9" r="3" fill="#2a6fdb"/>
+<circle cx="107.6" cy="362.4" r="3" fill="#2a6fdb"/>
+<circle cx="159.2" cy="355.9" r="3" fill="#2a6fdb"/>
+<circle cx="210.8" cy="357.7" r="3" fill="#2a6fdb"/>
+<circle cx="262.4" cy="357.3" r="3" fill="#2a6fdb"/>
+<circle cx="314.0" cy="347.4" r="3" fill="#2a6fdb"/>
+<polyline points="56.0,367.2 107.6,353.8 159.2,302.0 210.8,256.1 262.4,323.8 314.0,325.1" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="56.0" cy="367.2" r="3" fill="#d9480f"/>
+<circle cx="107.6" cy="353.8" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="336.8" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="267.2" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="258.9" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="253.3" r="3" fill="#d9480f"/>
+<circle cx="262.4" cy="323.8" r="3" fill="#d9480f"/>
+<circle cx="314.0" cy="325.1" r="3" fill="#d9480f"/>
+<text x="386" y="228" font-weight="bold">Accepted p95 latency, logs (ms)</text>
+<line x1="386" y1="386" x2="644" y2="386" stroke="#888"/>
+<line x1="386" y1="240" x2="386" y2="386" stroke="#888"/>
+<text x="382" y="390.0" text-anchor="end">0</text>
+<text x="382" y="323.6" text-anchor="end">511</text>
+<text x="382" y="257.3" text-anchor="end">1022</text>
+<text x="386.0" y="400" text-anchor="middle">1</text>
+<text x="437.6" y="400" text-anchor="middle">2</text>
+<text x="489.2" y="400" text-anchor="middle">4</text>
+<text x="540.8" y="400" text-anchor="middle">8</text>
+<text x="592.4" y="400" text-anchor="middle">16</text>
+<text x="644.0" y="400" text-anchor="middle">32</text>
+<text x="515.0" y="414" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="386.0,369.0 437.6,362.2 489.2,353.9 540.8,357.8 592.4,356.6 644.0,349.6" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="386.0" cy="369.0" r="3" fill="#2a6fdb"/>
+<circle cx="437.6" cy="362.2" r="3" fill="#2a6fdb"/>
+<circle cx="489.2" cy="353.9" r="3" fill="#2a6fdb"/>
+<circle cx="540.8" cy="357.8" r="3" fill="#2a6fdb"/>
+<circle cx="592.4" cy="356.6" r="3" fill="#2a6fdb"/>
+<circle cx="644.0" cy="349.6" r="3" fill="#2a6fdb"/>
+<polyline points="386.0,361.2 437.6,359.9 489.2,303.3 540.8,256.3 592.4,330.7 644.0,329.1" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="386.0" cy="361.2" r="3" fill="#d9480f"/>
+<circle cx="437.6" cy="359.9" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="336.3" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="270.3" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="259.4" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="253.3" r="3" fill="#d9480f"/>
+<circle cx="592.4" cy="330.7" r="3" fill="#d9480f"/>
+<circle cx="644.0" cy="329.1" r="3" fill="#d9480f"/>
+<text x="56" y="438" font-weight="bold">Requests refused, metrics (%)</text>
+<line x1="56" y1="596" x2="314" y2="596" stroke="#888"/>
+<line x1="56" y1="450" x2="56" y2="596" stroke="#888"/>
+<text x="52" y="600.0" text-anchor="end">0</text>
+<text x="52" y="533.6" text-anchor="end">38</text>
+<text x="52" y="467.3" text-anchor="end">76</text>
+<text x="56.0" y="610" text-anchor="middle">1</text>
+<text x="107.6" y="610" text-anchor="middle">2</text>
+<text x="159.2" y="610" text-anchor="middle">4</text>
+<text x="210.8" y="610" text-anchor="middle">8</text>
+<text x="262.4" y="610" text-anchor="middle">16</text>
+<text x="314.0" y="610" text-anchor="middle">32</text>
+<text x="185.0" y="624" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="56.0,575.4 107.6,583.8 159.2,590.4 210.8,592.9 262.4,595.5 314.0,591.3" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="56.0" cy="575.4" r="3" fill="#2a6fdb"/>
+<circle cx="107.6" cy="583.8" r="3" fill="#2a6fdb"/>
+<circle cx="159.2" cy="590.4" r="3" fill="#2a6fdb"/>
+<circle cx="210.8" cy="592.9" r="3" fill="#2a6fdb"/>
+<circle cx="262.4" cy="595.5" r="3" fill="#2a6fdb"/>
+<circle cx="314.0" cy="591.3" r="3" fill="#2a6fdb"/>
+<polyline points="56.0,518.5 107.6,527.2 159.2,496.2 210.8,469.3 262.4,549.4 314.0,537.0" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="56.0" cy="518.5" r="3" fill="#d9480f"/>
+<circle cx="107.6" cy="527.2" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="529.1" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="463.3" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="469.9" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="468.7" r="3" fill="#d9480f"/>
+<circle cx="262.4" cy="549.4" r="3" fill="#d9480f"/>
+<circle cx="314.0" cy="537.0" r="3" fill="#d9480f"/>
+<text x="386" y="438" font-weight="bold">Requests refused, logs (%)</text>
+<line x1="386" y1="596" x2="644" y2="596" stroke="#888"/>
+<line x1="386" y1="450" x2="386" y2="596" stroke="#888"/>
+<text x="382" y="600.0" text-anchor="end">0</text>
+<text x="382" y="533.6" text-anchor="end">42</text>
+<text x="382" y="467.3" text-anchor="end">85</text>
+<text x="386.0" y="610" text-anchor="middle">1</text>
+<text x="437.6" y="610" text-anchor="middle">2</text>
+<text x="489.2" y="610" text-anchor="middle">4</text>
+<text x="540.8" y="610" text-anchor="middle">8</text>
+<text x="592.4" y="610" text-anchor="middle">16</text>
+<text x="644.0" y="610" text-anchor="middle">32</text>
+<text x="515.0" y="624" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="386.0,519.0 437.6,584.6 489.2,591.0 540.8,592.6 592.4,593.7 644.0,587.6" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="386.0" cy="519.0" r="3" fill="#2a6fdb"/>
+<circle cx="437.6" cy="584.6" r="3" fill="#2a6fdb"/>
+<circle cx="489.2" cy="591.0" r="3" fill="#2a6fdb"/>
+<circle cx="540.8" cy="592.6" r="3" fill="#2a6fdb"/>
+<circle cx="592.4" cy="593.7" r="3" fill="#2a6fdb"/>
+<circle cx="644.0" cy="587.6" r="3" fill="#2a6fdb"/>
+<polyline points="386.0,499.3 437.6,528.9 489.2,503.2 540.8,464.6 592.4,524.3 644.0,528.9" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="386.0" cy="499.3" r="3" fill="#d9480f"/>
+<circle cx="437.6" cy="528.9" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="543.2" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="463.3" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="465.0" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="464.2" r="3" fill="#d9480f"/>
+<circle cx="592.4" cy="524.3" r="3" fill="#d9480f"/>
+<circle cx="644.0" cy="528.9" r="3" fill="#d9480f"/>
+<text x="56" y="648" font-weight="bold">Refused at the cap, before reading (busy)</text>
+<line x1="56" y1="806" x2="314" y2="806" stroke="#888"/>
+<line x1="56" y1="660" x2="56" y2="806" stroke="#888"/>
+<text x="52" y="810.0" text-anchor="end">0</text>
+<text x="52" y="743.6" text-anchor="end">2874</text>
+<text x="52" y="677.3" text-anchor="end">5747</text>
+<text x="56.0" y="820" text-anchor="middle">1</text>
+<text x="107.6" y="820" text-anchor="middle">2</text>
+<text x="159.2" y="820" text-anchor="middle">4</text>
+<text x="210.8" y="820" text-anchor="middle">8</text>
+<text x="262.4" y="820" text-anchor="middle">16</text>
+<text x="314.0" y="820" text-anchor="middle">32</text>
+<text x="185.0" y="834" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="56.0,786.1 107.6,801.1 159.2,803.9 210.8,806.0 262.4,806.0 314.0,806.0" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="56.0" cy="786.1" r="3" fill="#2a6fdb"/>
+<circle cx="107.6" cy="801.1" r="3" fill="#2a6fdb"/>
+<circle cx="159.2" cy="803.9" r="3" fill="#2a6fdb"/>
+<circle cx="210.8" cy="806.0" r="3" fill="#2a6fdb"/>
+<circle cx="262.4" cy="806.0" r="3" fill="#2a6fdb"/>
+<circle cx="314.0" cy="806.0" r="3" fill="#2a6fdb"/>
+<polyline points="56.0,723.2 107.6,742.7 159.2,713.1 210.8,805.9 262.4,806.0 314.0,806.0" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="56.0" cy="723.2" r="3" fill="#d9480f"/>
+<circle cx="107.6" cy="742.7" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="752.9" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="673.3" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="805.9" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="805.9" r="3" fill="#d9480f"/>
+<circle cx="262.4" cy="806.0" r="3" fill="#d9480f"/>
+<circle cx="314.0" cy="806.0" r="3" fill="#d9480f"/>
+<text x="386" y="648" font-weight="bold">Refused by a full writer queue, after decoding</text>
+<line x1="386" y1="806" x2="644" y2="806" stroke="#888"/>
+<line x1="386" y1="660" x2="386" y2="806" stroke="#888"/>
+<text x="382" y="810.0" text-anchor="end">0</text>
+<text x="382" y="743.6" text-anchor="end">2848</text>
+<text x="382" y="677.3" text-anchor="end">5696</text>
+<text x="386.0" y="820" text-anchor="middle">1</text>
+<text x="437.6" y="820" text-anchor="middle">2</text>
+<text x="489.2" y="820" text-anchor="middle">4</text>
+<text x="540.8" y="820" text-anchor="middle">8</text>
+<text x="592.4" y="820" text-anchor="middle">16</text>
+<text x="644.0" y="820" text-anchor="middle">32</text>
+<text x="515.0" y="834" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="386.0,806.0 437.6,806.0 489.2,806.0 540.8,804.6 592.4,805.1 644.0,803.6" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="386.0" cy="806.0" r="3" fill="#2a6fdb"/>
+<circle cx="437.6" cy="806.0" r="3" fill="#2a6fdb"/>
+<circle cx="489.2" cy="806.0" r="3" fill="#2a6fdb"/>
+<circle cx="540.8" cy="804.6" r="3" fill="#2a6fdb"/>
+<circle cx="592.4" cy="805.1" r="3" fill="#2a6fdb"/>
+<circle cx="644.0" cy="803.6" r="3" fill="#2a6fdb"/>
+<polyline points="386.0,806.0 437.6,806.0 489.2,806.0 540.8,675.6 592.4,750.2 644.0,748.4" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="386.0" cy="806.0" r="3" fill="#d9480f"/>
+<circle cx="437.6" cy="806.0" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="806.0" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="806.0" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="677.9" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="673.3" r="3" fill="#d9480f"/>
+<circle cx="592.4" cy="750.2" r="3" fill="#d9480f"/>
+<circle cx="644.0" cy="748.4" r="3" fill="#d9480f"/>
+<text x="56" y="858" font-weight="bold">Memory peak (MiB, limit 256)</text>
+<line x1="56" y1="1016" x2="314" y2="1016" stroke="#888"/>
+<line x1="56" y1="870" x2="56" y2="1016" stroke="#888"/>
+<text x="52" y="1020.0" text-anchor="end">0</text>
+<text x="52" y="953.6" text-anchor="end">86</text>
+<text x="52" y="887.3" text-anchor="end">172</text>
+<text x="56.0" y="1030" text-anchor="middle">1</text>
+<text x="107.6" y="1030" text-anchor="middle">2</text>
+<text x="159.2" y="1030" text-anchor="middle">4</text>
+<text x="210.8" y="1030" text-anchor="middle">8</text>
+<text x="262.4" y="1030" text-anchor="middle">16</text>
+<text x="314.0" y="1030" text-anchor="middle">32</text>
+<text x="185.0" y="1044" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="56.0,956.4 107.6,947.6 159.2,927.4 210.8,928.1 262.4,933.9 314.0,956.8" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="56.0" cy="956.4" r="3" fill="#2a6fdb"/>
+<circle cx="107.6" cy="947.6" r="3" fill="#2a6fdb"/>
+<circle cx="159.2" cy="927.4" r="3" fill="#2a6fdb"/>
+<circle cx="210.8" cy="928.1" r="3" fill="#2a6fdb"/>
+<circle cx="262.4" cy="933.9" r="3" fill="#2a6fdb"/>
+<circle cx="314.0" cy="956.8" r="3" fill="#2a6fdb"/>
+<polyline points="56.0,945.2 107.6,883.3 159.2,955.8 210.8,962.9 262.4,936.8 314.0,927.2" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="56.0" cy="945.2" r="3" fill="#d9480f"/>
+<circle cx="107.6" cy="883.3" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="970.9" r="3" fill="#d9480f"/>
+<circle cx="159.2" cy="940.8" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="968.4" r="3" fill="#d9480f"/>
+<circle cx="210.8" cy="957.3" r="3" fill="#d9480f"/>
+<circle cx="262.4" cy="936.8" r="3" fill="#d9480f"/>
+<circle cx="314.0" cy="927.2" r="3" fill="#d9480f"/>
+<text x="386" y="858" font-weight="bold">CPU used and stolen by the hypervisor (cores)</text>
+<line x1="386" y1="1016" x2="644" y2="1016" stroke="#888"/>
+<line x1="386" y1="870" x2="386" y2="1016" stroke="#888"/>
+<text x="382" y="1020.0" text-anchor="end">0.0</text>
+<text x="382" y="953.6" text-anchor="end">0.6</text>
+<text x="382" y="887.3" text-anchor="end">1.3</text>
+<text x="386.0" y="1030" text-anchor="middle">1</text>
+<text x="437.6" y="1030" text-anchor="middle">2</text>
+<text x="489.2" y="1030" text-anchor="middle">4</text>
+<text x="540.8" y="1030" text-anchor="middle">8</text>
+<text x="592.4" y="1030" text-anchor="middle">16</text>
+<text x="644.0" y="1030" text-anchor="middle">32</text>
+<text x="515.0" y="1044" text-anchor="middle" fill="#555">max_in_flight</text>
+<polyline points="386.0,967.5 437.6,964.4 489.2,961.2 540.8,963.3 592.4,961.2 644.0,961.2" fill="none" stroke="#2a6fdb" stroke-width="2"/>
+<circle cx="386.0" cy="967.5" r="3" fill="#2a6fdb"/>
+<circle cx="437.6" cy="964.4" r="3" fill="#2a6fdb"/>
+<circle cx="489.2" cy="961.2" r="3" fill="#2a6fdb"/>
+<circle cx="540.8" cy="963.3" r="3" fill="#2a6fdb"/>
+<circle cx="592.4" cy="961.2" r="3" fill="#2a6fdb"/>
+<circle cx="644.0" cy="961.2" r="3" fill="#2a6fdb"/>
+<polyline points="386.0,928.6 437.6,905.4 489.2,928.6 540.8,958.1 592.4,886.4 644.0,883.3" fill="none" stroke="#d9480f" stroke-width="2"/>
+<circle cx="386.0" cy="928.6" r="3" fill="#d9480f"/>
+<circle cx="437.6" cy="905.4" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="959.1" r="3" fill="#d9480f"/>
+<circle cx="489.2" cy="898.0" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="958.1" r="3" fill="#d9480f"/>
+<circle cx="540.8" cy="958.1" r="3" fill="#d9480f"/>
+<circle cx="592.4" cy="886.4" r="3" fill="#d9480f"/>
+<circle cx="644.0" cy="883.3" r="3" fill="#d9480f"/>
+</svg>

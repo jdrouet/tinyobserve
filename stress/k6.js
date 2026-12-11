@@ -21,6 +21,8 @@ const LOGS_PER_REQUEST = num('LOGS_PER_REQUEST', 300);
 const LOG_SERVICES = num('LOG_SERVICES', 5);
 const TEMPLATES = num('TEMPLATES', 4);
 const REQUEST_TIMEOUT = env('REQUEST_TIMEOUT', '10s');
+// A logs body pre-encoded by stress/logs-body.py, for batches too large to encode in k6.
+const LOGS_BODY = __ENV.LOGS_BODY_FILE ? open(__ENV.LOGS_BODY_FILE, 'b') : null;
 
 function template(buffer, units) {
   return { buffer, units, view: new DataView(buffer), offsets: timestampOffsets(buffer) };
@@ -178,7 +180,11 @@ export function metricsIngest(data) {
 }
 
 export function logsIngest() {
-  if (!logsTemplates) logsTemplates = Array.from({ length: TEMPLATES }, (_, t) => logsTemplate(t));
+  if (!logsTemplates) {
+    logsTemplates = LOGS_BODY
+      ? [template(LOGS_BODY.slice(0), LOGS_PER_REQUEST)]
+      : Array.from({ length: TEMPLATES }, (_, t) => logsTemplate(t));
+  }
   const t = pick(logsTemplates);
   postIngest('logs', '/v1/logs', t.buffer, t.units);
 }

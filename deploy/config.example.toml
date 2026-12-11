@@ -3,6 +3,8 @@ listen = "127.0.0.1:4318"
 # Replace before use. Clients send a token as a bearer token.
 tokens = ["replace-with-ingest-token"]
 read_timeout_secs = 10
+# Requests processed at once; more get 503 before their body is read (ADR 0044).
+max_in_flight = 4
 
 [storage]
 # Keep in sync with StateDirectory in the systemd unit.

@@ -29,7 +29,6 @@ use crate::{
     MAX_BODY_BYTES, MAX_NAMED_SET_ASIDE, SetAsideMetric, Status,
 };
 
-const MAX_IN_FLIGHT: usize = 4;
 const PROTOBUF: &str = "application/x-protobuf";
 const SET_ASIDE_LOG_EVERY: Duration = Duration::from_mins(1);
 
@@ -74,10 +73,11 @@ pub async fn serve<S: LogStore + MetricStore + TraceStore + 'static>(
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(config.listen).await?;
     eprintln!("listening on {}", listener.local_addr()?);
+    let permits = Arc::new(Semaphore::new(config.max_in_flight));
     let state = Arc::new(State {
         config,
         ingest,
-        permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+        permits,
         set_aside_logged: Mutex::default(),
         out_of_window_logged: Mutex::default(),
     });
