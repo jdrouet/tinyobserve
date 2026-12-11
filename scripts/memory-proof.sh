@@ -74,7 +74,7 @@ processors:
     send_batch_max_size: 2048
 
 exporters:
-  otlphttp:
+  otlp_http:
     endpoint: http://mp-tinyobserve:4318
     encoding: proto
     headers:
@@ -97,15 +97,15 @@ service:
     logs:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
 YAML
   chmod 0644 "$TMP/collector.yaml"
 }
