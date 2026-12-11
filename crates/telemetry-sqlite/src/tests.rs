@@ -5650,11 +5650,13 @@ fn logs_file(dir: &Path, index: u64) -> PathBuf {
         .join(format!("{}.{}", day_name(index), files::MAIN_EXT))
 }
 
-/// The two forms an older version left behind: no bytes, or only the WAL header.
+/// The two forms an older version left behind: no bytes, or only the database header in WAL mode.
 fn leave_half_built(path: &Path, wal_header: bool) {
     if wal_header {
         let conn = Connection::open(path).unwrap();
         conn.pragma_update(None, "journal_mode", "wal").unwrap();
+        drop(conn);
+        assert!(fs::metadata(path).unwrap().len() > 0);
     } else {
         fs::write(path, b"").unwrap();
     }
@@ -5728,19 +5730,33 @@ fn a_half_built_traces_day_file_contributes_nothing() {
 
 #[test]
 fn a_half_built_logs_or_traces_day_file_is_completed_by_a_write() {
-    let dir = temp_dir("half_built_logs_traces_completed");
-    let mut store = SqliteStore::open(&dir).unwrap();
-    fs::write(logs_file(&dir, 0), b"").unwrap();
-    store.append(&[record(10, &attrs("svc"))]).unwrap();
-    let listed = table_names(&Connection::open(logs_file(&dir, 0)).unwrap());
-    assert_eq!(listed, ["batches", "logs", "receipts"]);
-    assert_eq!(store.scan(0..DAY).unwrap().len(), 1);
+    for wal_header in [false, true] {
+        let dir = temp_dir(&format!("half_built_logs_traces_completed_{wal_header}"));
+        let mut store = SqliteStore::open(&dir).unwrap();
+        leave_half_built(&logs_file(&dir, 0), wal_header);
+        store.append(&[record(10, &attrs("svc"))]).unwrap();
+        let listed = table_names(&Connection::open(logs_file(&dir, 0)).unwrap());
+        assert_eq!(
+            listed,
+            ["batches", "logs", "receipts"],
+            "wal_header={wal_header}"
+        );
+        assert_eq!(
+            store.scan(0..DAY).unwrap().len(),
+            1,
+            "wal_header={wal_header}"
+        );
 
-    fs::write(traces_file(&dir, 0), b"").unwrap();
-    store.append_traces(&[span(1, 10, &attrs("svc"))]).unwrap();
-    let listed = table_names(&Connection::open(traces_file(&dir, 0)).unwrap());
-    assert_eq!(listed, ["batches", "spans"]);
-    assert_eq!(store.scan_trace(&[1; 16]).unwrap().len(), 1);
+        leave_half_built(&traces_file(&dir, 0), wal_header);
+        store.append_traces(&[span(1, 10, &attrs("svc"))]).unwrap();
+        let listed = table_names(&Connection::open(traces_file(&dir, 0)).unwrap());
+        assert_eq!(listed, ["batches", "spans"], "wal_header={wal_header}");
+        assert_eq!(
+            store.scan_trace(&[1; 16]).unwrap().len(),
+            1,
+            "wal_header={wal_header}"
+        );
+    }
 }
 
 fn traces_file(dir: &Path, index: u64) -> PathBuf {
