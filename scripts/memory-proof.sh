@@ -156,9 +156,11 @@ preflight_cgroup() {
 }
 
 assert_limits() {
-  local want got cpu_max="12500 100000"
-  # The systemd cgroup driver rounds the CPU quota up to 10 ms per second, so 0.125 CPU becomes 13000.
-  [ "$(docker info --format '{{.CgroupDriver}}')" = systemd ] && cpu_max="13000 100000"
+  local want got driver cpu_max="12500 100000"
+  driver="$(docker info --format '{{.CgroupDriver}}')"
+  # The systemd driver rounds the CPU quota up to a multiple of 10 ms per second (1% of a CPU),
+  # so 0.125 CPU becomes 13000 100000.
+  if [ "$driver" = systemd ]; then cpu_max="13000 100000"; fi
   for want in "memory.max=1073741824" "memory.swap.max=0" "cpu.max=$cpu_max"; do
     got="$(cgroup_read "${want%%=*}")"
     [ "$got" = "${want#*=}" ] || { echo "limit mismatch: ${want%%=*} is '$got', want '${want#*=}'" >&2; exit 1; }
