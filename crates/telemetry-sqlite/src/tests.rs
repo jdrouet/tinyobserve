@@ -20,6 +20,26 @@ impl Drop for TempDir {
     }
 }
 
+/// Today's rowid layout, run on a day file first to make an old file.
+pub(crate) const ROWID_METRICS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS series(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    monotonic INTEGER NOT NULL,
+    temporality INTEGER NOT NULL,
+    resource_attributes BLOB NOT NULL,
+    attributes BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS points(
+    series INTEGER NOT NULL,
+    time INTEGER NOT NULL,
+    start_time INTEGER NOT NULL,
+    flags INTEGER NOT NULL,
+    value ANY
+) STRICT;
+CREATE INDEX IF NOT EXISTS points_series_time ON points(series, time);";
+
 pub(crate) fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("tinyobserve-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -5028,4 +5048,160 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
         metrics_count(&dir, &day_name(0), "points"),
         i64::try_from(2 + MAX_WRITE_FAILURES).unwrap()
     );
+}
+
+fn day_clustered(dir: &Path, index: u64) -> bool {
+    read::clustered(&Connection::open(metrics_file(dir, index)).unwrap()).unwrap()
+}
+
+fn rowid_day(dir: &Path, index: u64) {
+    drop(SqliteStore::open(dir).unwrap());
+    Connection::open(metrics_file(dir, index))
+        .unwrap()
+        .execute_batch(ROWID_METRICS_SCHEMA)
+        .unwrap();
+}
+
+fn int_gauge(name: &str, time: u64, value: i64) -> Point {
+    metric(
+        name,
+        time,
+        &attrs("svc"),
+        PointValue::Gauge(Number::Int(value)),
+    )
+}
+
+#[test]
+fn a_new_metrics_day_file_clusters_points_by_series() {
+    let dir = stored("clustered_plans", vec![gauge("m", 10, &attrs("svc"))]);
+    let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
+    assert!(read::clustered(&conn).unwrap());
+    assert_eq!(
+        query_plan(&conn, read::POINTS_IN_RANGE_SQL, &["1", "0", "5"]),
+        ["SEARCH points USING PRIMARY KEY (series=? AND time>? AND time<?)"]
+    );
+    assert_eq!(
+        query_plan(&conn, read::POINTS_BEFORE_SQL, &["1", "5"]),
+        ["SEARCH points USING PRIMARY KEY (series=? AND time<?)"]
+    );
+}
+
+fn tie_store(name: &str, old: bool) -> TempDir {
+    let dir = temp_dir(name);
+    if old {
+        rowid_day(&dir, 0);
+    }
+    let batches = [
+        vec![
+            counter_point(5, 1),
+            counter_point(10, 5),
+            counter_point(20, 11),
+            int_gauge("g", 10, 2),
+            int_gauge("g", 20, 4),
+        ],
+        vec![
+            counter_point(5, 2),
+            counter_point(10, 9),
+            int_gauge("g", 10, 9),
+        ],
+    ];
+    for batch in batches {
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append_metrics(&batch)
+            .unwrap();
+    }
+    dir
+}
+
+/// In range the first stored point wins; a tie before the range takes the last stored as the
+/// reference (today's behaviour).
+#[test]
+fn equal_timestamps_read_the_same_from_rowid_and_clustered_files() {
+    let old = tie_store("ties_rowid", true);
+    let new = tie_store("ties_clustered", false);
+    assert!(!day_clustered(&old, 0));
+    assert!(day_clustered(&new, 0));
+    let read = |dir: &Path, name: &str, aggregation| {
+        let query = MetricQuery {
+            name: name.into(),
+            ..metric_query(10, 30, 20, aggregation)
+        };
+        first_values(&aggregate(dir, &query, 100).unwrap())
+    };
+    for dir in [&old, &new] {
+        assert_eq!(read(dir, "g", telemetry::Aggregation::Avg), [Some(3.0)]);
+        assert_eq!(read(dir, "g", telemetry::Aggregation::Last), [Some(4.0)]);
+        assert_eq!(
+            read(dir, "m", telemetry::Aggregation::Rate),
+            [Some(450_000_000.0)]
+        );
+    }
+}
+
+#[test]
+fn a_range_over_a_rowid_day_and_a_clustered_day_reads_both() {
+    let dir = temp_dir("mixed_layouts");
+    rowid_day(&dir, 0);
+    let points = vec![
+        int_gauge("g", 10, 2),
+        int_gauge("g", 20, 4),
+        int_gauge("g", DAY + 10, 6),
+    ];
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_metrics(&points)
+        .unwrap();
+    assert!(!day_clustered(&dir, 0));
+    assert!(day_clustered(&dir, 1));
+    let query = MetricQuery {
+        name: "g".into(),
+        ..metric_query(0, 2 * DAY, 2 * DAY, telemetry::Aggregation::Avg)
+    };
+    assert_eq!(
+        first_values(&aggregate(&dir, &query, 100).unwrap()),
+        [Some(4.0)]
+    );
+    assert_eq!(read_points(&dir, 2 * DAY), points);
+}
+
+#[test]
+fn a_rowid_day_file_keeps_its_layout_when_written() {
+    let dir = temp_dir("rowid_kept");
+    rowid_day(&dir, 0);
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_metrics(&[gauge("m", 10, &attrs("svc"))])
+        .unwrap();
+    assert!(!day_clustered(&dir, 0));
+    let index: bool = Connection::open(metrics_file(&dir, 0))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'points_series_time')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(index);
+    assert_eq!(metrics_count(&dir, &day_name(0), "points"), 1);
+}
+
+#[test]
+fn a_rate_in_a_clustered_day_takes_its_baseline_from_a_rowid_day() {
+    let dir = temp_dir("baseline_rowid_day");
+    rowid_day(&dir, 0);
+    let points = vec![
+        counter_point(DAY - 5 * SEC, 100),
+        counter_point(DAY + 5 * SEC, 150),
+        counter_point(DAY + 15 * SEC, 250),
+    ];
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_metrics(&points)
+        .unwrap();
+    assert!(!day_clustered(&dir, 0));
+    assert!(day_clustered(&dir, 1));
+    let query = metric_query(DAY, DAY + 20 * SEC, 10 * SEC, telemetry::Aggregation::Rate);
+    let result = aggregate(&dir, &query, 100).unwrap();
+    assert_eq!(first_values(&result), vec![Some(5.0), Some(10.0)]);
 }

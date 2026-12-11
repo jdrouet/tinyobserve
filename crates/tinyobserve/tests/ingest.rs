@@ -1415,15 +1415,18 @@ fn same_metric_from_two_resources_stays_separate() {
     let points = server.stored_points();
     assert_eq!(points.len(), 2);
     let service = |name: &str| telemetry::AnyValue::String(name.into());
-    let value = |point: &telemetry::Point| point.value.clone();
-    assert_eq!(service_of(&points[0]), &service("a"));
+    let point_of = |name: &str| {
+        points
+            .iter()
+            .find(|point| service_of(point) == &service(name))
+            .unwrap()
+    };
     assert_eq!(
-        value(&points[0]),
+        point_of("a").value,
         telemetry::PointValue::Gauge(telemetry::Number::Int(1))
     );
-    assert_eq!(service_of(&points[1]), &service("b"));
     assert_eq!(
-        value(&points[1]),
+        point_of("b").value,
         telemetry::PointValue::Gauge(telemetry::Number::Int(2))
     );
 }

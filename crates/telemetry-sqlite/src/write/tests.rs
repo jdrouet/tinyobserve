@@ -6,7 +6,7 @@ use tinyobserve_telemetry::{AnyValue, Number, PointValue};
 
 use super::*;
 use crate::NANOS_PER_DAY as DAY;
-use crate::tests::temp_dir;
+use crate::tests::{ROWID_METRICS_SCHEMA, temp_dir};
 
 fn resource() -> Arc<[KeyValue]> {
     Arc::from(vec![KeyValue {
@@ -494,4 +494,44 @@ fn a_legacy_neighbour_without_receipts_is_a_miss() {
     assert_eq!(count(&day_conn(&store, Signal::Logs, DAY), "logs"), 1);
     assert_eq!(count(&legacy, "logs"), before);
     assert_eq!(count(&legacy, "sqlite_schema WHERE name = 'receipts'"), 0);
+}
+
+fn retried_equal_time_batch(name: &str, old: bool) {
+    let dir = temp_dir(name);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    if old {
+        let path = store.path(Signal::Metrics, &day(0));
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(ROWID_METRICS_SCHEMA)
+            .unwrap();
+    }
+    let points = vec![
+        point(10),
+        Point {
+            value: PointValue::Gauge(Number::Int(4)),
+            ..point(10)
+        },
+        point(20),
+        point(2 * DAY + 10),
+        point(2 * DAY + 20),
+    ];
+    store.ensure_open(Signal::Metrics, &day(2 * DAY)).unwrap();
+    let blocker = day_conn(&store, Signal::Metrics, 2 * DAY);
+    fail_inserts(&blocker, "points");
+    assert!(store.append_metrics(&points).is_err());
+    allow_inserts(&blocker);
+
+    store.append_metrics(&points).unwrap();
+    store.append_metrics(&points).unwrap();
+    let first = day_conn(&store, Signal::Metrics, 0);
+    assert_eq!(crate::read::clustered(&first).unwrap(), !old);
+    assert_eq!(count(&first, "points"), 3);
+    assert_eq!(count(&blocker, "points"), 2);
+}
+
+#[test]
+fn a_retried_metrics_batch_with_equal_timestamps_is_stored_once_in_both_layouts() {
+    retried_equal_time_batch("write_retry_ties_rowid", true);
+    retried_equal_time_batch("write_retry_ties_clustered", false);
 }

@@ -10,7 +10,7 @@ use crate::codec::{
     series_id, series_parts, value_to_sql,
 };
 use crate::days::day;
-use crate::read::{Deadline, open_read_only};
+use crate::read::{Deadline, clustered, open_read_only};
 use crate::{Error, MAX_CACHED_FILES, SqliteStore};
 #[cfg(any(test, all(feature = "fault-injection", debug_assertions)))]
 use crate::{FAIL_WRITE, PANIC_WRITER};
@@ -188,6 +188,28 @@ fn resource_of<'c>(
     cache.as_ref().map_or(&[], |(_, bytes)| bytes)
 }
 
+const SERIES_INSERT: &str = "INSERT OR IGNORE INTO series(id, name, unit, kind, monotonic,
+                        temporality, resource_attributes, attributes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+
+// `seq` is computed here, never bound, so a retried Batch hashes to the same key.
+const METRIC_INSERTS: [&str; 2] = [
+    SERIES_INSERT,
+    "INSERT INTO points(series, time, seq, start_time, flags, value)
+     VALUES (?1, ?2, (SELECT coalesce(max(seq) + 1, 0) FROM points WHERE series = ?1 AND time = ?2),
+             ?3, ?4, ?5)",
+];
+
+const METRIC_INSERTS_ROWID: [&str; 2] = [
+    SERIES_INSERT,
+    "INSERT INTO points(series, time, start_time, flags, value) VALUES (?1, ?2, ?3, ?4, ?5)",
+];
+
+const SPAN_INSERT: &str = "INSERT INTO spans(trace_id, span_id, parent_span_id, trace_state, flags, name,
+                        kind, start_time, end_time, status_code, status_message, scope_name,
+                        scope_version, attributes, resource_attributes, events, links)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
+
 impl SqliteStore {
     fn write_days<T>(
         &mut self,
@@ -195,7 +217,7 @@ impl SqliteStore {
         items: &[T],
         key: fn(&T) -> (u64, &Arc<[KeyValue]>),
         encode: fn(&[KeyValue]) -> Vec<u8>,
-        sql: &[&str],
+        sql: impl Fn(&Connection) -> Result<&'static [&'static str], Error>,
         mut insert: impl FnMut(&mut Rows<'_>, &T, &[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if self.connections.len() > MAX_CACHED_FILES {
@@ -221,7 +243,7 @@ impl SqliteStore {
             let batch;
             {
                 let mut rows = Rows {
-                    statements: sql
+                    statements: sql(&tx)?
                         .iter()
                         .map(|sql| tx.prepare(sql))
                         .collect::<Result<Vec<_>, _>>()?,
@@ -396,13 +418,13 @@ impl SqliteStore {
             points,
             |point| (point.time_unix_nano, &point.resource_attributes),
             encode_sorted,
-            &[
-                "INSERT OR IGNORE INTO series(id, name, unit, kind, monotonic, temporality,
-                        resource_attributes, attributes)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                "INSERT INTO points(series, time, start_time, flags, value)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-            ],
+            |conn| {
+                Ok(if clustered(conn)? {
+                    &METRIC_INSERTS
+                } else {
+                    &METRIC_INSERTS_ROWID
+                })
+            },
             |rows, point, resource| {
                 let attributes = encode_sorted(&point.attributes);
                 let (kind, monotonic, temporality) = series_parts(&point.value);
@@ -441,30 +463,30 @@ impl SqliteStore {
             spans,
             |span| (span.start_time_unix_nano, &span.resource_attributes),
             encode_attributes,
-            &["INSERT INTO spans(trace_id, span_id, parent_span_id, trace_state, flags, name,
-                        kind, start_time, end_time, status_code, status_message, scope_name,
-                        scope_version, attributes, resource_attributes, events, links)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"],
+            |_| Ok(&[SPAN_INSERT]),
             |rows, span, resource| {
-                rows.execute(0, params![
-                    span.trace_id,
-                    span.span_id,
-                    span.parent_span_id,
-                    span.trace_state,
-                    i64::from(span.flags),
-                    span.name,
-                    span.kind,
-                    i64::try_from(span.start_time_unix_nano)?,
-                    i64::try_from(span.end_time_unix_nano)?,
-                    span.status_code,
-                    span.status_message,
-                    &*span.scope_name,
-                    &*span.scope_version,
-                    encode_attributes(&span.attributes),
-                    resource,
-                    encode_events(&span.events),
-                    encode_links(&span.links),
-                ])?;
+                rows.execute(
+                    0,
+                    params![
+                        span.trace_id,
+                        span.span_id,
+                        span.parent_span_id,
+                        span.trace_state,
+                        i64::from(span.flags),
+                        span.name,
+                        span.kind,
+                        i64::try_from(span.start_time_unix_nano)?,
+                        i64::try_from(span.end_time_unix_nano)?,
+                        span.status_code,
+                        span.status_message,
+                        &*span.scope_name,
+                        &*span.scope_version,
+                        encode_attributes(&span.attributes),
+                        resource,
+                        encode_events(&span.events),
+                        encode_links(&span.links),
+                    ],
+                )?;
                 Ok(())
             },
         )
