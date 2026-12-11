@@ -178,7 +178,7 @@ processors:
     send_batch_max_size: 2048
 
 exporters:
-  otlphttp:
+  otlp_http:
     endpoint: http://127.0.0.1:4318
     encoding: proto
     headers:
@@ -195,18 +195,26 @@ service:
     logs:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp]
+      exporters: [otlp_http]
 ```
 
 The metrics and traces pipelines use the same receivers, processors and exporter as the logs pipeline. The exporter appends `/v1/logs`, `/v1/metrics` and `/v1/traces` to the endpoint. tinyobserve accepts only `application/x-protobuf` with a bearer token, so `encoding: proto` is required.
+
+The exporter was named `otlphttp` before. Collector 0.165.0 still accepts that name and logs that it is deprecated. The sending queue is named after the exporter, so a collector that renames the exporter starts a new, empty queue and never reads the old one again. Before you rename it in a running collector, check that the queue is empty right before the restart. The command must show 0:
+
+```sh
+curl -s http://127.0.0.1:8888/metrics | grep otelcol_exporter_queue_size
+```
+
+Then remove the old `exporter_otlphttp__*` files from `/var/lib/otelcol-contrib/queue`.
 
 tinyobserve answers 413 in these cases:
 

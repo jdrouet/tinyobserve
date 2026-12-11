@@ -42,7 +42,7 @@ The script starts 20 sources. Each source is three `telemetrygen` containers, on
 
 The metric load uses `--unique-timeseries` with a 60 second window. Each source then sends about 500 distinct Series, and every Series gets one Point per minute. Many Series with few Points each is the shape that stresses the series table most, so the test uses it on purpose.
 
-The collector sits between the generators and tinyobserve, as in section 4 of [install.md](install.md). It batches with `send_batch_size` 1024 and `send_batch_max_size` 2048, and exports with `otlphttp`, protobuf encoding and the ingest token. One difference: the sending queue is in memory, because the test container has no queue directory. The collector's own `sent` counters are the reference for what tinyobserve confirmed.
+The collector sits between the generators and tinyobserve, as in section 4 of [install.md](install.md). It batches with `send_batch_size` 1024 and `send_batch_max_size` 2048, and exports with `otlp_http`, protobuf encoding and the ingest token. One difference: the sending queue is in memory, because the test container has no queue directory. The collector's own `sent` counters are the reference for what tinyobserve confirmed.
 
 The generators run for the duration given to the script (3600 seconds by default). After they stop, the script waits until the collector queue is empty and its `sent` counters stop changing, then waits 70 more seconds so that one flush of the self-metrics covers the whole run.
 
