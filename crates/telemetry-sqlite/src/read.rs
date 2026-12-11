@@ -68,21 +68,37 @@ pub(crate) enum Layout {
     Bounds,
 }
 
-/// Reads the layout from `points` only: older files also get an empty `bounds` table.
-pub(crate) fn layout(conn: &Connection) -> Result<Layout, Error> {
-    let (bounds, seq): (bool, bool) = conn.query_row(
-        "SELECT coalesce(max(name = 'bounds'), 0), coalesce(max(name = 'seq'), 0)
-         FROM pragma_table_info('points')",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    Ok(if bounds {
-        Layout::Bounds
-    } else if seq {
-        Layout::Inline
-    } else {
-        Layout::Rowid
-    })
+/// Layout from `points`; older files also get an empty `bounds`. `None` for a file an older
+/// version left without all its tables: it never got data.
+pub(crate) fn layout(conn: &Connection) -> Result<Option<Layout>, Error> {
+    let (columns, bounds, seq, series_table, bounds_table): (i64, bool, bool, bool, bool) = conn
+        .query_row(
+            "SELECT count(*), coalesce(max(name = 'bounds'), 0), coalesce(max(name = 'seq'), 0),
+                EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'series'),
+                EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'bounds')
+             FROM pragma_table_info('points')",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+    Ok(
+        if columns == 0 || !series_table || (bounds && !bounds_table) {
+            None
+        } else if bounds {
+            Some(Layout::Bounds)
+        } else if seq {
+            Some(Layout::Inline)
+        } else {
+            Some(Layout::Rowid)
+        },
+    )
 }
 
 // Row 13 is the stored size of the record.
@@ -218,7 +234,10 @@ impl SqliteStore {
                 continue;
             }
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let (order, bounds, join) = match layout(&conn)? {
+            let Some(layout) = layout(&conn)? else {
+                continue;
+            };
+            let (order, bounds, join) = match layout {
                 Layout::Rowid => ("p.time, p.rowid", "NULL", ""),
                 Layout::Inline => ("p.time, p.series, p.seq", "NULL", ""),
                 Layout::Bounds => (
@@ -245,12 +264,13 @@ impl SqliteStore {
         &self,
         day_index: u64,
         deadline: &Deadline,
-    ) -> Result<Option<Connection>, Error> {
+    ) -> Result<Option<(Connection, Layout)>, Error> {
         let path = self.path(Signal::Metrics, &day_name(day_index));
         if !path.exists() {
             return Ok(None);
         }
-        open_read_only(&path, deadline).map(Some)
+        let conn = open_read_only(&path, deadline)?;
+        Ok(layout(&conn)?.map(|layout| (conn, layout)))
     }
 
     /// Streams the matching points of every day file into the aggregator. A cancelled
@@ -281,7 +301,7 @@ impl SqliteStore {
                 return empty();
             }
             let _guard = lock(&self.files);
-            let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
+            let Some((conn, _)) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
             let mut select = conn.prepare(SERIES_AGGREGATE_SQL)?;
@@ -318,10 +338,10 @@ impl SqliteStore {
                     return empty();
                 }
                 let _guard = lock(&self.files);
-                let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
+                let Some((conn, layout)) = self.open_metrics_day(day_index, &deadline)? else {
                     continue;
                 };
-                let mut select = conn.prepare(match layout(&conn)? {
+                let mut select = conn.prepare(match layout {
                     Layout::Bounds => POINTS_BEFORE_SQL,
                     Layout::Inline => POINTS_BEFORE_INLINE_SQL,
                     Layout::Rowid => POINTS_BEFORE_ROWID_SQL,
@@ -353,10 +373,10 @@ impl SqliteStore {
                 return empty();
             }
             let _guard = lock(&self.files);
-            let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
+            let Some((conn, layout)) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
-            let mut select = conn.prepare(match layout(&conn)? {
+            let mut select = conn.prepare(match layout {
                 Layout::Bounds => POINTS_IN_RANGE_SQL,
                 Layout::Inline => POINTS_IN_RANGE_INLINE_SQL,
                 Layout::Rowid => POINTS_IN_RANGE_ROWID_SQL,
@@ -394,7 +414,7 @@ impl SqliteStore {
         let _guard = lock(&self.files);
         let mut conns = Vec::new();
         for day_index in window.days() {
-            if let Some(conn) = self.open_metrics_day(day_index, &deadline)? {
+            if let Some((conn, _)) = self.open_metrics_day(day_index, &deadline)? {
                 conn.pragma_update(None, "cache_size", -256)?;
                 conns.push(conn);
             }
@@ -480,7 +500,7 @@ impl SqliteStore {
                 return Ok(telemetry::MetricTags::default());
             }
             let _guard = lock(&self.files);
-            let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
+            let Some((conn, _)) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
             let mut select = conn.prepare(SERIES_TAGS_SQL)?;

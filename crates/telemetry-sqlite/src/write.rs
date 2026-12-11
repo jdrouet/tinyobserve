@@ -429,7 +429,7 @@ impl SqliteStore {
             |point| (point.time_unix_nano, &point.resource_attributes),
             encode_sorted,
             |conn| {
-                let layout = layout(conn)?;
+                let layout = layout(conn)?.expect("ensure_open created every metrics table");
                 let statements: &[&str] = match layout {
                     Layout::Bounds => &METRIC_INSERTS,
                     Layout::Inline => &METRIC_INSERTS_INLINE,

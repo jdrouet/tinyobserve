@@ -4,6 +4,8 @@ Amended by ADR 0045: metrics day files also get series_names_list, the names lis
 
 Note: the failure log lines now name the index: `Series index <index> failed for metrics day file <day>: <err>`. A failure that concerns no single index logs `Series indexes failed for metrics day file <day>: <err>`, or `Series indexes failed: <err>` when the metrics folder cannot be listed.
 
+Note: the success line now says `Series indexes added to metrics day files: N`. N counts the files that lacked series_name, series_names_list or both and got every missing index (ADR 0045).
+
 Amends ADR 0005. The tags of a metric read the whole `series` table of each metrics day file, because the table had no index on the name (issue #221). Metrics day files now have `series_name ON series(name)`.
 
 1. **Writer only.** Only the storage writer applies the day-file schema. Readers open day files read-only, so they cannot build an index. A day file the writer creates or reopens gets the index, and the writer adds it to a file that lacks it.

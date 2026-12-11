@@ -371,7 +371,7 @@ impl SqliteStore {
             }
         }
         if added > 0 {
-            eprintln!("Series name index added to metrics day files: {added}");
+            eprintln!("Series indexes added to metrics day files: {added}");
         }
     }
 

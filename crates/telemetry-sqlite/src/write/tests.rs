@@ -536,7 +536,7 @@ fn retried_equal_time_batch(name: &str, layout: Layout) {
     store.append_metrics(&points).unwrap();
     store.append_metrics(&points).unwrap();
     let first = day_conn(&store, Signal::Metrics, 0);
-    assert_eq!(crate::read::layout(&first).unwrap(), layout);
+    assert_eq!(crate::read::layout(&first).unwrap(), Some(layout));
     assert_eq!(count(&first, "points"), 4);
     assert_eq!(count(&blocker, "points"), 3);
     let bounds = i64::from(layout == Layout::Bounds);

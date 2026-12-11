@@ -520,7 +520,7 @@ jobs:
           id="$(systemctl show -p InvocationID --value tinyobserve)"
           test -n "$id"
           wait_ready
-          wait_journal "Series name index added to metrics day files: $count"
+          wait_journal "Series indexes added to metrics day files: $count"
           for f in $files; do
             test "$(sudo -u tinyobserve python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM sqlite_master WHERE name IN (?, ?)", ("series_name", "series_names_list")).fetchone()[0])' "$f")" = 2
           done
