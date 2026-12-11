@@ -5523,3 +5523,62 @@ fn a_created_day_file_is_in_wal_mode_with_no_sidecars() {
         .unwrap();
     assert_eq!(mode, "wal");
 }
+
+fn traces_file(dir: &Path, index: u64) -> PathBuf {
+    dir.join("traces")
+        .join(format!("{}.{}", day_name(index), files::MAIN_EXT))
+}
+
+#[test]
+fn a_failed_traces_day_file_setup_leaves_no_day_file() {
+    let dir = temp_dir("failed_traces_day_setup");
+    let store = SqliteStore::open(&dir).unwrap();
+    let path = traces_file(&dir, 0);
+    let result = files::create_day(&path, &[schema::TRACES_SCHEMA, "CREATE TABLE spans(x)"]);
+    assert!(result.is_err());
+    assert!(!path.exists());
+    assert!(path.with_extension("sqlite-new").exists());
+    assert!(store.trace(&[1; 16], || false).unwrap().is_none());
+}
+
+#[test]
+fn a_stored_span_creates_its_traces_day_file_through_the_shared_setup() {
+    let dir = temp_dir("traces_day_setup");
+    let store = SqliteLogStore::start(&dir).unwrap();
+    let leftover = traces_file(&dir, 0).with_extension("sqlite-new");
+    fs::write(&leftover, b"half built").unwrap();
+    write_spans(&store, vec![span(1, 10, &attrs("svc"))]);
+
+    let mut names: Vec<_> = fs::read_dir(dir.join("traces"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "1970-01-01.sqlite",
+            "1970-01-01.sqlite-shm",
+            "1970-01-01.sqlite-wal"
+        ]
+    );
+    let conn = Connection::open_with_flags(
+        traces_file(&dir, 0),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tables, ["batches", "spans"]);
+    let reader = SqliteStore::open(&dir).unwrap();
+    assert!(reader.trace(&[1; 16], || false).unwrap().is_some());
+}
