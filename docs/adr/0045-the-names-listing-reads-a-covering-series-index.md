@@ -16,7 +16,7 @@ Cold means the files were evicted with `posix_fadvise` and `fincore` showed 0 by
 | Memory-proof shape | 1391 ms | 304 ms | 360 ms | 250 ms |
 | Real data | 2610 ms | 208 ms | 210 ms | 140 ms |
 
-The one-time backfill over 31 cold files takes about 1.0 s for the memory-proof shape and about 5.0 s for the real data. Earlier measurements showed production cold reads 8 to 10 times slower than this machine. The production figure after the change is not measured. At that factor, the memory-proof shape projects to about 1.7 to 3 s cold.
+The one-time backfill over 31 cold files takes about 1.0 s for the memory-proof shape and about 5.0 s for the real data. Production cold reads were 8 to 10 times slower than this machine in the measurements of #572. The production figure after the change is not measured. At that factor the memory-proof shape projects to about 2.4 to 3 s cold and the real data to about 1.7 to 2.1 s, so the memory-proof shape may still take over 2 s on the VM.
 
 ## Decision
 
