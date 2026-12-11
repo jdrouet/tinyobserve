@@ -996,7 +996,7 @@ This applies to upgrades from versions that already run as the `tinyobserve` use
 
 A config without `[telemetry]` uses the defaults, so the first start after upgrading deletes logs older than 7 days.
 
-From 0.11.0, new metrics day files store points in a layout that earlier versions cannot write or read. After a downgrade, every metric write to such a file fails, and metric queries over those days fail. If 6 writes in a row fail, tinyobserve exits and fails the same way after a restart. A successful log or trace write resets that count, so tinyobserve can also keep running without storing metrics. To downgrade:
+From 0.11.0, new metrics day files store points in a layout that earlier versions cannot write or read: points are clustered by Series, and histogram bucket bounds are kept once per file. After a downgrade, every metric write to such a file fails, and metric queries over those days fail. If 6 writes in a row fail, tinyobserve exits and fails the same way after a restart. A successful log or trace write resets that count, so tinyobserve can also keep running without storing metrics. To downgrade:
 
 1. Stop tinyobserve.
 2. In the `metrics` directory under `storage.data_dir` (`/var/lib/tinyobserve/metrics` in the package and the container), move out every day file in the new layout, each with its `-wal` and `-shm` files. These are the files named for days after the upgrade day (`YYYY-MM-DD.sqlite`, UTC), the upgrade day's file if it did not exist before the upgrade, and any file created for late points. `sqlite3 FILE "SELECT 1 FROM pragma_table_info('points') WHERE name = 'seq'"` prints `1` for a file in the new layout.

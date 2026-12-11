@@ -182,31 +182,49 @@ fn number_to_sql(number: Number) -> rusqlite::types::Value {
     }
 }
 
-pub(crate) fn value_to_sql(value: &PointValue) -> rusqlite::types::Value {
+/// The stored value and, unless `inline_bounds` or the histogram has no bounds, the bounds blob
+/// kept apart from it.
+pub(crate) fn value_to_sql(
+    value: &PointValue,
+    inline_bounds: bool,
+) -> (rusqlite::types::Value, Option<Vec<u8>>) {
+    use rusqlite::types::Value;
     match value {
-        PointValue::Gauge(number) | PointValue::Sum { value: number, .. } => number_to_sql(*number),
-        PointValue::Histogram { histogram, .. } => rusqlite::types::Value::Blob(
-            wire::Histogram {
+        PointValue::Gauge(number) | PointValue::Sum { value: number, .. } => {
+            (number_to_sql(*number), None)
+        }
+        PointValue::Histogram { histogram, .. } => {
+            let mut stored = wire::Histogram {
                 count: histogram.count,
                 sum: histogram.sum,
                 bucket_counts: histogram.buckets.counts().to_vec(),
                 explicit_bounds: histogram.buckets.bounds().to_vec(),
                 min: histogram.min,
                 max: histogram.max,
-            }
-            .encode_to_vec(),
-        ),
-        PointValue::Summary(summary) => rusqlite::types::Value::Blob(
-            wire::Summary {
-                count: summary.count,
-                sum: summary.sum,
-                quantile_values: summary
-                    .quantiles
-                    .iter()
-                    .map(|&(quantile, value)| wire::ValueAtQuantile { quantile, value })
-                    .collect(),
-            }
-            .encode_to_vec(),
+            };
+            let bounds = (!inline_bounds && !stored.explicit_bounds.is_empty()).then(|| {
+                wire::Histogram {
+                    explicit_bounds: std::mem::take(&mut stored.explicit_bounds),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            });
+            (Value::Blob(stored.encode_to_vec()), bounds)
+        }
+        PointValue::Summary(summary) => (
+            Value::Blob(
+                wire::Summary {
+                    count: summary.count,
+                    sum: summary.sum,
+                    quantile_values: summary
+                        .quantiles
+                        .iter()
+                        .map(|&(quantile, value)| wire::ValueAtQuantile { quantile, value })
+                        .collect(),
+                }
+                .encode_to_vec(),
+            ),
+            None,
         ),
     }
 }
@@ -215,6 +233,7 @@ pub(crate) fn read_value(
     name: &str,
     kind: MetricKind,
     value: rusqlite::types::Value,
+    bounds: Option<Vec<u8>>,
 ) -> Result<PointValue, Error> {
     use rusqlite::types::Value;
     let number = |value: Value| match value {
@@ -237,7 +256,10 @@ pub(crate) fn read_value(
             let Value::Blob(blob) = value else {
                 return Err(corrupt("value"));
             };
-            let histogram = wire::Histogram::decode(blob.as_slice())?;
+            let mut histogram = wire::Histogram::decode(blob.as_slice())?;
+            if let Some(bounds) = bounds {
+                histogram.merge(bounds.as_slice())?;
+            }
             PointValue::Histogram {
                 histogram: telemetry::Histogram {
                     count: histogram.count,
@@ -276,7 +298,7 @@ pub(crate) fn read_point(row: &rusqlite::Row<'_>) -> Result<Point, Error> {
     let temporality = temporality_from_sql(row.get(4)?)?;
     let kind = kind_from_sql(row.get(2)?, row.get(3)?, temporality)?;
     let name = row.get::<_, String>(0)?;
-    let value = read_value(&name, kind, row.get(10)?)?;
+    let value = read_value(&name, kind, row.get(10)?, row.get(11)?)?;
     Ok(Point {
         name: name.into(),
         unit: row.get::<_, String>(1)?.into(),

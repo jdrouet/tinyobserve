@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS logs_time ON logs(time);";
 
 // A Series is one metric of one resource with one set of point attributes. Its id is a hash, so
 // the rare 64-bit collision is accepted. Points cluster by Series (ADR 0043); `seq` orders equal
-// times.
+// times. A histogram's bounds are kept once per file in `bounds` (ADR 0044).
 pub(crate) const METRICS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS series(
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
@@ -35,9 +35,14 @@ CREATE TABLE IF NOT EXISTS points(
     seq INTEGER NOT NULL,
     start_time INTEGER NOT NULL,
     flags INTEGER NOT NULL,
+    bounds INTEGER,
     value ANY,
     PRIMARY KEY(series, time, seq)
-) STRICT, WITHOUT ROWID;";
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bounds(
+    id INTEGER PRIMARY KEY,
+    value BLOB NOT NULL UNIQUE
+) STRICT;";
 
 // Run after METRICS_SCHEMA, and alone on day files written before the index existed.
 pub(crate) const SERIES_NAME_INDEX: &str =
