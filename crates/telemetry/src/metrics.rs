@@ -761,7 +761,6 @@ impl Aggregator {
             if flagged {
                 return Ok(());
             }
-            state.last_time = Some(time);
             let Some((_, v)) = s
                 .quantiles
                 .iter()
@@ -773,14 +772,15 @@ impl Aggregator {
                 });
             };
             if v.is_finite() {
+                state.last_time = Some(time);
                 cell.add(Aggregation::Max, *v);
             }
             return Ok(());
         }
-        state.last_time = Some(time);
         if unusable {
             return Ok(());
         }
+        state.last_time = Some(time);
         let previous = state.previous_summary.replace(PreviousSummary {
             start_time,
             count: s.count,
@@ -2261,6 +2261,41 @@ mod tests {
         assert!(a.has_baseline(1));
         rate_put(&mut a, 1, 1, 105, summary(150, 0.0, &[]));
         assert_eq!(rate_of(a), vec![Some(5.0), None, None]);
+    }
+
+    #[test]
+    fn flagged_summary_does_not_block_a_tied_usable_rate_point() {
+        let mut a = summary_agg(Aggregation::Rate, &rate_query());
+        rate_put(&mut a, 1, 1, 95, summary(100, 0.0, &[]));
+        a.point(1, 1, 105 * SEC, 1, summary(999, 0.0, &[])).unwrap();
+        rate_put(&mut a, 1, 1, 105, summary(150, 0.0, &[]));
+        assert_eq!(rate_of(a), vec![Some(5.0), None, None]);
+    }
+
+    #[test]
+    fn flagged_summary_does_not_block_a_tied_usable_avg_point() {
+        let mut a = summary_agg(Aggregation::Avg, &query(Aggregation::Avg));
+        put(&mut a, 1, 95, summary(1, 0.0, &[]));
+        a.point(1, 0, 105, 1, summary(999, 999.0, &[])).unwrap();
+        put(&mut a, 1, 105, summary(3, 20.0, &[]));
+        assert_eq!(values(&a.finish()), vec![vec![Some(10.0), None, None]]);
+    }
+
+    #[test]
+    fn non_finite_sum_does_not_block_a_tied_usable_avg_point() {
+        let mut a = summary_agg(Aggregation::Avg, &query(Aggregation::Avg));
+        put(&mut a, 1, 95, summary(1, 0.0, &[]));
+        put(&mut a, 1, 105, summary(2, f64::NAN, &[]));
+        put(&mut a, 1, 105, summary(3, 20.0, &[]));
+        assert_eq!(values(&a.finish()), vec![vec![Some(10.0), None, None]]);
+    }
+
+    #[test]
+    fn non_finite_quantile_does_not_block_a_tied_finite_point() {
+        let mut a = summary_agg(Aggregation::P50, &query(Aggregation::P50));
+        put(&mut a, 1, 105, quantile_summary(f64::NAN, 0.0, 0.0));
+        put(&mut a, 1, 105, quantile_summary(4.0, 0.0, 0.0));
+        assert_eq!(values(&a.finish()), vec![vec![Some(4.0), None, None]]);
     }
 
     #[test]
