@@ -542,6 +542,7 @@ Use `"aggregation": "rate"` for a per-second value. Replace the name with `tinyo
 | `tinyobserve.ingest.refused` | `{batch}` | `counter` (cumulative, monotonic Sum) | `disk_full` | The disk is above its cap. |
 | | | | `storage_unavailable` | The storage writer queue is full, or the writer has stopped. |
 | | | | `write_failed` | The storage commit failed. |
+| | | | `busy` | Too many requests were in flight, so the body was not read. |
 
 Every reason is written from the first flush and reads 0 until something happens.
 

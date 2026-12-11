@@ -1,5 +1,7 @@
 # Self-metrics are written straight to the metrics store
 
+Amended by ADR 0043: a refusal because too many requests are in flight is counted as `busy`.
+
 Amended by ADR 0022: `unsupported_point_kind` counts exponential histogram points only.
 
 Amended by ADR 0030: `invalid_bucket_bounds` counts histogram points whose bounds are NaN, infinite or not strictly ascending; each flush writes up to 11 points, about 15,840 per day.

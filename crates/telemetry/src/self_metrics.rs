@@ -9,7 +9,7 @@ use crate::{
 const SERVICE: &str = "tinyobserve";
 const REFUSED_NAME: &str = "tinyobserve.ingest.refused";
 const REFUSED_UNIT: &str = "{batch}";
-const REFUSED_REASONS: [&str; 3] = ["disk_full", "storage_unavailable", "write_failed"];
+const REFUSED_REASONS: [&str; 4] = ["disk_full", "storage_unavailable", "write_failed", "busy"];
 
 const SET_ASIDE_NAME: &str = "tinyobserve.ingest.set_aside";
 const SET_ASIDE_UNIT: &str = "{record}";
@@ -54,6 +54,10 @@ impl IngestCounts {
             Error::WriteFailed(_) => 2,
         };
         self.refused[reason].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn busy(&self) {
+        self.refused[3].fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn points(&self, start_unix_nano: u64, now_unix_nano: u64) -> Vec<Point> {

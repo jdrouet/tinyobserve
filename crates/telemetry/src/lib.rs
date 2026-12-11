@@ -521,6 +521,11 @@ impl<S> Ingest<S> {
         }
         Ok(())
     }
+
+    /// Counts a Batch the caller refused because too many requests were in flight.
+    pub fn count_busy(&self) {
+        self.counts.busy();
+    }
 }
 
 impl<S: MetricStore> Ingest<S> {
@@ -1721,6 +1726,17 @@ mod tests {
         let open = Ingest::new(MetricFake::default(), DiskGate::open(), Config::default());
         assert!(open.refuse_if_full().is_ok());
         assert_eq!(refused_counts(&open.counts()), [0; 3]);
+    }
+
+    #[test]
+    fn busy_refusals_are_counted_apart() {
+        let ingest = Ingest::new(MetricFake::default(), DiskGate::open(), Config::default());
+        ingest.count_busy();
+        ingest.count_busy();
+        let points = ingest.counts().points(0, 0);
+        let busy = crate::self_metrics::count_of(&points, "tinyobserve.ingest.refused", "busy");
+        assert_eq!(busy, Some(2));
+        assert_eq!(refused_counts(&ingest.counts()), [0; 3]);
     }
 
     #[test]

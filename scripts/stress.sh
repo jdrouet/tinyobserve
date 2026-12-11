@@ -159,6 +159,17 @@ sample_until_k6_exits() {
   done
 }
 
+# Self-metrics flush once a minute, so wait for the flush that follows the last request.
+save_refusals() {
+  local end start
+  sleep 65
+  end="$(date +%s)000000000"
+  start="$(( $(date +%s) - 3600 ))000000000"
+  docker exec "$HELPER" wget -q -O - --header "Authorization: Bearer $API" --header 'Content-Type: application/json' \
+    --post-data "{\"name\":\"tinyobserve.ingest.refused\",\"start_unix_nano\":\"$start\",\"end_unix_nano\":\"$end\",\"step_nanos\":\"3600000000000\",\"aggregation\":\"last\",\"by\":[\"reason\"]}" \
+    http://stress-tinyobserve:8080/api/metrics/query > "$OUT/refused.json" || echo "warning: cannot read tinyobserve.ingest.refused" >&2
+}
+
 finish() {
   local peak
   peak="$(cgroup_read memory.peak)"
@@ -192,6 +203,7 @@ main() {
   write_run_info
   start_k6
   sample_until_k6_exits
+  save_refusals
   finish
 }
 

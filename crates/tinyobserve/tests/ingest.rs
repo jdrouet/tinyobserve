@@ -2114,10 +2114,11 @@ fn launch_fast(test: &str) -> Server {
 }
 
 #[cfg(feature = "fault-injection")]
-const SELF_METRIC_PAIRS: [(&str, &str); 7] = [
+const SELF_METRIC_PAIRS: [(&str, &str); 8] = [
     ("tinyobserve.ingest.refused", "disk_full"),
     ("tinyobserve.ingest.refused", "storage_unavailable"),
     ("tinyobserve.ingest.refused", "write_failed"),
+    ("tinyobserve.ingest.refused", "busy"),
     ("tinyobserve.ingest.set_aside", "unsupported_point_kind"),
     ("tinyobserve.ingest.set_aside", "invalid_bucket_bounds"),
     ("tinyobserve.ingest.set_aside", "invalid_span_id"),

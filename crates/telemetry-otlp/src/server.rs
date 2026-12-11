@@ -157,6 +157,7 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
         return ingest_reply(Err(err));
     }
     let Ok(_permit) = Arc::clone(&state.permits).try_acquire_owned() else {
+        state.ingest.count_busy();
         return unavailable(14, "too many requests in flight", "1");
     };
 
