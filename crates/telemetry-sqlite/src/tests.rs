@@ -5104,6 +5104,7 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
         .unwrap();
 
     let store = start_retention(&dir);
+    assert!(names_list_index_exists(&dir, 0));
 
     for i in 0..=MAX_WRITE_FAILURES as u64 {
         let point = gauge("m", 20 + i, &attrs("svc"));

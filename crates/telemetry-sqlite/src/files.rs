@@ -418,7 +418,7 @@ impl SqliteStore {
         Self::clear_stale_sidecars(&path)?;
         let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
-        // The index is an optimisation and never blocks a write.
+        // The indexes are an optimisation and never block a write.
         if signal == Signal::Metrics {
             for sql in SERIES_INDEXES {
                 if let Err(err) = conn.execute_batch(sql) {
