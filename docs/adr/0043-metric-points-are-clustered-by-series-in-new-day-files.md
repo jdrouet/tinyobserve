@@ -1,5 +1,7 @@
 # Metric points are clustered by Series in new day files
 
+Amended by ADR 0044: in day files created from this version, points also have a nullable bounds column, and histogram bounds are kept once per file in a bounds table.
+
 Issue #572. A metric day file stores points in arrival order, so one Series is spread over every page written in the range. On a small VM most of a day file is not in the page cache, and a cold read of a Series touches one scattered page per point. A 6 hour query over `http.server.request.duration` timed out.
 
 ## Decision
