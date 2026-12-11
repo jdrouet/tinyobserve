@@ -5460,6 +5460,24 @@ fn older_layouts_get_an_empty_bounds_table_and_keep_their_layout() {
     assert_eq!(read_points(&dir, 2 * DAY), points);
 }
 
+fn table_names(conn: &Connection) -> Vec<String> {
+    conn.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn a_failed_day_file_setup_leaves_no_day_file() {
     let dir = temp_dir("failed_day_setup");
@@ -5492,14 +5510,7 @@ fn a_day_file_left_mid_setup_by_a_crash_reads_empty_then_gets_all_its_tables() {
     write_points(&store, vec![gauge("m", 10, &attrs("svc"))]);
 
     assert!(!leftover.exists());
-    let tables: Vec<String> = Connection::open(&path)
-        .unwrap()
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let tables = table_names(&Connection::open(&path).unwrap());
     assert_eq!(tables, ["batches", "bounds", "points", "series"]);
     assert!(series_index_exists(&dir, 0));
     assert!(names_list_index_exists(&dir, 0));
@@ -5512,11 +5523,7 @@ fn a_created_day_file_is_in_wal_mode_with_no_sidecars() {
     drop(SqliteStore::open(&dir).unwrap());
     let path = metrics_file(&dir, 0);
     files::create_day(&path, &[schema::METRICS_SCHEMA, schema::BATCHES_SCHEMA]).unwrap();
-    let mut names: Vec<_> = fs::read_dir(dir.join("metrics"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
+    let names = dir_names(&dir.join("metrics"));
     assert_eq!(names, ["1970-01-01.sqlite"]);
     let reader =
         Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
@@ -5608,14 +5615,7 @@ fn a_half_built_metrics_day_file_is_completed_by_a_write() {
         half_built_day(&dir, 0, tables);
         let store = SqliteLogStore::start(&dir).unwrap();
         write_points(&store, vec![gauge("m", 10, &attrs("svc"))]);
-        let listed: Vec<String> = Connection::open(metrics_file(&dir, 0))
-            .unwrap()
-            .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
+        let listed = table_names(&Connection::open(metrics_file(&dir, 0)).unwrap());
         assert_eq!(
             listed,
             ["batches", "bounds", "points", "series"],
@@ -5653,11 +5653,7 @@ fn a_stored_span_creates_its_traces_day_file_through_the_shared_setup() {
     fs::write(&leftover, b"half built").unwrap();
     write_spans(&store, vec![span(1, 10, &attrs("svc"))]);
 
-    let mut names: Vec<_> = fs::read_dir(dir.join("traces"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
+    let names = dir_names(&dir.join("traces"));
     assert_eq!(
         names,
         [
@@ -5675,13 +5671,7 @@ fn a_stored_span_creates_its_traces_day_file_through_the_shared_setup() {
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
-    let tables: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let tables = table_names(&conn);
     assert_eq!(tables, ["batches", "spans"]);
     let reader = SqliteStore::open(&dir).unwrap();
     assert!(reader.trace(&[1; 16], || false).unwrap().is_some());
