@@ -5458,15 +5458,6 @@ fn older_layouts_get_an_empty_bounds_table_and_keep_their_layout() {
     assert_eq!(read_points(&dir, 2 * DAY), points);
 }
 
-fn metrics_dir_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<_> = fs::read_dir(dir.join("metrics"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
 #[test]
 fn a_failed_day_file_setup_leaves_no_day_file() {
     let dir = temp_dir("failed_day_setup");
@@ -5519,7 +5510,12 @@ fn a_created_day_file_is_in_wal_mode_with_no_sidecars() {
     drop(SqliteStore::open(&dir).unwrap());
     let path = metrics_file(&dir, 0);
     files::create_day(&path, &[schema::METRICS_SCHEMA, schema::BATCHES_SCHEMA]).unwrap();
-    assert_eq!(metrics_dir_names(&dir), ["1970-01-01.sqlite"]);
+    let mut names: Vec<_> = fs::read_dir(dir.join("metrics"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["1970-01-01.sqlite"]);
     let reader =
         Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mode: String = reader

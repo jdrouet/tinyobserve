@@ -194,8 +194,9 @@ fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     Ok(conn)
 }
 
-// The file is already in WAL mode when renamed: switching a file with content later would
-// write a journal, and a crash then leaves one that read-only readers cannot recover.
+// Built under a temporary name: readers skip a day with no main file, so a crash never
+// exposes one missing tables. Already in WAL mode when renamed: switching later writes a
+// journal that read-only readers cannot recover after a crash.
 pub(crate) fn create_day(path: &Path, statements: &[&str]) -> Result<(), Error> {
     let tmp = path.with_extension("sqlite-new");
     let conn = Connection::open(&tmp)?;
@@ -438,11 +439,12 @@ impl SqliteStore {
         let _guard = lock(&files);
         let path = self.path(signal, day);
         if Self::clear_stale_sidecars(&path)? {
-            let mut statements = vec![schema, BATCHES_SCHEMA];
-            if signal == Signal::Logs {
-                statements.push(RECEIPTS_SCHEMA);
-            }
-            create_day(&path, &statements)?;
+            let receipts = if signal == Signal::Logs {
+                RECEIPTS_SCHEMA
+            } else {
+                ""
+            };
+            create_day(&path, &[schema, BATCHES_SCHEMA, receipts])?;
         }
         let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
