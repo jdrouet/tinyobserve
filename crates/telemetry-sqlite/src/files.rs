@@ -351,7 +351,7 @@ impl SqliteStore {
         let days = match owned_days(&dir, u64::MAX) {
             Ok(days) => days,
             Err(err) => {
-                eprintln!("Series name index failed: {err}");
+                eprintln!("Series indexes failed: {err}");
                 return;
             }
         };
@@ -365,7 +365,7 @@ impl SqliteStore {
                 Ok(true) => added += 1,
                 Ok(false) => {}
                 Err(err) => eprintln!(
-                    "Series name index failed for metrics day file {}: {err}",
+                    "Series indexes failed for metrics day file {}: {err}",
                     day_name(index)
                 ),
             }
@@ -388,13 +388,7 @@ impl SqliteStore {
         if has_indexes {
             return Ok(false);
         }
-        let mut first = None;
-        for sql in SERIES_INDEXES {
-            if let Err(err) = conn.execute_batch(sql) {
-                first.get_or_insert(err);
-            }
-        }
-        first.map_or(Ok(true), |err| Err(err.into()))
+        Ok(create_series_indexes(&conn, &day_name(index)))
     }
 
     // Sidecars left by a deleted day would be replayed into a fresh file of the same name.
@@ -450,11 +444,7 @@ impl SqliteStore {
         conn.execute_batch(schema)?;
         // The indexes are an optimisation and never block a write.
         if signal == Signal::Metrics {
-            for sql in SERIES_INDEXES {
-                if let Err(err) = conn.execute_batch(sql) {
-                    eprintln!("Series name index failed for metrics day file {day}: {err}");
-                }
-            }
+            create_series_indexes(&conn, day);
         }
         conn.execute_batch(BATCHES_SCHEMA)?;
         if signal == Signal::Logs {
@@ -463,4 +453,16 @@ impl SqliteStore {
         self.connections.insert(key, conn);
         Ok(())
     }
+}
+
+// Tries every index even after a failure; returns whether all exist.
+fn create_series_indexes(conn: &Connection, day: &str) -> bool {
+    let mut all = true;
+    for (name, sql) in SERIES_INDEXES {
+        if let Err(err) = conn.execute_batch(sql) {
+            eprintln!("Series index {name} failed for metrics day file {day}: {err}");
+            all = false;
+        }
+    }
+    all
 }
