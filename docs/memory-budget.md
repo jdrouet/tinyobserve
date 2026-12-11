@@ -48,7 +48,7 @@ The generators run for the duration given to the script (3600 seconds by default
 
 ## 3. How it is measured
 
-The script builds the image from the `Dockerfile`, then starts tinyobserve with `--memory=1g`, `--memory-swap=1g` and `--cpus=0.125`, with no restart policy. A small helper container shares the host cgroup namespace and reads the cgroup v2 files of the tinyobserve container. Before the load starts, the script reads `memory.max`, `memory.swap.max` and `cpu.max` and stops unless they are 1073741824, 0 and `12500 100000`.
+The script builds the image from the `Dockerfile`, then starts tinyobserve with `--memory=1g`, `--memory-swap=1g` and `--cpus=0.125`, with no restart policy. A small helper container shares the host cgroup namespace and reads the cgroup v2 files of the tinyobserve container. Before the load starts, the script reads `memory.max`, `memory.swap.max` and `cpu.max` and stops unless they are 1073741824, 0 and `12500 100000`. Under the systemd cgroup driver, which rounds the CPU quota up to 10 ms per second, `cpu.max` must be `13000 100000` instead.
 
 Every 10 seconds the script records these values in `samples.csv`:
 
