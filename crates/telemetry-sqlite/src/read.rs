@@ -32,9 +32,8 @@ pub(crate) const SERIES_TAGS_SQL: &str =
 pub(crate) const SERIES_AGGREGATE_SQL: &str =
     "SELECT id, kind, monotonic, temporality, resource_attributes, attributes
      FROM series WHERE name = ?1 ORDER BY id";
-// NOT INDEXED: the name index would add a row lookup per Series to this full listing.
-pub(crate) const SERIES_NAMES_SQL: &str =
-    "SELECT name, kind, monotonic, unit, id FROM series NOT INDEXED
+// The covering series_names_list index returns rows in this order (ADR 0045).
+pub(crate) const SERIES_NAMES_SQL: &str = "SELECT name, kind, monotonic, unit, id FROM series
      ORDER BY name, kind, monotonic, unit, id";
 
 pub(crate) const POINTS_IN_RANGE_SQL: &str =
