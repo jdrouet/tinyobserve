@@ -5628,6 +5628,104 @@ fn a_half_built_metrics_day_file_is_completed_by_a_write() {
     }
 }
 
+fn logs_file(dir: &Path, index: u64) -> PathBuf {
+    dir.join("logs")
+        .join(format!("{}.{}", day_name(index), files::MAIN_EXT))
+}
+
+/// The two forms an older version left behind: no bytes, or only the WAL header.
+fn leave_half_built(path: &Path, wal_header: bool) {
+    if wal_header {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "wal").unwrap();
+    } else {
+        fs::write(path, b"").unwrap();
+    }
+}
+
+#[test]
+fn a_half_built_logs_day_file_contributes_nothing() {
+    let reference = store_with("half_built_logs_reference", [10, 2 * DAY + 10]).0;
+    let reference_store = SqliteStore::open(&reference).unwrap();
+    for wal_header in [false, true] {
+        let (dir, store) = store_with(&format!("half_built_logs_{wal_header}"), [10, 2 * DAY + 10]);
+        leave_half_built(&logs_file(&dir, 1), wal_header);
+        let all = query(0, 3 * DAY);
+        let count = log_count_query(0, 3 * DAY, &[]);
+        assert_eq!(
+            store.scan(0..3 * DAY).unwrap().len(),
+            2,
+            "wal_header={wal_header}"
+        );
+        assert_eq!(
+            times(&pages(&store, &all, 1)),
+            [2 * DAY + 10, 10],
+            "wal_header={wal_header}"
+        );
+        let counts = filters(&store, &all, UNLIMITED);
+        assert_eq!(
+            counts,
+            filters(&reference_store, &all, UNLIMITED),
+            "wal_header={wal_header}"
+        );
+        assert_eq!(counts.severity.total, 2, "wal_header={wal_header}");
+        let counted = store.count_logs(&count, || false).unwrap();
+        assert_eq!(
+            counted,
+            reference_store.count_logs(&count, || false).unwrap(),
+            "wal_header={wal_header}"
+        );
+        assert!(!counted.is_empty(), "wal_header={wal_header}");
+    }
+}
+
+#[test]
+fn a_half_built_traces_day_file_contributes_nothing() {
+    let resource = attrs("svc");
+    let spans = || {
+        vec![
+            span(3, 2 * DAY + 10, &resource),
+            span(2, 20, &resource),
+            span(1, 10, &resource),
+        ]
+    };
+    let reference = trace_store("half_built_traces_reference", spans()).0;
+    let reference_store = SqliteStore::open(&reference).unwrap();
+    let all = tquery(0, 3 * DAY);
+    let expected = trace_pages(&reference_store, &all, 1, WIDE);
+    for wal_header in [false, true] {
+        let (dir, store) = trace_store(&format!("half_built_traces_{wal_header}"), spans());
+        leave_half_built(&traces_file(&dir, 1), wal_header);
+        let found = trace_pages(&store, &all, 1, WIDE);
+        assert_eq!(found, expected, "wal_header={wal_header}");
+        assert_eq!(trace_ids(&found), [3, 2, 1], "wal_header={wal_header}");
+        let one = store.trace(&[1; 16], || false).unwrap().unwrap();
+        assert_eq!(one.summary.span_count, 1, "wal_header={wal_header}");
+        assert_eq!(
+            store.scan_trace(&[1; 16]).unwrap().len(),
+            1,
+            "wal_header={wal_header}"
+        );
+    }
+}
+
+#[test]
+fn a_half_built_logs_or_traces_day_file_is_completed_by_a_write() {
+    let dir = temp_dir("half_built_logs_traces_completed");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    fs::write(logs_file(&dir, 0), b"").unwrap();
+    store.append(&[record(10, &attrs("svc"))]).unwrap();
+    let listed = table_names(&Connection::open(logs_file(&dir, 0)).unwrap());
+    assert_eq!(listed, ["batches", "logs", "receipts"]);
+    assert_eq!(store.scan(0..DAY).unwrap().len(), 1);
+
+    fs::write(traces_file(&dir, 0), b"").unwrap();
+    store.append_traces(&[span(1, 10, &attrs("svc"))]).unwrap();
+    let listed = table_names(&Connection::open(traces_file(&dir, 0)).unwrap());
+    assert_eq!(listed, ["batches", "spans"]);
+    assert_eq!(store.scan_trace(&[1; 16]).unwrap().len(), 1);
+}
+
 fn traces_file(dir: &Path, index: u64) -> PathBuf {
     dir.join("traces")
         .join(format!("{}.{}", day_name(index), files::MAIN_EXT))

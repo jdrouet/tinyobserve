@@ -101,6 +101,14 @@ pub(crate) fn layout(conn: &Connection) -> Result<Option<Layout>, Error> {
     )
 }
 
+fn has_table(conn: &Connection, table: &str) -> Result<bool, Error> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        params![table],
+        |row| row.get(0),
+    )?)
+}
+
 // Row 13 is the stored size of the record.
 pub(crate) const SEARCH_SQL: &str =
     "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
@@ -126,6 +134,9 @@ impl SqliteStore {
             }
             let path = self.path(Signal::Traces, &day_name(index));
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            if !has_table(&conn, "spans")? {
+                continue;
+            }
             let mut select = conn.prepare(&format!(
                 "SELECT {SPAN_COLUMNS} FROM spans WHERE trace_id = ?1 ORDER BY start_time, rowid"
             ))?;
@@ -153,8 +164,9 @@ impl SqliteStore {
             if cancelled() {
                 return Ok(None);
             }
-            let path = self.path(Signal::Traces, &day_name(index));
-            conns.push(open_read_only(&path, deadline)?);
+            if let Some(conn) = self.open_day(Signal::Traces, "spans", index, deadline)? {
+                conns.push(conn);
+            }
         }
         Ok(Some(conns))
     }
@@ -271,6 +283,22 @@ impl SqliteStore {
         }
         let conn = open_read_only(&path, deadline)?;
         Ok(layout(&conn)?.map(|layout| (conn, layout)))
+    }
+
+    /// `None` for a file an older version left without its table: it never got data.
+    fn open_day(
+        &self,
+        signal: Signal,
+        table: &str,
+        day_index: u64,
+        deadline: &Deadline,
+    ) -> Result<Option<Connection>, Error> {
+        let path = self.path(signal, &day_name(day_index));
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = open_read_only(&path, deadline)?;
+        Ok(has_table(&conn, table)?.then_some(conn))
     }
 
     /// Streams the matching points of every day file into the aggregator. A cancelled
@@ -586,6 +614,9 @@ impl SqliteStore {
                 continue;
             }
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            if !has_table(&conn, "logs")? {
+                continue;
+            }
             let mut select = conn.prepare(
                 "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
                     body, attributes, resource_attributes, trace_id, span_id, flags
@@ -640,11 +671,9 @@ impl SqliteStore {
             if cancelled() {
                 return Ok(empty);
             }
-            let path = self.path(Signal::Logs, &day_name(day_index));
-            if !path.exists() {
+            let Some(conn) = self.open_day(Signal::Logs, "logs", day_index, &deadline)? else {
                 continue;
-            }
-            let conn = open_read_only(&path, &deadline)?;
+            };
             deadline.arm();
             let mut select = conn.prepare(SEARCH_SQL)?;
             let mut rows = select.query(params![
@@ -724,11 +753,9 @@ impl SqliteStore {
             if cancelled() {
                 return Ok(FilterCounts::default());
             }
-            let path = self.path(Signal::Logs, &day_name(day_index));
-            if !path.exists() {
+            let Some(conn) = self.open_day(Signal::Logs, "logs", day_index, &deadline)? else {
                 continue;
-            }
-            let conn = open_read_only(&path, &deadline)?;
+            };
             deadline.arm();
             let mut select = conn.prepare(SEARCH_SQL)?;
             let mut rows = select.query(params![start, last, i32::MIN, i64::MAX, i64::MAX])?;
@@ -774,11 +801,9 @@ impl SqliteStore {
                 return Ok(Vec::new());
             }
             let _guard = lock(&self.files);
-            let path = self.path(Signal::Logs, &day_name(day_index));
-            if !path.exists() {
+            let Some(conn) = self.open_day(Signal::Logs, "logs", day_index, &deadline)? else {
                 continue;
-            }
-            let conn = open_read_only(&path, &deadline)?;
+            };
             let mut select = conn.prepare(
                 "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
                     body, attributes, resource_attributes, trace_id, span_id, flags
@@ -814,11 +839,10 @@ impl SqliteStore {
             if cancelled() {
                 return Ok(None);
             }
-            let path = self.path(Signal::Traces, &day_name(day_index));
-            if !path.exists() {
+            let Some(conn) = self.open_day(Signal::Traces, "spans", day_index, &work.deadline)?
+            else {
                 continue;
-            }
-            let conn = open_read_only(&path, &work.deadline)?;
+            };
             work.deadline.arm();
             let mut select = conn.prepare(
                 "SELECT start_time, end_time, name, resource_attributes,
@@ -895,11 +919,10 @@ impl SqliteStore {
             if cancelled() {
                 return Ok(empty);
             }
-            let path = self.path(Signal::Traces, &day_name(day_index));
-            if !path.exists() {
+            let Some(conn) = self.open_day(Signal::Traces, "spans", day_index, &work.deadline)?
+            else {
                 continue;
-            }
-            let conn = open_read_only(&path, &work.deadline)?;
+            };
             work.deadline.arm();
             // ponytail: the per-day sort is not cancellable inside the statement and is only
             // bounded by one day file; the upgrade is a start_time index via a new ADR.
