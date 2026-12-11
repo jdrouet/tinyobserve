@@ -5095,6 +5095,23 @@ fn an_unreadable_metrics_day_file_does_not_stop_the_backfill() {
 }
 
 #[test]
+fn a_half_built_metrics_day_file_is_skipped_by_the_series_backfill() {
+    for tables in 1..3 {
+        let dir = stored(
+            &format!("series_backfill_half_built_{tables}"),
+            vec![gauge("m", DAY + 10, &attrs("svc"))],
+        );
+        drop_series_index(&dir, 1);
+        half_built_day(&dir, 0, tables);
+
+        start_retention(&dir);
+
+        assert!(!series_index_exists(&dir, 0), "tables={tables}");
+        assert!(series_index_exists(&dir, 1), "tables={tables}");
+    }
+}
+
+#[test]
 fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
     let dir = stored("series_index_fails", vec![gauge("m", 10, &attrs("svc"))]);
     drop_series_index(&dir, 0);

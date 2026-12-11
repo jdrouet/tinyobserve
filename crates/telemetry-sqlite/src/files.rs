@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name, day_of};
+use crate::read::layout;
 use crate::schema::{
     BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_INDEXES, TRACES_SCHEMA,
 };
@@ -379,6 +380,10 @@ impl SqliteStore {
     fn index_series_of(&self, index: u64) -> Result<bool, Error> {
         let path = self.path(Signal::Metrics, &day_name(index));
         let conn = open_writer(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // A file an older version left half-built never got data; a write completes it.
+        if layout(&conn)?.is_none() {
+            return Ok(false);
+        }
         let has_indexes = conn.query_row(
             "SELECT count(*) = 2 FROM sqlite_master
              WHERE type = 'index' AND name IN ('series_name', 'series_names_list')",
