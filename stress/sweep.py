@@ -107,6 +107,7 @@ def summarise(run):
     secs = max(1, last - start)
     row = {
         "run": run.name,
+        "store": info.get("store", "sqlite"),
         "max_in_flight": info.get("max_in_flight", "default"),
         "metrics_rate": info.get("METRICS_RATE_END", ""),
         "logs_rate": info.get("LOGS_RATE_END", ""),

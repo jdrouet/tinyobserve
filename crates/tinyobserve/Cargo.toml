@@ -37,6 +37,7 @@ tinyobserve-alerting-webhook = { workspace = true }
 tinyobserve-telemetry = { workspace = true }
 tinyobserve-telemetry-api = { workspace = true }
 tinyobserve-telemetry-otlp = { workspace = true }
+tinyobserve-telemetry-parquet = { workspace = true }
 tinyobserve-telemetry-sqlite = { workspace = true }
 tinyobserve-telemetry-ui = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "signal", "sync"] }

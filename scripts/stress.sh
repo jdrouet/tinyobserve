@@ -13,6 +13,7 @@ STRESS_HOST="${STRESS_HOST:-}"
 STRESS_MEMORY="${STRESS_MEMORY:-1g}"
 STRESS_SWAP="${STRESS_SWAP:-$STRESS_MEMORY}"
 STRESS_MAX_IN_FLIGHT="${STRESS_MAX_IN_FLIGHT:-}"
+STRESS_STORE="${STRESS_STORE:-}"
 STRESS_CPUS="${STRESS_CPUS:-2}"
 SAMPLE_INTERVAL=5
 TINY_CPUSET=""
@@ -105,9 +106,10 @@ ship_image() {
 
 # The config is copied in as a tar stream, so the same command works through ssh.
 start_tinyobserve() {
-  local ports=()
+  local ports=() store=()
+  [ -z "$STRESS_STORE" ] || store=(-e "TINYOBSERVE_EXPERIMENT_STORE=$STRESS_STORE")
   [ -z "$STRESS_HOST" ] || ports=(-p "127.0.0.1:$INGEST_PORT:4318" -p "127.0.0.1:$API_PORT:8080")
-  rdocker create --name "$TINY" --network "$RUN" --network-alias stress-tinyobserve "${ports[@]}" \
+  rdocker create --name "$TINY" --network "$RUN" --network-alias stress-tinyobserve "${ports[@]}" "${store[@]}" \
     --label "$LABEL" --memory="$STRESS_MEMORY" --memory-swap="$STRESS_SWAP" --cpus="$STRESS_CPUS" --cpuset-cpus="$TINY_CPUSET" \
     -v "$RUN-data:/var/lib/tinyobserve" "$IMAGE" >/dev/null
   tar -C "$TMP" -c tinyobserve | rdocker cp - "$TINY:/etc/"
@@ -168,6 +170,7 @@ write_run_info() {
     echo "host: ${STRESS_HOST:-local}"
     echo "swap: $STRESS_SWAP"
     echo "max_in_flight: ${STRESS_MAX_IN_FLIGHT:-default}"
+    echo "store: ${STRESS_STORE:-sqlite}"
     echo "cgroup: ${CGROUP:-unavailable}"
     rdocker info --format 'NCPU: {{.NCPU}}
 MemTotal: {{.MemTotal}}

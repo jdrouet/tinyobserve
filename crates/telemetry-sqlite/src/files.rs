@@ -188,7 +188,13 @@ pub(crate) fn lock(files: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
 fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     let conn = Connection::open_with_flags(path, flags)?;
     conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
-    conn.pragma_update(None, "synchronous", "FULL")?;
+    // Experiment: TINYOBSERVE_EXPERIMENT_STORE=sqlite-normal trades durability for ingest speed.
+    let sync = if std::env::var("TINYOBSERVE_EXPERIMENT_STORE").as_deref() == Ok("sqlite-normal") {
+        "NORMAL"
+    } else {
+        "FULL"
+    };
+    conn.pragma_update(None, "synchronous", sync)?;
     Ok(conn)
 }
 

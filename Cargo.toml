@@ -32,6 +32,7 @@ tinyobserve-alerting-webhook = { path = "crates/alerting-webhook" }
 tinyobserve-telemetry = { path = "crates/telemetry" }
 tinyobserve-telemetry-api = { path = "crates/telemetry-api" }
 tinyobserve-telemetry-otlp = { path = "crates/telemetry-otlp" }
+tinyobserve-telemetry-parquet = { path = "crates/telemetry-parquet" }
 tinyobserve-telemetry-sqlite = { path = "crates/telemetry-sqlite" }
 tinyobserve-telemetry-ui = { path = "crates/telemetry-ui" }
 thiserror = "2"

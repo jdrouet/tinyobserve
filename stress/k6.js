@@ -78,12 +78,9 @@ export const options = {
   scenarios: {
     metrics_ingest: ingestScenario('metricsIngest', 'METRICS', num('METRICS_RATE_START', 1), num('METRICS_RATE_END', 100)),
     logs_ingest: ingestScenario('logsIngest', 'LOGS', num('LOGS_RATE_START', 1), num('LOGS_RATE_END', 100)),
-    queries: {
-      executor: 'constant-vus',
-      exec: 'queries',
-      vus: num('QUERY_VUS', 3),
-      duration: DURATION,
-    },
+    ...(num('QUERY_VUS', 3) > 0 && {
+      queries: { executor: 'constant-vus', exec: 'queries', vus: num('QUERY_VUS', 3), duration: DURATION },
+    }),
   },
   thresholds,
   summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],

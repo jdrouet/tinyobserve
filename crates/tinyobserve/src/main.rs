@@ -1,4 +1,5 @@
 mod config;
+mod experiment;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -6,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
+use crate::experiment::ExperimentStore;
 use tinyobserve_alerting::{
     AlertStore, Connector, Dispatched, Error, Evaluator, KEEP, Notification, Notifier, Outbox,
     dispatch,
@@ -240,7 +242,8 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     });
     eprintln!("alerting loaded ({})", counts(&live_alerting.borrow()));
     let ingest_addr = config.ingest.listen;
-    let ingest_service = Ingest::new(store.clone(), gate.clone(), config.telemetry);
+    let experiment = ExperimentStore::new(store.clone(), data_dir)?;
+    let ingest_service = Ingest::new(experiment, gate.clone(), config.telemetry);
     let self_metrics = SelfMetrics::new(store.clone(), ingest_service.counts(), gate, now_nanos());
     let mut self_metrics_task = runtime.spawn(async move {
         let period = interval(SELF_METRICS_INTERVAL);
