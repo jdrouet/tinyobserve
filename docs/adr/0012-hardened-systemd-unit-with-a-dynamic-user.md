@@ -2,6 +2,7 @@
 
 Amended by ADR 0021: root also copies the `dashboards` directory into the runtime directory.
 Amended by ADR 0023: a fixed `tinyobserve` user reads `/etc/tinyobserve` directly.
+Note: point 6 is now measured. In the one-hour test in docs/memory-budget.md, anon stayed at or below 7.5 MiB in the 10 second samples and `memory.peak` was 150.1 MiB. `MemoryMax=256M` stays the default.
 
 The Debian package installs `deploy/tinyobserve.service`. The unit runs tinyobserve with no fixed account and as little access as it needs. tinyobserve has no TLS, so the example config listens on loopback only.
 

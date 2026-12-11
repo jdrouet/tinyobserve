@@ -214,7 +214,7 @@ The exporter was named `otlphttp` before. Collector 0.165.0 still accepts that n
 curl -s http://127.0.0.1:8888/metrics | grep otelcol_exporter_queue_size
 ```
 
-Then remove the old `exporter_otlphttp__*` files from `/var/lib/otelcol-contrib/queue`.
+After the restart, remove the old `exporter_otlphttp__*` files from `/var/lib/otelcol-contrib/queue`.
 
 tinyobserve answers 413 in these cases:
 
@@ -589,7 +589,11 @@ The `[telemetry]` section sets how many days each signal is kept: `logs_retentio
 
 `disk_cap_percent` (80 by default, 1 to 99) is the share of the filesystem holding `storage.data_dir` that may be used. It is measured like `df`, so it is not a limit on the bytes tinyobserve itself writes. tinyobserve checks it at startup and every 10 seconds. Above the cap, it deletes the oldest UTC day of any signal first, with that day's files for all signals, until use is back under the cap. It never deletes today's data, even for a signal whose other days are gone. It also keeps the newest stored day of all signals when that day is more than 1 day behind today, so a clock set too far ahead cannot make it delete everything: it then deletes nothing more and the log says `disk cap refused`. Right after UTC midnight it can still delete yesterday. If nothing more can be deleted and the disk is still above the cap, collectors get 503 with `Retry-After: 10` and nothing is written. The collector exporter retries from its sending queue, and ingest resumes by itself once space is freed. Ingest is also refused until the first measurement succeeds. Use can pass the cap by up to 10 seconds of ingest, so leave margin.
 
-The unit sets `MemoryMax=256M`. This value is a starting point and has not been load tested. For memory measured in a container limited to 1 GB, see [memory-budget.md](memory-budget.md). To change it:
+The unit sets `MemoryMax=256M`. In the one-hour test in [memory-budget.md](memory-budget.md), in a container limited to 1 GB, at 100 log records, 167 metric points and 50 spans per second and with no query traffic, anon (the process's own memory) stayed at or below 7.5 MiB in the 10 second samples. Page cache reached 106.8 MiB at the final read, and `memory.peak` was 150.1 MiB.
+
+Page cache counts against `MemoryMax`. At the limit the kernel tries to reclaim page cache first, and it kills the process only when it cannot free enough memory. So the limit also sets how much of the day files stays cached for queries. A higher value lets tinyobserve keep more of them cached, at the expense of the collector and the system on a 1 GB VM. `MemoryMax` reserves nothing. The test does not include queries, and each query uses its own working memory.
+
+To change it:
 
 ```sh
 sudo systemctl edit tinyobserve

@@ -4,31 +4,31 @@ This page describes a repeatable test that runs tinyobserve in a container limit
 
 ## 1. Results
 
-The table shows the one-hour run of commit `06edcf6`, which is main at `e58c1ed` plus this change. It is the output of `scripts/memory-proof.sh` with the default duration. Both verdicts passed.
+The table shows the one-hour run of commit `b613a80`. It is the output of `scripts/memory-proof.sh` with the default duration. Both verdicts passed. The script at that commit named the exporter `otlphttp`, the deprecated alias of `otlp_http`.
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-02 |
-| Commit | `06edcf6d2a9d421dfeb6da060fb62dca55bb882a` |
-| Host and Docker runtime | Apple silicon Mac (arm64), 10 CPUs, 16 GB, OrbStack with Docker Engine 29.8.2, kernel 7.2.12, cgroup v2 (cgroupfs) |
-| Duration | 3600 s of load, plus drain and a 70 s flush wait |
-| `memory.peak` | 94.9 MiB (budget 200 MiB), `oom_kill` 0 |
-| Max anon | 7.4 MiB |
-| Max file (page cache) | 24.6 MiB in the 10 s samples, 60.4 MiB at the final read |
-| `docker stats` memory, max | 13.3 MiB (collector: 118.0 MiB, outside the limit) |
-| Average CPU cores | 0.0176 of the 0.125 allowed, peak 5.9% in `docker stats` |
-| Throttled periods | 486 of 34562 (1.41%), 21.4 s throttled in the hour |
+| Date | 2026-12-11 |
+| Commit | `b613a8049fd18449d4fb0f65985f3834c2061a68` |
+| Host and Docker runtime | Linux x86_64 (Debian GNU/Linux 13), 8 CPUs, 16 GB, Docker Engine 29.10.1, kernel 6.12.118+deb13-amd64, cgroup v2 (systemd driver) |
+| Duration | 3600 s of load (3632 s wall time, staggered start), plus drain and a 70 s flush wait |
+| `memory.peak` | 150.1 MiB (budget 200 MiB), `oom_kill` 0 |
+| Max anon | 7.5 MiB |
+| Max file (page cache) | 103.3 MiB in the 10 s samples, 106.8 MiB at the final read |
+| `docker stats` memory, max | 23.6 MiB (collector: 303.2 MiB, outside the limit) |
+| Average CPU cores | 0.0163 of the 0.125 allowed, peak 3.0% in `docker stats` |
+| Throttled periods | 57 of 31541 (0.18%), 4.3 s throttled in the hour |
 | Achieved rates (logs/s, points/s, spans/s) | 100.0, 166.7, 50.0 |
-| Logs: sent, stored distinct, duplicates, `send_failed` | 360035, 360035, 0, 0 |
+| Logs: sent, stored distinct, duplicates, `send_failed` | 360037, 360037, 0, 0 |
 | Metric points: sent, stored distinct, duplicates, `send_failed` | 600020, 600020, 0, 0 |
 | Spans: sent, stored distinct, duplicates, `send_failed` | 180040, 180040, 0, 0 |
-| Series named `gen` | 10031 |
-| Volume footprint (`du`) and `tinyobserve.storage.size` | 127280 KiB (about 124.3 MiB); logs 43.0 MB, metrics 40.8 MB, traces 46.5 MB |
+| Series named `gen` | 10030 |
+| Volume footprint (`du`) and `tinyobserve.storage.size` | 111920 KiB (about 109.3 MiB); logs 42.8 MB, metrics 25.4 MB, traces 46.3 MB |
 | Self-metrics: refused, set aside | all 0 |
 | Memory verdict | PASS, clean stop with exit code 0 and `OOMKilled` false |
 | Data verdict | PASS |
 
-Two notes on the numbers. The 94.9 MiB peak is mostly page cache, not process memory: anon stayed at 7.4 MiB or less. The peak is higher than the largest value in the 10 second samples (33.3 MiB), so it was reached between two samples, and the final read shows 60.4 MiB of file cache. An earlier one-hour run on the same code before the latest merge of main gave a peak of 85.1 MiB, anon 7.4 MiB and the same data result. Both figures are far below the budget. Second, the machine ran other workloads during the hour (other builds and test runs), so the CPU numbers include contention. tinyobserve is capped at 1/8 CPU in any case, and it was throttled in 1.41% of the periods.
+In the 10 second samples, anon stayed at or below 7.5 MiB. Page cache (file) reached 106.8 MiB at the final read. The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
 
 ## 2. The load
 
@@ -105,6 +105,7 @@ The test has a limit. It counts records in the day files that the API reads, and
 - Other workloads on the machine compete for CPU. tinyobserve is capped at 1/8 CPU in any case.
 - Only the cgroup of tinyobserve is limited and measured.
 - Traffic goes over TCP in a Docker network, not over loopback.
+- The test sends no query traffic beyond three smoke queries for one source, so it does not measure the memory that queries use.
 
 ## 6. Repeat it
 
