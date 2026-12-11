@@ -5129,7 +5129,9 @@ fn names_list_index_exists(dir: &Path, index: u64) -> bool {
 }
 
 fn day_layout(dir: &Path, index: u64) -> read::Layout {
-    read::layout(&Connection::open(metrics_file(dir, index)).unwrap()).unwrap()
+    read::layout(&Connection::open(metrics_file(dir, index)).unwrap())
+        .unwrap()
+        .unwrap()
 }
 
 fn inline_day(dir: &Path, index: u64) {
@@ -5161,7 +5163,7 @@ fn int_gauge(name: &str, time: u64, value: i64) -> Point {
 fn a_new_metrics_day_file_clusters_points_by_series() {
     let dir = stored("clustered_plans", vec![gauge("m", 10, &attrs("svc"))]);
     let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
-    assert_eq!(read::layout(&conn).unwrap(), read::Layout::Bounds);
+    assert_eq!(read::layout(&conn).unwrap(), Some(read::Layout::Bounds));
     let bounds = "SEARCH b USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN";
     assert_eq!(
         query_plan(&conn, read::POINTS_IN_RANGE_SQL, &["1", "0", "5"]),
@@ -5522,6 +5524,108 @@ fn a_created_day_file_is_in_wal_mode_with_no_sidecars() {
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
+}
+
+fn half_built_day(dir: &Path, index: u64, tables: usize) {
+    let path = metrics_file(dir, index);
+    if tables == 0 {
+        fs::write(path, b"").unwrap();
+        return;
+    }
+    let statements: String = schema::METRICS_SCHEMA
+        .split_inclusive(';')
+        .take(tables)
+        .collect();
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(&statements)
+        .unwrap();
+}
+
+#[test]
+fn a_half_built_metrics_day_file_contributes_nothing() {
+    let points = vec![
+        counter_point(10 * SEC, 100),
+        counter_point(2 * DAY + 5 * SEC, 150),
+        counter_point(2 * DAY + 15 * SEC, 250),
+    ];
+    let reference = stored("half_built_reference", points.clone());
+    let reference_store = SqliteStore::open(&reference).unwrap();
+    let sums = metric_query(0, 3 * DAY, DAY, telemetry::Aggregation::Sum);
+    let rates = metric_query(
+        2 * DAY,
+        2 * DAY + 20 * SEC,
+        10 * SEC,
+        telemetry::Aggregation::Rate,
+    );
+    for tables in 0..3 {
+        let dir = stored(&format!("half_built_{tables}"), points.clone());
+        half_built_day(&dir, 1, tables);
+        let store = SqliteStore::open(&dir).unwrap();
+        assert_eq!(
+            store.scan_metrics(0..3 * DAY).unwrap().len(),
+            3,
+            "tables={tables}"
+        );
+        assert_eq!(
+            aggregate(&dir, &sums, 100).unwrap(),
+            aggregate(&reference, &sums, 100).unwrap(),
+            "tables={tables}"
+        );
+        assert_eq!(
+            aggregate(&dir, &rates, 100).unwrap(),
+            aggregate(&reference, &rates, 100).unwrap(),
+            "tables={tables}"
+        );
+        let names = store.metric_names(0..3 * DAY, 10, || false).unwrap();
+        assert_eq!(
+            names,
+            reference_store
+                .metric_names(0..3 * DAY, 10, || false)
+                .unwrap(),
+            "tables={tables}"
+        );
+        assert_eq!(names.len(), 1, "tables={tables}");
+        let tags = store
+            .metric_tags("m", 0..3 * DAY, 20, 1 << 20, || false)
+            .unwrap();
+        assert_eq!(tags.series, 1, "tables={tables}");
+        assert_eq!(
+            tags,
+            reference_store
+                .metric_tags("m", 0..3 * DAY, 20, 1 << 20, || false)
+                .unwrap(),
+            "tables={tables}"
+        );
+    }
+}
+
+#[test]
+fn a_half_built_metrics_day_file_is_completed_by_a_write() {
+    for tables in 0..3 {
+        let dir = temp_dir(&format!("half_built_completed_{tables}"));
+        drop(SqliteStore::open(&dir).unwrap());
+        half_built_day(&dir, 0, tables);
+        let store = SqliteLogStore::start(&dir).unwrap();
+        write_points(&store, vec![gauge("m", 10, &attrs("svc"))]);
+        let listed: Vec<String> = Connection::open(metrics_file(&dir, 0))
+            .unwrap()
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            listed,
+            ["batches", "bounds", "points", "series"],
+            "tables={tables}"
+        );
+        assert_eq!(day_layout(&dir, 0), read::Layout::Bounds, "tables={tables}");
+        assert!(series_index_exists(&dir, 0), "tables={tables}");
+        assert!(names_list_index_exists(&dir, 0), "tables={tables}");
+        assert_eq!(read_points(&dir, DAY).len(), 1, "tables={tables}");
+    }
 }
 
 fn traces_file(dir: &Path, index: u64) -> PathBuf {
