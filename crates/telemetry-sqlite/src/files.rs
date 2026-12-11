@@ -16,7 +16,9 @@ use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogSto
 use tinyobserve_telemetry::{self as telemetry, Signal};
 
 pub(crate) const MAIN_EXT: &str = "sqlite";
-pub(crate) const SIDECAR_EXTS: [&str; 3] = ["sqlite-wal", "sqlite-shm", "sqlite-journal"];
+// `sqlite-new` is a day file being set up, renamed into place once it has all its tables.
+pub(crate) const SIDECAR_EXTS: [&str; 4] =
+    ["sqlite-wal", "sqlite-shm", "sqlite-journal", "sqlite-new"];
 
 impl telemetry::PartitionStore for SqliteLogStore {
     async fn drop_partitions_before(
@@ -190,6 +192,26 @@ fn open_writer(path: &Path, flags: OpenFlags) -> Result<Connection, Error> {
     conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     Ok(conn)
+}
+
+// Built under a temporary name: readers skip a day with no main file, so a crash never
+// exposes one missing tables. Already in WAL mode when renamed: switching later writes a
+// journal that read-only readers cannot recover after a crash.
+pub(crate) fn create_day(path: &Path, statements: &[&str]) -> Result<(), Error> {
+    let tmp = path.with_extension("sqlite-new");
+    let conn = Connection::open(&tmp)?;
+    conn.query_row("PRAGMA journal_mode=OFF", [], |row| row.get::<_, String>(0))?;
+    for statement in statements {
+        conn.execute_batch(statement)?;
+    }
+    conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
+    conn.close().map_err(|(_, err)| err)?;
+    fs::File::open(&tmp)?.sync_all()?;
+    fs::rename(&tmp, path)?;
+    if let Some(parent) = path.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 impl SqliteStore {
@@ -376,10 +398,11 @@ impl SqliteStore {
     }
 
     // Sidecars left by a deleted day would be replayed into a fresh file of the same name.
-    fn clear_stale_sidecars(main: &Path) -> Result<(), Error> {
+    // Returns whether the main file is absent.
+    fn clear_stale_sidecars(main: &Path) -> Result<bool, Error> {
         match fs::symlink_metadata(main) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Ok(()),
+            _ => return Ok(false),
         }
         for ext in SIDECAR_EXTS {
             let sidecar = main.with_extension(ext);
@@ -399,7 +422,7 @@ impl SqliteStore {
                 Err(err) => return Err(err.into()),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn ensure_open(&mut self, signal: Signal, day: &str) -> Result<(), Error> {
@@ -415,7 +438,14 @@ impl SqliteStore {
         let files = Arc::clone(&self.files);
         let _guard = lock(&files);
         let path = self.path(signal, day);
-        Self::clear_stale_sidecars(&path)?;
+        if Self::clear_stale_sidecars(&path)? {
+            let receipts = if signal == Signal::Logs {
+                RECEIPTS_SCHEMA
+            } else {
+                ""
+            };
+            create_day(&path, &[schema, BATCHES_SCHEMA, receipts])?;
+        }
         let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
         // The indexes are an optimisation and never block a write.
