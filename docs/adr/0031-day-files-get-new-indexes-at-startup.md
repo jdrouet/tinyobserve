@@ -1,5 +1,7 @@
 # Day files get new indexes at startup
 
+Amended by ADR 0045: metrics day files also get series_names_list, the names listing reads it instead of scanning the table, and a file without it is read through series_name with a partial sort.
+
 Amends ADR 0005. The tags of a metric read the whole `series` table of each metrics day file, because the table had no index on the name (issue #221). Metrics day files now have `series_name ON series(name)`.
 
 1. **Writer only.** Only the storage writer applies the day-file schema. Readers open day files read-only, so they cannot build an index. A day file the writer creates or reopens gets the index, and the writer adds it to a file that lacks it.
