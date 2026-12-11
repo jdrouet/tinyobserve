@@ -11,12 +11,13 @@ The table shows the one-hour run of commit `b613a80`. It is the output of `scrip
 | Date | 2026-12-11 |
 | Commit | `b613a8049fd18449d4fb0f65985f3834c2061a68` |
 | Host and Docker runtime | Linux x86_64 (Debian GNU/Linux 13), 8 CPUs, 16 GB, Docker Engine 29.10.1, kernel 6.12.118+deb13-amd64, cgroup v2 (systemd driver) |
+| `cpu.max` | `13000 100000` (0.13 CPU, systemd driver) |
 | Duration | 3600 s of load (3632 s wall time, staggered start), plus drain and a 70 s flush wait |
 | `memory.peak` | 150.1 MiB (budget 200 MiB), `oom_kill` 0 |
 | Max anon | 7.5 MiB |
 | Max file (page cache) | 103.3 MiB in the 10 s samples, 106.8 MiB at the final read |
 | `docker stats` memory, max | 23.6 MiB (collector: 303.2 MiB, outside the limit) |
-| Average CPU cores | 0.0163 of the 0.125 allowed, peak 3.0% in `docker stats` |
+| Average CPU cores | 0.0163 of the 0.13 allowed, peak 3.0% in `docker stats` |
 | Throttled periods | 57 of 31541 (0.18%), 4.3 s throttled in the hour |
 | Achieved rates (logs/s, points/s, spans/s) | 100.0, 166.7, 50.0 |
 | Logs: sent, stored distinct, duplicates, `send_failed` | 360037, 360037, 0, 0 |
@@ -27,6 +28,8 @@ The table shows the one-hour run of commit `b613a80`. It is the output of `scrip
 | Self-metrics: refused, set aside | all 0 |
 | Memory verdict | PASS, clean stop with exit code 0 and `OOMKilled` false |
 | Data verdict | PASS |
+
+A run on a cgroupfs host has `cpu.max` `12500 100000` (0.125 CPU). A run on a systemd host has `13000 100000` (0.13 CPU), slightly more than the 0.125 the script asks for.
 
 The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
 
@@ -102,7 +105,7 @@ The test has a limit. It counts records in the day files that the API reads, and
 - The run records its host and Docker runtime in `run.txt`. On an arm64 host such as Apple silicon, memory use is expected to carry over to x86_64, but CPU speed does not. One eighth of a fast core is not one eighth of a vCPU on a small cloud VM.
 - The generators and the collector run outside the tinyobserve limit. On the real VM, tinyobserve, the collector and the operating system share the 1 GB.
 - Docker can run in a Linux VM on the host, with its own page cache behavior and its own kernel.
-- Other workloads on the machine compete for CPU. tinyobserve is capped at 1/8 CPU in any case.
+- Other workloads on the machine compete for CPU. tinyobserve is capped at 0.125 CPU in any case, or 0.13 under the systemd driver.
 - Only the cgroup of tinyobserve is limited and measured.
 - Traffic goes over TCP in a Docker network, not over loopback.
 - The test sends no query traffic beyond three smoke queries for one source, so it does not measure the memory that queries use.
