@@ -10,7 +10,7 @@ use tokio::sync::oneshot;
 use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name, day_of};
 use crate::schema::{
-    BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_NAME_INDEX, TRACES_SCHEMA,
+    BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_INDEXES, TRACES_SCHEMA,
 };
 use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
 use tinyobserve_telemetry::{self as telemetry, Signal};
@@ -357,16 +357,22 @@ impl SqliteStore {
     fn index_series_of(&self, index: u64) -> Result<bool, Error> {
         let path = self.path(Signal::Metrics, &day_name(index));
         let conn = open_writer(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let has_index = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'series_name')",
+        let has_indexes = conn.query_row(
+            "SELECT count(*) = 2 FROM sqlite_master
+             WHERE type = 'index' AND name IN ('series_name', 'series_names_list')",
             [],
             |row| row.get::<_, bool>(0),
         )?;
-        if has_index {
+        if has_indexes {
             return Ok(false);
         }
-        conn.execute_batch(SERIES_NAME_INDEX)?;
-        Ok(true)
+        let mut first = None;
+        for sql in SERIES_INDEXES {
+            if let Err(err) = conn.execute_batch(sql) {
+                first.get_or_insert(err);
+            }
+        }
+        first.map_or(Ok(true), |err| Err(err.into()))
     }
 
     // Sidecars left by a deleted day would be replayed into a fresh file of the same name.
@@ -412,11 +418,13 @@ impl SqliteStore {
         Self::clear_stale_sidecars(&path)?;
         let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
-        // The index is an optimisation and never blocks a write.
-        if signal == Signal::Metrics
-            && let Err(err) = conn.execute_batch(SERIES_NAME_INDEX)
-        {
-            eprintln!("Series name index failed for metrics day file {day}: {err}");
+        // The indexes are an optimisation and never block a write.
+        if signal == Signal::Metrics {
+            for sql in SERIES_INDEXES {
+                if let Err(err) = conn.execute_batch(sql) {
+                    eprintln!("Series name index failed for metrics day file {day}: {err}");
+                }
+            }
         }
         conn.execute_batch(BATCHES_SCHEMA)?;
         if signal == Signal::Logs {

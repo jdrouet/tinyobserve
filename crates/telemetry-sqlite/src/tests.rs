@@ -5000,20 +5000,59 @@ fn query_plan(conn: &Connection, sql: &str, binds: &[&str]) -> Vec<String> {
         .unwrap()
 }
 
+const COVERING_PLAN: [&str; 1] = ["SCAN series USING COVERING INDEX series_names_list"];
+
 #[test]
-fn series_reads_use_the_name_index_except_the_names_listing() {
+fn series_reads_search_by_name_and_the_names_listing_reads_its_covering_index() {
     let dir = stored("series_plans", vec![gauge("m", 10, &attrs("svc"))]);
     let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
-    let by_name = ["SEARCH series USING INDEX series_name (name=?)"];
-    assert_eq!(query_plan(&conn, read::SERIES_TAGS_SQL, &["m"]), by_name);
-    assert_eq!(
-        query_plan(&conn, read::SERIES_AGGREGATE_SQL, &["m"]),
-        by_name
-    );
     assert_eq!(
         query_plan(&conn, read::SERIES_NAMES_SQL, &[]),
-        ["SCAN series", "USE TEMP B-TREE FOR ORDER BY"]
+        COVERING_PLAN
     );
+    assert_eq!(
+        query_plan(&conn, read::SERIES_AGGREGATE_SQL, &["m"]),
+        ["SEARCH series USING INDEX series_name (name=?)"]
+    );
+    // Without ANALYZE statistics the planner picks the covering index for the tags read.
+    assert_eq!(
+        query_plan(&conn, read::SERIES_TAGS_SQL, &["m"]),
+        ["SEARCH series USING INDEX series_names_list (name=?)"]
+    );
+}
+
+#[test]
+fn an_old_metrics_day_file_of_each_layout_gets_the_names_list_index_at_start() {
+    for layout in [
+        read::Layout::Bounds,
+        read::Layout::Inline,
+        read::Layout::Rowid,
+    ] {
+        let dir = temp_dir(&format!("names_list_backfill_{layout:?}"));
+        match layout {
+            read::Layout::Rowid => rowid_day(&dir, 0),
+            read::Layout::Inline => inline_day(&dir, 0),
+            read::Layout::Bounds => {}
+        }
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append_metrics(&[gauge("m", 10, &attrs("svc"))])
+            .unwrap();
+        Connection::open(metrics_file(&dir, 0))
+            .unwrap()
+            .execute_batch("DROP INDEX IF EXISTS series_names_list")
+            .unwrap();
+
+        let _store = start_retention(&dir);
+
+        assert_eq!(day_layout(&dir, 0), layout);
+        let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
+        assert_eq!(
+            query_plan(&conn, read::SERIES_NAMES_SQL, &[]),
+            COVERING_PLAN,
+            "{layout:?}"
+        );
+    }
 }
 
 #[test]
@@ -5061,10 +5100,11 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
     drop_series_index(&dir, 0);
     Connection::open(metrics_file(&dir, 0))
         .unwrap()
-        .execute_batch("CREATE TABLE series_name(x)")
+        .execute_batch("DROP INDEX IF EXISTS series_names_list; CREATE TABLE series_name(x)")
         .unwrap();
 
     let store = start_retention(&dir);
+    assert!(names_list_index_exists(&dir, 0));
 
     for i in 0..=MAX_WRITE_FAILURES as u64 {
         let point = gauge("m", 20 + i, &attrs("svc"));
@@ -5074,6 +5114,18 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
         metrics_count(&dir, &day_name(0), "points"),
         i64::try_from(2 + MAX_WRITE_FAILURES).unwrap()
     );
+    assert!(names_list_index_exists(&dir, 0));
+}
+
+fn names_list_index_exists(dir: &Path, index: u64) -> bool {
+    Connection::open(metrics_file(dir, index))
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'series_names_list')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
 }
 
 fn day_layout(dir: &Path, index: u64) -> read::Layout {
