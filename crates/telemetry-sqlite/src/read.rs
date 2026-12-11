@@ -37,23 +37,53 @@ pub(crate) const SERIES_NAMES_SQL: &str =
     "SELECT name, kind, monotonic, unit, id FROM series NOT INDEXED
      ORDER BY name, kind, monotonic, unit, id";
 
-pub(crate) const POINTS_IN_RANGE_SQL: &str = "SELECT time, start_time, flags, value FROM points
+pub(crate) const POINTS_IN_RANGE_SQL: &str =
+    "SELECT p.time, p.start_time, p.flags, p.value, b.value
+     FROM points p LEFT JOIN bounds b ON b.id = p.bounds
+     WHERE p.series = ?1 AND p.time >= ?2 AND p.time <= ?3 ORDER BY p.time, p.seq";
+pub(crate) const POINTS_IN_RANGE_INLINE_SQL: &str =
+    "SELECT time, start_time, flags, value, NULL FROM points
      WHERE series = ?1 AND time >= ?2 AND time <= ?3 ORDER BY time, seq";
 pub(crate) const POINTS_IN_RANGE_ROWID_SQL: &str =
-    "SELECT time, start_time, flags, value FROM points
+    "SELECT time, start_time, flags, value, NULL FROM points
      WHERE series = ?1 AND time >= ?2 AND time <= ?3 ORDER BY time, rowid";
-pub(crate) const POINTS_BEFORE_SQL: &str = "SELECT time, start_time, flags, value FROM points
+pub(crate) const POINTS_BEFORE_SQL: &str = "SELECT p.time, p.start_time, p.flags, p.value, b.value
+     FROM points p LEFT JOIN bounds b ON b.id = p.bounds
+     WHERE p.series = ?1 AND p.time < ?2 ORDER BY p.time DESC, p.seq DESC";
+pub(crate) const POINTS_BEFORE_INLINE_SQL: &str =
+    "SELECT time, start_time, flags, value, NULL FROM points
      WHERE series = ?1 AND time < ?2 ORDER BY time DESC, seq DESC";
-pub(crate) const POINTS_BEFORE_ROWID_SQL: &str = "SELECT time, start_time, flags, value FROM points
+pub(crate) const POINTS_BEFORE_ROWID_SQL: &str =
+    "SELECT time, start_time, flags, value, NULL FROM points
      WHERE series = ?1 AND time < ?2 ORDER BY time DESC, rowid DESC";
 
-/// Whether the day file stores `points` clustered by (series, time, seq), as new files do.
-pub(crate) fn clustered(conn: &Connection) -> Result<bool, Error> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('points') WHERE name = 'seq')",
+/// How a metrics day file stores `points`, told apart by the columns of `points`. Files keep
+/// the layout they were created with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// Before ADR 0043: a rowid table.
+    Rowid,
+    /// ADR 0043: clustered by (series, time, seq), histogram bounds in every value.
+    Inline,
+    /// ADR 0044: clustered, histogram bounds once per file in `bounds`.
+    Bounds,
+}
+
+/// Reads the layout from `points` only: older files also get an empty `bounds` table.
+pub(crate) fn layout(conn: &Connection) -> Result<Layout, Error> {
+    let (bounds, seq): (bool, bool) = conn.query_row(
+        "SELECT coalesce(max(name = 'bounds'), 0), coalesce(max(name = 'seq'), 0)
+         FROM pragma_table_info('points')",
         [],
-        |row| row.get(0),
-    )?)
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(if bounds {
+        Layout::Bounds
+    } else if seq {
+        Layout::Inline
+    } else {
+        Layout::Rowid
+    })
 }
 
 // Row 13 is the stored size of the record.
@@ -189,15 +219,19 @@ impl SqliteStore {
                 continue;
             }
             let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let order = if clustered(&conn)? {
-                "p.time, p.series, p.seq"
-            } else {
-                "p.time, p.rowid"
+            let (order, bounds, join) = match layout(&conn)? {
+                Layout::Rowid => ("p.time, p.rowid", "NULL", ""),
+                Layout::Inline => ("p.time, p.series, p.seq", "NULL", ""),
+                Layout::Bounds => (
+                    "p.time, p.series, p.seq",
+                    "b.value",
+                    "LEFT JOIN bounds b ON b.id = p.bounds",
+                ),
             };
             let mut select = conn.prepare(&format!(
                 "SELECT s.name, s.unit, s.kind, s.monotonic, s.temporality, s.resource_attributes,
-                    s.attributes, p.start_time, p.time, p.flags, p.value
-                 FROM points p JOIN series s ON s.id = p.series
+                    s.attributes, p.start_time, p.time, p.flags, p.value, {bounds}
+                 FROM points p JOIN series s ON s.id = p.series {join}
                  WHERE p.time >= ?1 AND p.time <= ?2 ORDER BY {order}"
             ))?;
             let mut rows = select.query(params![start, last])?;
@@ -288,10 +322,10 @@ impl SqliteStore {
                 let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                     continue;
                 };
-                let mut select = conn.prepare(if clustered(&conn)? {
-                    POINTS_BEFORE_SQL
-                } else {
-                    POINTS_BEFORE_ROWID_SQL
+                let mut select = conn.prepare(match layout(&conn)? {
+                    Layout::Bounds => POINTS_BEFORE_SQL,
+                    Layout::Inline => POINTS_BEFORE_INLINE_SQL,
+                    Layout::Rowid => POINTS_BEFORE_ROWID_SQL,
                 })?;
                 for id in &baseline {
                     if aggregator.has_baseline(*id) {
@@ -323,10 +357,10 @@ impl SqliteStore {
             let Some(conn) = self.open_metrics_day(day_index, &deadline)? else {
                 continue;
             };
-            let mut select = conn.prepare(if clustered(&conn)? {
-                POINTS_IN_RANGE_SQL
-            } else {
-                POINTS_IN_RANGE_ROWID_SQL
+            let mut select = conn.prepare(match layout(&conn)? {
+                Layout::Bounds => POINTS_IN_RANGE_SQL,
+                Layout::Inline => POINTS_IN_RANGE_INLINE_SQL,
+                Layout::Rowid => POINTS_IN_RANGE_ROWID_SQL,
             })?;
             for id in ids {
                 if cancelled() {
@@ -1019,7 +1053,7 @@ pub(crate) fn kind_from_sql(
     }
 }
 
-/// A row of `SELECT time, start_time, flags, value FROM points`.
+/// A row of `SELECT time, start_time, flags, value, <bounds blob or NULL> FROM points`.
 fn feed_point(
     aggregator: &mut Aggregator,
     name: &str,
@@ -1027,7 +1061,12 @@ fn feed_point(
     kind: MetricKind,
     row: &rusqlite::Row<'_>,
 ) -> Result<(), Error> {
-    let value = read_value(name, kind, row.get::<_, rusqlite::types::Value>(3)?)?;
+    let value = read_value(
+        name,
+        kind,
+        row.get::<_, rusqlite::types::Value>(3)?,
+        row.get::<_, Option<Vec<u8>>>(4)?,
+    )?;
     aggregator.point(
         id,
         u64::try_from(row.get::<_, i64>(1)?)?,

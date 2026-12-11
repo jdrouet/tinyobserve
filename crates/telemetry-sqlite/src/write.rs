@@ -10,7 +10,7 @@ use crate::codec::{
     series_id, series_parts, value_to_sql,
 };
 use crate::days::day;
-use crate::read::{Deadline, clustered, open_read_only};
+use crate::read::{Deadline, Layout, layout, open_read_only};
 use crate::{Error, MAX_CACHED_FILES, SqliteStore};
 #[cfg(any(test, all(feature = "fault-injection", debug_assertions)))]
 use crate::{FAIL_WRITE, PANIC_WRITER};
@@ -192,8 +192,17 @@ const SERIES_INSERT: &str = "INSERT OR IGNORE INTO series(id, name, unit, kind, 
                         temporality, resource_attributes, attributes)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 
-// `seq` is computed here, never bound, so a retried Batch hashes to the same key.
-const METRIC_INSERTS: [&str; 2] = [
+// `seq` and the bounds id are computed here, never bound, so a retried Batch hashes to the same
+// key.
+const METRIC_INSERTS: [&str; 3] = [
+    SERIES_INSERT,
+    "INSERT INTO points(series, time, seq, start_time, flags, bounds, value)
+     VALUES (?1, ?2, (SELECT coalesce(max(seq) + 1, 0) FROM points WHERE series = ?1 AND time = ?2),
+             ?3, ?4, (SELECT id FROM bounds WHERE value = ?6), ?5)",
+    "INSERT OR IGNORE INTO bounds(value) VALUES (?1)",
+];
+
+const METRIC_INSERTS_INLINE: [&str; 2] = [
     SERIES_INSERT,
     "INSERT INTO points(series, time, seq, start_time, flags, value)
      VALUES (?1, ?2, (SELECT coalesce(max(seq) + 1, 0) FROM points WHERE series = ?1 AND time = ?2),
@@ -211,14 +220,14 @@ const SPAN_INSERT: &str = "INSERT INTO spans(trace_id, span_id, parent_span_id, 
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
 
 impl SqliteStore {
-    fn write_days<T>(
+    fn write_days<T, L: Copy>(
         &mut self,
         signal: Signal,
         items: &[T],
         key: fn(&T) -> (u64, &Arc<[KeyValue]>),
         encode: fn(&[KeyValue]) -> Vec<u8>,
-        sql: impl Fn(&Connection) -> Result<&'static [&'static str], Error>,
-        mut insert: impl FnMut(&mut Rows<'_>, &T, &[u8]) -> Result<(), Error>,
+        sql: impl Fn(&Connection) -> Result<(&'static [&'static str], L), Error>,
+        mut insert: impl FnMut(&mut Rows<'_>, &T, &[u8], L) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if self.connections.len() > MAX_CACHED_FILES {
             self.connections.clear();
@@ -242,8 +251,9 @@ impl SqliteStore {
             let tx = conn.transaction()?;
             let batch;
             {
+                let (statements, context) = sql(&tx)?;
                 let mut rows = Rows {
-                    statements: sql(&tx)?
+                    statements: statements
                         .iter()
                         .map(|sql| tx.prepare(sql))
                         .collect::<Result<Vec<_>, _>>()?,
@@ -255,7 +265,7 @@ impl SqliteStore {
                         Some(cached) if Arc::ptr_eq(&cached.0, resource_attributes) => cached,
                         _ => (Arc::clone(resource_attributes), encode(resource_attributes)),
                     };
-                    insert(&mut rows, item, &resource.1)?;
+                    insert(&mut rows, item, &resource.1, context)?;
                     last_resource = Some(resource);
                 }
                 batch = rows.key;
@@ -419,13 +429,15 @@ impl SqliteStore {
             |point| (point.time_unix_nano, &point.resource_attributes),
             encode_sorted,
             |conn| {
-                Ok(if clustered(conn)? {
-                    &METRIC_INSERTS
-                } else {
-                    &METRIC_INSERTS_ROWID
-                })
+                let layout = layout(conn)?;
+                let statements: &[&str] = match layout {
+                    Layout::Bounds => &METRIC_INSERTS,
+                    Layout::Inline => &METRIC_INSERTS_INLINE,
+                    Layout::Rowid => &METRIC_INSERTS_ROWID,
+                };
+                Ok((statements, layout))
             },
-            |rows, point, resource| {
+            |rows, point, resource, layout| {
                 let attributes = encode_sorted(&point.attributes);
                 let (kind, monotonic, temporality) = series_parts(&point.value);
                 let id = series_id(point, resource, &attributes);
@@ -442,16 +454,18 @@ impl SqliteStore {
                         attributes,
                     ],
                 )?;
-                rows.execute(
-                    1,
-                    params![
-                        id,
-                        i64::try_from(point.time_unix_nano)?,
-                        i64::try_from(point.start_time_unix_nano)?,
-                        i64::from(point.flags),
-                        value_to_sql(&point.value),
-                    ],
-                )?;
+                let (value, bounds) = value_to_sql(&point.value, layout != Layout::Bounds);
+                let time = i64::try_from(point.time_unix_nano)?;
+                let start = i64::try_from(point.start_time_unix_nano)?;
+                let flags = i64::from(point.flags);
+                if layout == Layout::Bounds {
+                    if let Some(bounds) = &bounds {
+                        rows.execute_unkeyed(2, params![bounds])?;
+                    }
+                    rows.execute(1, params![id, time, start, flags, value, bounds])?;
+                } else {
+                    rows.execute(1, params![id, time, start, flags, value])?;
+                }
                 Ok(())
             },
         )
@@ -463,8 +477,8 @@ impl SqliteStore {
             spans,
             |span| (span.start_time_unix_nano, &span.resource_attributes),
             encode_attributes,
-            |_| Ok(&[SPAN_INSERT]),
-            |rows, span, resource| {
+            |_| Ok((&[SPAN_INSERT], ())),
+            |rows, span, resource, ()| {
                 rows.execute(
                     0,
                     params![

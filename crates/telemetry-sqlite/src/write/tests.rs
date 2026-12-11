@@ -2,11 +2,11 @@ use std::fs;
 use std::path::Path;
 
 use rusqlite::Connection;
-use tinyobserve_telemetry::{AnyValue, Number, PointValue};
+use tinyobserve_telemetry::{AnyValue, Number, PointValue, Temporality};
 
 use super::*;
 use crate::NANOS_PER_DAY as DAY;
-use crate::tests::{ROWID_METRICS_SCHEMA, temp_dir};
+use crate::tests::{INLINE_METRICS_SCHEMA, ROWID_METRICS_SCHEMA, histogram_point, temp_dir};
 
 fn resource() -> Arc<[KeyValue]> {
     Arc::from(vec![KeyValue {
@@ -496,23 +496,33 @@ fn a_legacy_neighbour_without_receipts_is_a_miss() {
     assert_eq!(count(&legacy, "sqlite_schema WHERE name = 'receipts'"), 0);
 }
 
-fn retried_equal_time_batch(name: &str, old: bool) {
+fn retried_equal_time_batch(name: &str, layout: Layout) {
     let dir = temp_dir(name);
     let mut store = SqliteStore::open(&dir).unwrap();
-    if old {
-        let path = store.path(Signal::Metrics, &day(0));
-        Connection::open(path)
-            .unwrap()
-            .execute_batch(ROWID_METRICS_SCHEMA)
-            .unwrap();
+    let schema = match layout {
+        Layout::Rowid => Some(ROWID_METRICS_SCHEMA),
+        Layout::Inline => Some(INLINE_METRICS_SCHEMA),
+        Layout::Bounds => None,
+    };
+    for at in [0, 2 * DAY] {
+        if let Some(schema) = schema {
+            Connection::open(store.path(Signal::Metrics, &day(at)))
+                .unwrap()
+                .execute_batch(schema)
+                .unwrap();
+        }
     }
+    // The histogram leads each day, so the blocker day has stored its bounds when its points
+    // insert fails.
     let points = vec![
+        histogram_point(5, Temporality::Delta, &[1, 2, 0], &[0.5, 1.5]),
         point(10),
         Point {
             value: PointValue::Gauge(Number::Int(4)),
             ..point(10)
         },
         point(20),
+        histogram_point(2 * DAY + 5, Temporality::Delta, &[1, 2, 0], &[0.5, 1.5]),
         point(2 * DAY + 10),
         point(2 * DAY + 20),
     ];
@@ -520,18 +530,23 @@ fn retried_equal_time_batch(name: &str, old: bool) {
     let blocker = day_conn(&store, Signal::Metrics, 2 * DAY);
     fail_inserts(&blocker, "points");
     assert!(store.append_metrics(&points).is_err());
+    assert_eq!(count(&blocker, "bounds"), 0);
     allow_inserts(&blocker);
 
     store.append_metrics(&points).unwrap();
     store.append_metrics(&points).unwrap();
     let first = day_conn(&store, Signal::Metrics, 0);
-    assert_eq!(crate::read::clustered(&first).unwrap(), !old);
-    assert_eq!(count(&first, "points"), 3);
-    assert_eq!(count(&blocker, "points"), 2);
+    assert_eq!(crate::read::layout(&first).unwrap(), layout);
+    assert_eq!(count(&first, "points"), 4);
+    assert_eq!(count(&blocker, "points"), 3);
+    let bounds = i64::from(layout == Layout::Bounds);
+    assert_eq!(count(&first, "bounds"), bounds);
+    assert_eq!(count(&blocker, "bounds"), bounds);
 }
 
 #[test]
-fn a_retried_metrics_batch_with_equal_timestamps_is_stored_once_in_both_layouts() {
-    retried_equal_time_batch("write_retry_ties_rowid", true);
-    retried_equal_time_batch("write_retry_ties_clustered", false);
+fn a_retried_metrics_batch_with_equal_timestamps_is_stored_once_in_every_layout() {
+    retried_equal_time_batch("write_retry_ties_rowid", Layout::Rowid);
+    retried_equal_time_batch("write_retry_ties_inline", Layout::Inline);
+    retried_equal_time_batch("write_retry_ties_bounds", Layout::Bounds);
 }

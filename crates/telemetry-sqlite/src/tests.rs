@@ -40,6 +40,27 @@ CREATE TABLE IF NOT EXISTS points(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS points_series_time ON points(series, time);";
 
+/// The ADR 0043 layout, run on a day file first to make a file with bounds inline.
+pub(crate) const INLINE_METRICS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS series(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    monotonic INTEGER NOT NULL,
+    temporality INTEGER NOT NULL,
+    resource_attributes BLOB NOT NULL,
+    attributes BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS points(
+    series INTEGER NOT NULL,
+    time INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    start_time INTEGER NOT NULL,
+    flags INTEGER NOT NULL,
+    value ANY,
+    PRIMARY KEY(series, time, seq)
+) STRICT, WITHOUT ROWID;";
+
 pub(crate) fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("tinyobserve-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -2399,7 +2420,12 @@ fn corrupt_metric_kind_on_a_later_day_fails_the_query() {
     );
 }
 
-fn histogram_point(time: u64, temporality: Temporality, counts: &[u64], bounds: &[f64]) -> Point {
+pub(crate) fn histogram_point(
+    time: u64,
+    temporality: Temporality,
+    counts: &[u64],
+    bounds: &[f64],
+) -> Point {
     metric(
         "m",
         time,
@@ -2441,7 +2467,7 @@ fn mismatched_histogram_buckets_fail_the_read_and_the_aggregation() {
         let changed = Connection::open(dir.join("metrics").join("1970-01-01.sqlite"))
             .unwrap()
             .execute(
-                "UPDATE points SET value = ?1, flags = ?2",
+                "UPDATE points SET value = ?1, flags = ?2, bounds = NULL",
                 rusqlite::params![wire.encode_to_vec(), flags],
             )
             .unwrap();
@@ -5050,8 +5076,16 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
     );
 }
 
-fn day_clustered(dir: &Path, index: u64) -> bool {
-    read::clustered(&Connection::open(metrics_file(dir, index)).unwrap()).unwrap()
+fn day_layout(dir: &Path, index: u64) -> read::Layout {
+    read::layout(&Connection::open(metrics_file(dir, index)).unwrap()).unwrap()
+}
+
+fn inline_day(dir: &Path, index: u64) {
+    drop(SqliteStore::open(dir).unwrap());
+    Connection::open(metrics_file(dir, index))
+        .unwrap()
+        .execute_batch(INLINE_METRICS_SCHEMA)
+        .unwrap();
 }
 
 fn rowid_day(dir: &Path, index: u64) {
@@ -5075,14 +5109,18 @@ fn int_gauge(name: &str, time: u64, value: i64) -> Point {
 fn a_new_metrics_day_file_clusters_points_by_series() {
     let dir = stored("clustered_plans", vec![gauge("m", 10, &attrs("svc"))]);
     let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
-    assert!(read::clustered(&conn).unwrap());
+    assert_eq!(read::layout(&conn).unwrap(), read::Layout::Bounds);
+    let bounds = "SEARCH b USING INTEGER PRIMARY KEY (rowid=?) LEFT-JOIN";
     assert_eq!(
         query_plan(&conn, read::POINTS_IN_RANGE_SQL, &["1", "0", "5"]),
-        ["SEARCH points USING PRIMARY KEY (series=? AND time>? AND time<?)"]
+        [
+            "SEARCH p USING PRIMARY KEY (series=? AND time>? AND time<?)",
+            bounds
+        ]
     );
     assert_eq!(
         query_plan(&conn, read::POINTS_BEFORE_SQL, &["1", "5"]),
-        ["SEARCH points USING PRIMARY KEY (series=? AND time<?)"]
+        ["SEARCH p USING PRIMARY KEY (series=? AND time<?)", bounds]
     );
 }
 
@@ -5120,8 +5158,8 @@ fn tie_store(name: &str, old: bool) -> TempDir {
 fn equal_timestamps_read_the_same_from_rowid_and_clustered_files() {
     let old = tie_store("ties_rowid", true);
     let new = tie_store("ties_clustered", false);
-    assert!(!day_clustered(&old, 0));
-    assert!(day_clustered(&new, 0));
+    assert_eq!(day_layout(&old, 0), read::Layout::Rowid);
+    assert_eq!(day_layout(&new, 0), read::Layout::Bounds);
     let read = |dir: &Path, name: &str, aggregation| {
         let query = MetricQuery {
             name: name.into(),
@@ -5152,8 +5190,8 @@ fn a_range_over_a_rowid_day_and_a_clustered_day_reads_both() {
         .unwrap()
         .append_metrics(&points)
         .unwrap();
-    assert!(!day_clustered(&dir, 0));
-    assert!(day_clustered(&dir, 1));
+    assert_eq!(day_layout(&dir, 0), read::Layout::Rowid);
+    assert_eq!(day_layout(&dir, 1), read::Layout::Bounds);
     let query = MetricQuery {
         name: "g".into(),
         ..metric_query(0, 2 * DAY, 2 * DAY, telemetry::Aggregation::Avg)
@@ -5173,7 +5211,7 @@ fn a_rowid_day_file_keeps_its_layout_when_written() {
         .unwrap()
         .append_metrics(&[gauge("m", 10, &attrs("svc"))])
         .unwrap();
-    assert!(!day_clustered(&dir, 0));
+    assert_eq!(day_layout(&dir, 0), read::Layout::Rowid);
     let index: bool = Connection::open(metrics_file(&dir, 0))
         .unwrap()
         .query_row(
@@ -5199,9 +5237,158 @@ fn a_rate_in_a_clustered_day_takes_its_baseline_from_a_rowid_day() {
         .unwrap()
         .append_metrics(&points)
         .unwrap();
-    assert!(!day_clustered(&dir, 0));
-    assert!(day_clustered(&dir, 1));
+    assert_eq!(day_layout(&dir, 0), read::Layout::Rowid);
+    assert_eq!(day_layout(&dir, 1), read::Layout::Bounds);
     let query = metric_query(DAY, DAY + 20 * SEC, 10 * SEC, telemetry::Aggregation::Rate);
     let result = aggregate(&dir, &query, 100).unwrap();
     assert_eq!(first_values(&result), vec![Some(5.0), Some(10.0)]);
+}
+
+fn bounds_point(time: u64, bounds: &[f64]) -> Point {
+    histogram_point(
+        time,
+        Temporality::Delta,
+        &[1, 2, 0][..=bounds.len()],
+        bounds,
+    )
+}
+
+#[test]
+fn a_new_metrics_day_file_stores_each_set_of_bounds_once() {
+    let points: Vec<Point> = (0..100)
+        .map(|i| bounds_point(10 + i, &[0.5, 1.5]))
+        .chain((0..50).map(|i| bounds_point(200 + i, &[10.0, 20.0])))
+        .collect();
+    let dir = stored("bounds_once", points.clone());
+    assert_eq!(day_layout(&dir, 0), read::Layout::Bounds);
+    assert_eq!(metrics_count(&dir, &day_name(0), "bounds"), 2);
+    assert_eq!(
+        metrics_count(&dir, &day_name(0), "points WHERE bounds IS NOT NULL"),
+        150
+    );
+    let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
+    let values: Vec<Vec<u8>> = conn
+        .prepare("SELECT value FROM points")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(values.len(), 150);
+    for value in &values {
+        assert!(
+            wire::Histogram::decode(value.as_slice())
+                .unwrap()
+                .explicit_bounds
+                .is_empty()
+        );
+    }
+    let kind = telemetry::MetricKind::Histogram {
+        temporality: Temporality::Delta,
+    };
+    let err = codec::read_value(
+        "m",
+        kind,
+        rusqlite::types::Value::Blob(values[0].clone()),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, Error::Query(QueryError::BucketMismatch(_))),
+        "{err}"
+    );
+    assert_eq!(read_points(&dir, 1000), points);
+}
+
+#[test]
+fn histogram_bounds_changing_mid_day_read_the_same_in_every_layout() {
+    let points = vec![
+        histogram_point(10 * SEC, Temporality::Delta, &[0, 10, 0], &[1.0, 2.0]),
+        histogram_point(70 * SEC, Temporality::Delta, &[0, 10, 0], &[10.0, 20.0]),
+    ];
+    let query = metric_query(0, 120 * SEC, 60 * SEC, telemetry::Aggregation::P95);
+    let mut results = Vec::new();
+    for layout in [
+        read::Layout::Rowid,
+        read::Layout::Inline,
+        read::Layout::Bounds,
+    ] {
+        let dir = temp_dir(&format!("bounds_mid_day_{layout:?}"));
+        match layout {
+            read::Layout::Rowid => rowid_day(&dir, 0),
+            read::Layout::Inline => inline_day(&dir, 0),
+            read::Layout::Bounds => {}
+        }
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append_metrics(&points)
+            .unwrap();
+        assert_eq!(day_layout(&dir, 0), layout);
+        assert_eq!(read_points(&dir, DAY), points);
+        results.push(first_values(&aggregate(&dir, &query, 100).unwrap()));
+    }
+    assert_ne!(results[0][0], results[0][1]);
+    assert_eq!(results[1], results[0]);
+    assert_eq!(results[2], results[0]);
+}
+
+#[test]
+fn a_histogram_with_inline_bounds_in_a_new_file_reads_back() {
+    let stored_point = bounds_point(20, &[0.5, 1.5]);
+    let dir = stored("bounds_inline_in_new_file", vec![stored_point.clone()]);
+    assert_eq!(day_layout(&dir, 0), read::Layout::Bounds);
+    let inline_point = bounds_point(10, &[10.0, 20.0]);
+    let (value, _) = codec::value_to_sql(&inline_point.value, true);
+    let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
+    let series: i64 = conn
+        .query_row("SELECT id FROM series", [], |row| row.get(0))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO points(series, time, seq, start_time, flags, value)
+         VALUES (?1, 10, 0, 9, 0, ?2)",
+        rusqlite::params![series, value],
+    )
+    .unwrap();
+    assert_eq!(
+        read_points(&dir, 100),
+        [inline_point.clone(), stored_point.clone()]
+    );
+    let query = metric_query(0, 100, 100, telemetry::Aggregation::P95);
+    let reference = temp_dir("bounds_inline_in_new_file_reference");
+    inline_day(&reference, 0);
+    SqliteStore::open(&reference)
+        .unwrap()
+        .append_metrics(&[inline_point, stored_point])
+        .unwrap();
+    let expected = first_values(&aggregate(&reference, &query, 100).unwrap());
+    assert_eq!(
+        first_values(&aggregate(&dir, &query, 100).unwrap()),
+        expected
+    );
+}
+
+#[test]
+fn older_layouts_get_an_empty_bounds_table_and_keep_their_layout() {
+    let dir = temp_dir("bounds_older_layouts");
+    rowid_day(&dir, 0);
+    inline_day(&dir, 1);
+    let points = vec![
+        bounds_point(10, &[0.5, 1.5]),
+        bounds_point(DAY + 10, &[0.5, 1.5]),
+    ];
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_metrics(&points)
+        .unwrap();
+    for (index, layout) in [(0, read::Layout::Rowid), (1, read::Layout::Inline)] {
+        let name = day_name(index);
+        assert_eq!(
+            metrics_count(&dir, &name, "sqlite_schema WHERE name = 'bounds'"),
+            1
+        );
+        assert_eq!(day_layout(&dir, index), layout);
+        assert_eq!(metrics_count(&dir, &name, "bounds"), 0);
+        assert_eq!(metrics_count(&dir, &name, "points"), 1);
+    }
+    assert_eq!(read_points(&dir, 2 * DAY), points);
 }
