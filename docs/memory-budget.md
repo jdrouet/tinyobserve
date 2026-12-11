@@ -28,7 +28,7 @@ The table shows the one-hour run of commit `b613a80`. It is the output of `scrip
 | Memory verdict | PASS, clean stop with exit code 0 and `OOMKilled` false |
 | Data verdict | PASS |
 
-In the 10 second samples, anon stayed at or below 7.5 MiB. Page cache (file) reached 106.8 MiB at the final read. The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
+The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
 
 ## 2. The load
 
