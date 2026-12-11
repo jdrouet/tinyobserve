@@ -5176,10 +5176,12 @@ fn a_new_metrics_day_file_clusters_points_by_series() {
     );
 }
 
-fn tie_store(name: &str, old: bool) -> TempDir {
+fn tie_store(name: &str, layout: read::Layout) -> TempDir {
     let dir = temp_dir(name);
-    if old {
-        rowid_day(&dir, 0);
+    match layout {
+        read::Layout::Rowid => rowid_day(&dir, 0),
+        read::Layout::Inline => inline_day(&dir, 0),
+        read::Layout::Bounds => {}
     }
     let batches = [
         vec![
@@ -5207,11 +5209,7 @@ fn tie_store(name: &str, old: bool) -> TempDir {
 /// In range the first stored point wins; a tie before the range takes the last stored as the
 /// reference (today's behaviour).
 #[test]
-fn equal_timestamps_read_the_same_from_rowid_and_clustered_files() {
-    let old = tie_store("ties_rowid", true);
-    let new = tie_store("ties_clustered", false);
-    assert_eq!(day_layout(&old, 0), read::Layout::Rowid);
-    assert_eq!(day_layout(&new, 0), read::Layout::Bounds);
+fn equal_timestamps_read_the_same_from_every_layout() {
     let read = |dir: &Path, name: &str, aggregation| {
         let query = MetricQuery {
             name: name.into(),
@@ -5219,12 +5217,27 @@ fn equal_timestamps_read_the_same_from_rowid_and_clustered_files() {
         };
         first_values(&aggregate(dir, &query, 100).unwrap())
     };
-    for dir in [&old, &new] {
-        assert_eq!(read(dir, "g", telemetry::Aggregation::Avg), [Some(3.0)]);
-        assert_eq!(read(dir, "g", telemetry::Aggregation::Last), [Some(4.0)]);
+    for layout in [
+        read::Layout::Rowid,
+        read::Layout::Inline,
+        read::Layout::Bounds,
+    ] {
+        let dir = tie_store(&format!("ties_{layout:?}"), layout);
+        assert_eq!(day_layout(&dir, 0), layout);
         assert_eq!(
-            read(dir, "m", telemetry::Aggregation::Rate),
-            [Some(450_000_000.0)]
+            read(&dir, "g", telemetry::Aggregation::Avg),
+            [Some(3.0)],
+            "{layout:?}"
+        );
+        assert_eq!(
+            read(&dir, "g", telemetry::Aggregation::Last),
+            [Some(4.0)],
+            "{layout:?}"
+        );
+        assert_eq!(
+            read(&dir, "m", telemetry::Aggregation::Rate),
+            [Some(450_000_000.0)],
+            "{layout:?}"
         );
     }
 }
