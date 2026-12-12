@@ -724,8 +724,12 @@ mod tests {
             [[alerting.connectors]]\nname = \"c\"\nserver = \"https://ntfy.sh\"\ntopic = \"t\"\ntoken_env = \"ENV_SECRET_C3\"";
         let config = Config::parse_with_env(text, |_| Some("secret".into())).unwrap();
         for shown in [format!("{config:?}"), format!("{config:#?}")] {
-            for secret in ["ingest-secret-a1", "api-secret-b2", "ENV_SECRET_C3"] {
-                assert!(!shown.contains(secret), "{secret} leaked");
+            // The message names the secret by index, never by value.
+            for (i, secret) in ["ingest-secret-a1", "api-secret-b2", "ENV_SECRET_C3"]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(!shown.contains(secret), "secret {i} leaked");
             }
             assert!(shown.contains("redacted"));
         }
