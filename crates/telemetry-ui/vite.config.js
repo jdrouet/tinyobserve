@@ -26,7 +26,7 @@ const announcerWithoutStyle = {
 };
 
 const KIT_CLIENT = "/@sveltejs/kit/src/runtime/client/";
-const KIT_CLIENT_RE = KIT_CLIENT.replace(/[/.]/g, "\\$&");
+const KIT_CLIENT_RE = RegExp.escape(KIT_CLIENT);
 
 // Lists each client JS chunk with its module ids and CSS, outside build/, for first-load.js to prove the Metrics, Traces and Dashboards code stays out of the first load.
 // Also fails the build if start.js imports more than the payload and preload chunks (ADR 0038).
