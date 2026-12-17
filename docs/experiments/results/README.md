@@ -32,7 +32,7 @@ scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|d
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation on inline fixtures and needs neither ssh nor Docker.
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 
 On success, stdout ends with the path of the result and the line `oracle2 clean`. Progress goes to stderr.
 
@@ -41,9 +41,9 @@ On success, stdout ends with the path of the result and the line `oracle2 clean`
 | 0 | The result was published and oracle2 was reported clean. |
 | 1 | A build, a run, the lock connection or the publish failed, or oracle2 was not reported clean. No result is published. |
 | 2 | Usage error, a commit that is not in the local checkout, a `load/` or `scripts/load.sh` with uncommitted changes, or an output file that already exists. |
-| 3 | oracle2 is busy or the preflight refused the run. Nothing on oracle2 was changed. |
+| 3 | oracle2 is busy, the preflight refused the run, or the load stayed above 0.5 for the whole wait. No result is published. A busy run changes nothing on oracle2; after a refusal the supervisor cleaned oracle2 and resumed boinc if the run paused it. A refusal at the wait exits 3 only when the supervisor session ended successfully with the verdict `aborted`; otherwise the exit is 1. |
 
-The preflight refuses a run while the 1-minute load average on oracle2 is above 0.5, while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. Back-to-back runs may need a short wait. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
+The preflight refuses a run while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. It records the 1-minute load average but does not refuse on it. Right before the first measured run, with the lock held, the runner waits for the load to drop to 0.5 or below, so back-to-back runs need no manual retry. It probes about every 10 seconds and gives up after 300 seconds, or after the number of whole seconds in `ORACLE2_SETTLE_TIMEOUT`; `0` probes once and does not wait. If the load is still above 0.5, the run is refused with the load and the time waited in the message; the exit status follows the table above. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
 
 The runner builds the commit in Docker on the workstation from a clean export, so uncommitted changes in the working tree do not affect a result. For `load`, the k6 scripts come from the runner checkout, so one instrument compares commits.
 
@@ -83,7 +83,7 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `runner_commit` | HEAD of the runner checkout |
 | `invocation` | The command line of the runner |
 | `host` | `name` (`oracle2`), `cpu`, `nproc`, `mem_total_kib`, `kernel` |
-| `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start` and `processes_at_start` from the check right before the first measured run |
+| `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start`, `processes_at_start` and `settle_wait_s` (seconds waited for the load) from the check right before the first measured run |
 | `started_at`, `finished_at` | UTC, around the measured runs |
 | `runs` | One entry per invocation of the tool |
 

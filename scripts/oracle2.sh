@@ -26,7 +26,7 @@ SSH=(ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15
 # Runs with the lock and the preflight; owns the run directory and cleans it before the lock is released.
 SUPERVISOR=$(
   cat <<'EOF'
-sha=$1 mode=$2 max=$3
+sha=$1 mode=$2
 L=/run/lock/tinyobserve-oracle2.lock
 RUN= ended= bad= alive= finished= paused= pending=
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -137,7 +137,6 @@ case $svc in
 esac
 [ "$pst" -le 1 ] || why="process probe failed"
 [ "$count" -eq 0 ] || why="$count tinyobserve processes are running"
-awk -v a="$l1" -v m="$max" "BEGIN{exit !(a<=m)}" || why="load $l1 is above $max"
 [ -z "$why" ] || refuse "$why"
 if [ "$mode" = cold ]; then
   sudo -n sh -c "sync && echo 3 > /proc/sys/vm/drop_caches" </dev/null || refuse "cache drop refused"
@@ -204,7 +203,7 @@ BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats
 LOAD_RESULT='. as $runs | '"$COMMON"' + {scenario: $scenario, dataset_start: $dstart, env: $env[0], runs: $runs}
   + summarize + {http_probe_ms: $probe[0], network: "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"}'
 
-work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' tunnel_open='' released='' lock_status=0 run=''
+work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run=''
 
 x() { "$@" 7>&-; }
 log() { echo "oracle2: $*" >&2; }
@@ -302,6 +301,51 @@ run_check() {
   expect "pf services" "$(parse_pf "$t/pf.txt" | jq -c .preflight.services)" '{"otelcol-contrib":"active","crowdsec":""}'
   grep -v '^pf crowdsec=' "$t/pf.txt" >"$t/pf-missing.txt"
   expect "pf without a service state" "$(parse_pf "$t/pf-missing.txt" >/dev/null 2>&1 && echo yes || echo no)" no
+  expect "late refusal, aborted" "$(final_status 3 1 aborted 0 1)" 3
+  expect "late refusal, lost session" "$(final_status 3 1 aborted 255 1)" 1
+  expect "late refusal, NOT clean" "$(final_status 3 1 "NOT clean" 0 1)" 1
+  expect "late refusal, no verdict" "$(final_status 3 1 unknown 0 1)" 1
+  expect "held command exits 3 without a refusal" "$(final_status 3 1 aborted 0 "")" 1
+  expect "refusal before the lock" "$(final_status 3 "" none 0 "")" 3
+  expect "published" "$(final_status 0 1 clean 0 "")" 0
+  expect "finished but aborted" "$(final_status 0 1 aborted 0 "")" 1
+  expect "interrupted" "$(final_status 130 1 aborted 0 "")" 130
+  tick() { SECONDS=$((SECONDS + $1)); }
+  settle_case() (
+    local timeout=$1 cost=$2 late=$3 loads
+    shift 3
+    loads=("$@")
+    rm -rf "$t/settle" && mkdir "$t/settle"
+    # shellcheck disable=SC2329
+    remote() {
+      echo >>"$t/settle/probes"
+      tick "$cost"
+      printf 'load=%s\nservice=inactive\npgrep=1\nprocesses=0\n' "${loads[0]}"
+      [ "${#loads[@]}" -eq 1 ] || loads=("${loads[@]:1}")
+    }
+    # shellcheck disable=SC2329,SC2317
+    sleep() { tick $(($1 + late)); }
+    work=$t/settle settle_timeout=$timeout settle 2>"$t/settle/err"
+  )
+  a=0
+  settle_case 300 0 0 0.9 0.3 || a=$?
+  expect "settle after one poll" "$a $(jq '.settle_wait_s | . == 10 or . == 11' "$t/settle/start.json")" "0 true"
+  a=0
+  settle_case 25 0 0 0.8 0.9 || a=$?
+  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 2[56] s' "$t/settle/err")" "3 1"
+  a=0
+  settle_case 300 0 0 "" || a=$?
+  expect "settle empty load" "$a $(grep -c 'cannot read the load' "$t/settle/err")" "1 1"
+  a=0
+  settle_case 0 0 0 0.9 || a=$?
+  expect "settle timeout 0" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  a=0
+  settle_case 5 8 0 0.9 0.3 || a=$?
+  expect "settle slow probe" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  a=0
+  settle_case 5 0 2 0.9 0.5 || a=$?
+  expect "settle oversleep" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  expect "mocks removed" "$(type -t sleep)" file
   case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
@@ -361,6 +405,19 @@ release() {
   log "verdict: $verdict"
 }
 
+# Prints the exit status of a run: a held run that is not clean exits 1, and a refusal at the wait
+# exits 3 only after the supervisor ended successfully with the verdict aborted (ADR 0050).
+final_status() {
+  [ -n "$2" ] || { echo "$1"; return 0; }
+  case $1:$3:$4:$5 in
+    0:clean:*) echo 0 ;;
+    0:*) echo 1 ;;
+    3:aborted:0:1) echo 3 ;;
+    3:*) echo 1 ;;
+    *) echo "$1" ;;
+  esac
+}
+
 on_exit() {
   local status=$?
   set +e
@@ -381,7 +438,7 @@ on_exit() {
   release
   if [ -n "$staged" ]; then rm -f -- "$staged"; fi
   if [ -n "$work" ]; then rm -rf -- "$work"; fi
-  if [ "$status" -eq 0 ] && [ -n "$held" ] && [ "$verdict" != clean ]; then status=1; fi
+  status=$(final_status "$status" "$held" "$verdict" "$lock_status" "$refused")
   exit "$status"
 }
 
@@ -400,7 +457,7 @@ parse_pf() {
 lock_start() {
   mkfifo "$work/lock.in"
   "${SSH[@]}" "$HOST" \
-    "sh -c '$SUPERVISOR' supervisor $sha12 $mode $MAX_LOAD" \
+    "sh -c '$SUPERVISOR' supervisor $sha12 $mode" \
     <"$work/lock.in" >"$work/lock.out" 2>"$work/lock.err" &
   lock_pid=$!
   exec 7>"$work/lock.in"
@@ -445,10 +502,15 @@ lock_start() {
   log "lock held (ssh pid $lock_pid)"
 }
 
-# Waits for the load to settle and checks again that nothing runs, right before the first measured run.
+# Waits, with the lock held, for the load to settle and checks again that nothing runs, right before the first measured run (ADR 0050).
 settle() {
-  local deadline=$((SECONDS + 300)) load service procs pg
-  while [ "$SECONDS" -lt "$deadline" ]; do
+  local begin=$SECONDS waited left load='' service procs pg
+  while :; do
+    waited=$((SECONDS - begin))
+    if [ -n "$load" ] && [ "$waited" -gt "$settle_timeout" ]; then
+      refused=1
+      die "oracle2 refused the run: load $load is above $MAX_LOAD after waiting $waited s" 3
+    fi
     remote "$STATE" >"$work/state" || die "cannot read the state of oracle2"
     load=$(kv load "$work/state")
     service=$(kv service "$work/state")
@@ -456,14 +518,20 @@ settle() {
     pg=$(kv pgrep "$work/state")
     { [ "$pg" = 1 ] && [ "$procs" = 0 ] && { [ "$service" = inactive ] || [ "$service" = failed ]; }; } ||
       die "oracle2 changed since the preflight: service=$service processes=$procs"
+    [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || die "cannot read the load of oracle2"
     if x awk -v a="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(a <= m) }'; then
-      x jq -n --argjson l "$load" --arg s "$service" '{loadavg_at_start: $l, service_at_start: $s, processes_at_start: 0}' >"$work/start.json"
+      x jq -n --argjson l "$load" --arg s "$service" --argjson w "$waited" \
+        '{loadavg_at_start: $l, service_at_start: $s, processes_at_start: 0, settle_wait_s: $w}' >"$work/start.json"
       return 0
     fi
+    left=$((settle_timeout - (SECONDS - begin)))
+    if [ "$left" -le 0 ]; then
+      refused=1
+      die "oracle2 refused the run: load $load is above $MAX_LOAD after waiting $((SECONDS - begin)) s" 3
+    fi
     log "load $load is above $MAX_LOAD, waiting"
-    x sleep 10
+    x sleep $((left < 10 ? left : 10))
   done
-  die "oracle2 load did not settle"
 }
 
 set_common() {
@@ -619,6 +687,9 @@ done
 case $mode in cold | warm) ;; *) usage ;; esac
 case $size in small | day) ;; *) usage ;; esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
+settle_timeout=${ORACLE2_SETTLE_TIMEOUT:-300}
+[[ $settle_timeout =~ ^[0-9]{1,9}$ ]] || die "ORACLE2_SETTLE_TIMEOUT must be a whole number of seconds, at most 9 digits" 2
+settle_timeout=$((10#$settle_timeout))
 sha=$(git rev-parse --verify --quiet "$rev^{commit}") || die "commit not found locally: fetch it first" 2
 sha12=${sha:0:12}
 runner=$(git rev-parse HEAD)
