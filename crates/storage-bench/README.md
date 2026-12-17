@@ -83,7 +83,7 @@ An ingest sample is the summed time of the `append` calls of every file of one r
 ## Exit codes
 
 - `0`: one JSON line on stdout.
-- `1`: an I/O or store error, a query that returned nothing, a query on a dataset not generated with the default `--start`, or a query that failed. A statement that reaches its 10 s deadline fails with `TimedOut` and prints no JSON (#619).
+- `1`: an I/O or store error, a query that returned nothing, a query on a dataset not generated with the default `--start`, or a query that failed. A statement that reaches its 10 s deadline prints a line ending in `storage read timed out` on stderr and no JSON (#619).
 - `2`: a usage error, with the usage line on stderr.
 
 ## Walkthrough: local smoke check

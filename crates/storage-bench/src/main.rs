@@ -480,10 +480,14 @@ fn check_dataset_start(data: &Path) -> Result<(), Failure> {
     }
 }
 
-async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failure> {
+async fn query(
+    opts: &Opts,
+    files: &[PathBuf],
+    deadline: Duration,
+) -> Result<(Vec<u64>, u64), Failure> {
     check_dataset_start(&opts.data)?;
     let call = Call::new(&opts.scenario, files, opts.store)?;
-    let sqlite = SqliteLogStore::start(&opts.db)
+    let sqlite = SqliteLogStore::start_with(&opts.db, deadline)
         .map_err(|e| Failure::Io(format!("{}: {e}", opts.db.display())))?;
     let (samples, items) = measure(opts.runs, opts.warmup, || {
         let call = call.clone();
@@ -504,7 +508,11 @@ async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failur
     Ok((samples, items))
 }
 
-fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<(), Failure> {
+fn run(
+    args: impl Iterator<Item = String>,
+    stdout: &mut impl Write,
+    deadline: Duration,
+) -> Result<(), Failure> {
     let opts = parse(args).map_err(Failure::Usage)?;
     let ingesting = opts.scenario == "ingest";
     if !ingesting && !opts.db.is_dir() {
@@ -519,7 +527,7 @@ fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<()
         let dirs = claim(&opts.db, opts.runs)?;
         runtime.block_on(ingest(opts.store, &files, &dirs))?
     } else {
-        runtime.block_on(query(&opts, &files))?
+        runtime.block_on(query(&opts, &files, deadline))?
     };
     writeln!(stdout, "{}", report(&opts, &samples, items))?;
     Ok(())
@@ -540,7 +548,11 @@ fn exit_status(result: Result<(), Failure>, stderr: &mut impl Write) -> u8 {
 }
 
 fn main() -> ExitCode {
-    let result = run(std::env::args().skip(1), &mut std::io::stdout());
+    let result = run(
+        std::env::args().skip(1),
+        &mut std::io::stdout(),
+        tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE,
+    );
     ExitCode::from(exit_status(result, &mut std::io::stderr()))
 }
 
@@ -558,6 +570,7 @@ mod tests {
     };
 
     use super::*;
+    use tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE;
 
     const START: u64 = 1_796_860_800;
     const NANOS: u64 = 1_000_000_000;
@@ -784,7 +797,7 @@ mod tests {
 
     fn execute(list: Vec<String>) -> Result<serde_json::Value, Failure> {
         let mut stdout = Vec::new();
-        run(list.into_iter(), &mut stdout)?;
+        run(list.into_iter(), &mut stdout, STATEMENT_DEADLINE)?;
         let text = String::from_utf8(stdout).unwrap();
         assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
         Ok(serde_json::from_str(&text).unwrap())
@@ -1266,6 +1279,7 @@ mod tests {
         let result = run(
             query_args("metrics", "rate", &data, &db, &["--runs", "1"]).into_iter(),
             &mut stdout,
+            STATEMENT_DEADLINE,
         );
         assert!(stdout.is_empty());
         assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("returned nothing")));
@@ -1294,12 +1308,48 @@ mod tests {
             )
             .into_iter(),
             &mut stdout,
+            STATEMENT_DEADLINE,
         );
         assert!(stdout.is_empty());
         assert!(
             matches!(&result, Err(Failure::Io(m)) if m.contains("--start 1796860801") && m.contains("1796860800"))
         );
         assert_eq!(exit_status(result, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn a_query_past_the_deadline_prints_no_json_and_exits_1() {
+        let dir = TempDir::new("deadline");
+        let data = dir.0.join("data");
+        fs::create_dir_all(data.join("metrics")).unwrap();
+        fs::create_dir_all(data.join("logs")).unwrap();
+        fs::write(data.join("metrics/000000.pb"), metrics_file(0, 0)).unwrap();
+        let bodies: Vec<String> = (0..5000).map(|n| format!("record {n}")).collect();
+        let records: Vec<(u64, &str, i32)> = bodies.iter().map(|b| (10, b.as_str(), 9)).collect();
+        fs::write(data.join("logs/000000.pb"), log_file(&records)).unwrap();
+        let db = dir.0.join("db");
+        execute(ingest_args("logs", &data, &db, "1")).unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        // A zero deadline interrupts any statement past SQLite's first progress check.
+        let result = run(
+            query_args(
+                "logs",
+                "severity-counts",
+                &data,
+                &db.join("run-1"),
+                &["--runs", "1", "--warmup", "0"],
+            )
+            .into_iter(),
+            &mut stdout,
+            Duration::ZERO,
+        );
+        let status = exit_status(result, &mut stderr);
+        assert_eq!(status, 1);
+        assert!(stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            "logs severity-counts: storage read timed out\n"
+        );
     }
 
     #[test]

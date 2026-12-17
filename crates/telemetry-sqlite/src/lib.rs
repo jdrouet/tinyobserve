@@ -63,9 +63,9 @@ const MAX_WRITE_FAILURES: usize = 6;
 // Bounds how long an abandoned search can hold the reader thread, so it must stay
 // at or below the API search timeout minimum of 1s.
 const SEARCH_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
-// Interrupts a read statement so a large scan, sort or aggregate cannot hold the reader
-// thread. Keep it aligned with the default API search timeout.
-const STATEMENT_DEADLINE: Duration = Duration::from_secs(10);
+/// Interrupts a read statement so a large scan, sort or aggregate cannot hold the reader
+/// thread. Keep it aligned with the default API search timeout.
+pub const STATEMENT_DEADLINE: Duration = Duration::from_secs(10);
 /// Spans one trace lookup returns.
 const MAX_TRACE_SPANS: usize = 10_000;
 // API in-flight limit plus one alerting read, or accepted searches could be refused here.
@@ -165,7 +165,8 @@ impl SqliteLogStore {
         Self::start_with(data_dir, STATEMENT_DEADLINE)
     }
 
-    fn start_with(data_dir: &Path, statement_deadline: Duration) -> Result<Self, Error> {
+    /// `start` with another read statement deadline; the tinyobserve binary always uses `start`.
+    pub fn start_with(data_dir: &Path, statement_deadline: Duration) -> Result<Self, Error> {
         let mut store = SqliteStore::open(data_dir)?;
         store.statement_deadline = statement_deadline;
         let reader = store.reader();
