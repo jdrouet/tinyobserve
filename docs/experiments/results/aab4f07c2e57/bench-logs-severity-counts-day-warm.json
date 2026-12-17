@@ -1,0 +1,97 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "invocation": "scripts/oracle2.sh bench logs severity-counts --mode warm --commit aab4f07 --size day --runs 20",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.74,
+      0.55,
+      0.42
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.37,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-17T21:53:34Z",
+  "finished_at": "2026-12-17T21:53:47Z",
+  "store": "logs",
+  "scenario": "severity-counts",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 20",
+      "samples": [
+        594328139,
+        597508195,
+        600422729,
+        535735695,
+        589511608,
+        588425561,
+        589924799,
+        589631334,
+        539321421,
+        594247656,
+        593851247,
+        598911810,
+        603721691,
+        599223269,
+        589173829,
+        600696405,
+        622947171,
+        657593593,
+        612072928,
+        598388670
+      ],
+      "items": 15628
+    }
+  ],
+  "unit": "ns",
+  "median": 595918167,
+  "min": 535735695,
+  "max": 657593593,
+  "samples": [
+    594328139,
+    597508195,
+    600422729,
+    535735695,
+    589511608,
+    588425561,
+    589924799,
+    589631334,
+    539321421,
+    594247656,
+    593851247,
+    598911810,
+    603721691,
+    599223269,
+    589173829,
+    600696405,
+    622947171,
+    657593593,
+    612072928,
+    598388670
+  ],
+  "items": 15628,
+  "items_per_second": null
+}
