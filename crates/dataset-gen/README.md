@@ -36,11 +36,13 @@ day, the log severity mix, the Trace count, and the bytes written per Signal.
 ## Times
 
 Times are `--start` plus an offset. The offsets and values never depend on
-`--start`, so the same content can be moved in time. The default start is for
-benchmarks that read the data back. A script that POSTs it to a running
-instance must pass a recent `--start`, because ingest sets aside records older
-than Retention or more than 1 hour in the future. The default Retention is 7
-days for logs and traces and 30 days for metrics; all three are configurable.
+`--start`, so the same content can be moved in time, except that cumulative
+start times, which equal `--start`, become 1 ns at `--start 0`. The default
+start is for benchmarks that read the data back. A script that POSTs it to a
+running instance must pass a recent `--start`, because ingest sets aside
+records older than Retention or more than 1 hour in the future. The default
+Retention is 7 days for logs and traces and 30 days for metrics; all three are
+configurable.
 
 - `day`: pick `--start` between now - 7 days and now - 23 hours, so the last
   record of the run is at most 1 hour ahead.

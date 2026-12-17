@@ -9,7 +9,7 @@ use tinyobserve_telemetry_otlp::{
     ResourceLogs, ScopeLogs, any_value,
 };
 
-use crate::metrics::{collector_resource, cp_resource, int_kv, str_kv, to_i64, traefik_resource};
+use crate::metrics::{app_resource, collector_resource, int_kv, str_kv, to_i64, traefik_resource};
 use crate::{NANOS, Rng, Size, WINDOW_SECONDS};
 
 pub const LOGS_PER_WINDOW: u64 = 19;
@@ -114,7 +114,7 @@ const WORDS: [&str; 12] = [
 fn resource_of(&(service, host, _): &Source, rng: &mut Rng) -> Resource {
     match service {
         "traefik" => traefik_resource(host, rng),
-        "app-1" => cp_resource(service, rng),
+        "app-1" => app_resource(service, rng),
         "" => Resource {
             attributes: vec![
                 str_kv("host.name", host),

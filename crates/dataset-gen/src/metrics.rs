@@ -20,7 +20,7 @@ const TICK_SECONDS: u64 = 30;
 const CUMULATIVE: i32 = 2;
 pub(crate) const HOSTS: [&str; 6] = ["host-1", "host-2", "host-3", "host-4", "host-5", "host-6"];
 const DOCKER_HOSTS: [&str; 5] = ["host-1", "host-2", "host-3", "host-5", "host-6"];
-pub(crate) const CP_SERVICES: [&str; 8] = [
+pub(crate) const APP_SERVICES: [&str; 8] = [
     "app-1", "app-2", "app-3", "app-4", "app-5", "app-6", "app-7", "app-8",
 ];
 const BOUNDS: [f64; 14] = [
@@ -72,7 +72,7 @@ const TRAEFIK_HTTP_SERIES: usize = 568;
 
 // Resource positions in the catalogue's resource list.
 const TRAEFIK: usize = 0;
-const CP: usize = 2;
+const APP: usize = 2;
 const OTELCOL: usize = 10;
 const DOCKER: usize = 11;
 const HOSTMETRICS: usize = 16;
@@ -382,7 +382,7 @@ pub(crate) fn traefik_resource(host: &str, rng: &mut Rng) -> Resource {
     }
 }
 
-pub(crate) fn cp_resource(service: &str, rng: &mut Rng) -> Resource {
+pub(crate) fn app_resource(service: &str, rng: &mut Rng) -> Resource {
     Resource {
         attributes: vec![
             str_kv("service.name", service),
@@ -415,7 +415,11 @@ fn resources(rng: &mut Rng) -> Vec<Resource> {
         .iter()
         .map(|host| traefik_resource(host, rng))
         .collect();
-    out.extend(CP_SERVICES.iter().map(|service| cp_resource(service, rng)));
+    out.extend(
+        APP_SERVICES
+            .iter()
+            .map(|service| app_resource(service, rng)),
+    );
     out.push(collector_resource("host-6", "otelcol-contrib", "0.120.0"));
     out.extend(
         DOCKER_HOSTS
@@ -468,12 +472,12 @@ impl Place {
                 let resource = if k < TRAEFIK_HTTP_SERIES {
                     TRAEFIK + k % 2
                 } else {
-                    CP + (k - TRAEFIK_HTTP_SERIES) % CP_SERVICES.len()
+                    APP + (k - TRAEFIK_HTTP_SERIES) % APP_SERVICES.len()
                 };
                 (resource, http_attributes(resource, rng, seen))
             }
             Self::HttpClient => {
-                let resource = CP + k % CP_SERVICES.len();
+                let resource = APP + k % APP_SERVICES.len();
                 (resource, http_attributes(resource, rng, seen))
             }
             Self::Traefik => (
