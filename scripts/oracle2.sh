@@ -350,8 +350,11 @@ run_check() {
     unset SECONDS
     tick 0
     rm -rf "$t/settle" && mkdir "$t/settle"
+    : >"$t/settle/probes"
     # shellcheck disable=SC2329
     remote() {
+      # A settle without its time-left guard would probe forever: end the fixture with a code no real path uses.
+      [ "$(wc -l <"$t/settle/probes")" -lt 50 ] || exit 9
       echo >>"$t/settle/probes"
       tick "$cost"
       printf 'load=%s\nservice=inactive\npgrep=1\nprocesses=0\n' "${loads[0]}"
@@ -368,6 +371,15 @@ run_check() {
   settle_case 25 0 0 0.8 0.9 || a=$?
   expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 25 s' "$t/settle/err")" "3 1"
   a=0
+  settle_case 300 0 0 0.9 0.5 || a=$?
+  expect "settle load at the limit" "$a $(jq '.settle_wait_s == 10' "$t/settle/start.json")" "0 true"
+  a=0
+  settle_case 21 0 0 0.9 0.9 0.9 0.3 || a=$?
+  expect "settle short last sleep" "$a $(jq '.settle_wait_s == 21' "$t/settle/start.json")" "0 true"
+  a=0
+  settle_case 20 0 0 0.9 0.9 0.3 || a=$?
+  expect "settle low reading at the limit" "$a $(jq '.settle_wait_s == 20' "$t/settle/start.json")" "0 true"
+  a=0
   settle_case 300 0 0 "" || a=$?
   expect "settle empty load" "$a $(grep -c 'cannot read the load' "$t/settle/err")" "1 1"
   a=0
@@ -375,7 +387,7 @@ run_check() {
   expect "settle timeout 0" "$a $(wc -l <"$t/settle/probes")" "3 1"
   a=0
   settle_case 5 8 0 0.9 0.3 || a=$?
-  expect "settle slow probe" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  expect "settle slow probe" "$a $(wc -l <"$t/settle/probes") $(grep -c 'after waiting 8 s' "$t/settle/err")" "3 1 1"
   a=0
   settle_case 5 0 2 0.9 0.5 || a=$?
   expect "settle oversleep" "$a $(wc -l <"$t/settle/probes")" "3 1"
