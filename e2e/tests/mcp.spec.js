@@ -60,6 +60,7 @@ function lastHour() {
 }
 
 const TOOLS = [
+  "count_logs",
   "get_metric_tags",
   "get_trace",
   "list_dashboards",
@@ -103,6 +104,16 @@ test("search_logs", async () => {
     "card expired (production)",
     "card expired (staging)",
   ]);
+});
+
+test("count_logs", async () => {
+  const counts = await call("count_logs", { ...lastHour(), service: "billing", min_severity: "warn" });
+  expect(counts.total).toBe(12);
+  expect(counts.severity).toEqual({ trace: 12, debug: 12, info: 12, warn: 6, error: 2, fatal: 0 });
+  expect(counts.histogram.total).toBe(6);
+  expect(counts.histogram.errors).toBe(2);
+  expect(counts.services.top).toContainEqual({ name: "billing", count: 6 });
+  expect(counts.partial).toBe(false);
 });
 
 test("search_traces", async () => {

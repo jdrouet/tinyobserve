@@ -1585,6 +1585,48 @@ fn mcp_search_logs_returns_the_search_api_lines() {
 }
 
 #[test]
+fn mcp_count_logs_returns_the_counts_api_body() {
+    let server = Server::start("mcp_count");
+    let now = now_nanos();
+    server.ingest(
+        "a",
+        vec![
+            record(now - 4000, 9, "one", 200),
+            record(now - 3000, 13, "two", 500),
+            record(now - 2000, 17, "three", 500),
+        ],
+    );
+    server.ingest(
+        "b",
+        vec![
+            record(now - 1000, 17, "four", 500),
+            record(now - 500, 9, "five", 200),
+        ],
+    );
+
+    let arguments = with(range(now), json!({"service": "a", "min_severity": "warn"}));
+    let (is_error, text) = server.mcp_call("count_logs", &arguments);
+    assert!(!is_error);
+    let rest = server.api_post("/api/logs/counts", &[READER_AUTH], &arguments);
+    assert_eq!(rest.status, 200, "{}", rest.text());
+    assert_eq!(text.as_bytes(), rest.body);
+    let counts: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(counts["total"], 3);
+    assert_eq!(
+        counts["severity"],
+        json!({"trace": 3, "debug": 3, "info": 3, "warn": 2, "error": 1, "fatal": 0})
+    );
+    assert_eq!(
+        counts["services"]["top"],
+        json!([{"name": "a", "count": 2}, {"name": "b", "count": 1}])
+    );
+    assert_eq!(counts["services"]["total"], 3);
+    assert_eq!(counts["histogram"]["total"], 2);
+    assert_eq!(counts["histogram"]["errors"], 1);
+    assert_eq!(counts["partial"], false);
+}
+
+#[test]
 fn mcp_metric_tools_match_the_metrics_api() {
     let server = Server::start("mcp_metrics");
     let day = yesterday();

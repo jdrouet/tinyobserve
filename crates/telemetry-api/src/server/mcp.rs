@@ -6,14 +6,15 @@ use serde_json::{Map, Value, json};
 use tinyobserve_telemetry::{LogStore, MetricStore, TraceStore};
 
 use super::{
-    Reply, State, error, get_metric_tags, get_trace, json, list_alerts, list_dashboards,
-    list_metric_names, method_not_allowed, query_metrics, read_request, search_logs, search_traces,
-    unauthorized,
+    Reply, State, count_logs, error, get_metric_tags, get_trace, json, list_alerts,
+    list_dashboards, list_metric_names, method_not_allowed, query_metrics, read_request,
+    search_logs, search_traces, unauthorized,
 };
 use crate::Alerts;
 
 const VERSIONS: [&str; 2] = ["2025-11-25", "2025-06-18"];
 const TOOL: &str = "search_logs";
+const COUNT_LOGS: &str = "count_logs";
 const LIST_MONITORS: &str = "list_monitors";
 const LIST_DASHBOARDS: &str = "list_dashboards";
 const METRIC_NAMES: &str = "list_metric_names";
@@ -206,7 +207,7 @@ async fn dispatch<S: LogStore + MetricStore + TraceStore, L: Alerts>(
         "ping" => success(id, json!({})),
         "tools/list" => success(
             id,
-            json!({"tools": [tool(), traces_tool(), trace_tool(), metric_names_tool(), metric_tags_tool(), metric_query_tool(), list_monitors_tool(), list_dashboards_tool()]}),
+            json!({"tools": [tool(), count_tool(), traces_tool(), trace_tool(), metric_names_tool(), metric_tags_tool(), metric_query_tool(), list_monitors_tool(), list_dashboards_tool()]}),
         ),
         "tools/call" => {
             let name = params.remove("name");
@@ -218,6 +219,7 @@ async fn dispatch<S: LogStore + MetricStore + TraceStore, L: Alerts>(
             let encoded = serde_json::to_vec(&arguments).unwrap_or_default();
             let reply = match name.as_ref().and_then(Value::as_str) {
                 Some(TOOL) => search_logs(state, &encoded).await,
+                Some(COUNT_LOGS) => count_logs(state, &encoded).await,
                 Some("search_traces") => search_traces(state, &encoded).await,
                 Some("get_trace") => get_trace(state, &encoded).await,
                 Some(METRIC_NAMES) => list_metric_names(state, &encoded).await,
@@ -312,6 +314,22 @@ fn tool() -> Value {
             "limit": {"type": ["integer", "null"], "minimum": 1},
             "cursor": {"type": ["string", "null"], "pattern": "^[0-9]+\\.[0-9]+$"},
         })),
+    })
+}
+
+fn count_tool() -> Value {
+    let mut schema = tool()["inputSchema"].take();
+    for key in ["limit", "cursor"] {
+        schema["properties"]
+            .as_object_mut()
+            .expect("properties is an object")
+            .remove(key);
+    }
+    json!({
+        "name": COUNT_LOGS,
+        "description": "Count logs per minimum severity, per service and per time Step. Takes the same fields and returns the same response as POST /api/logs/counts. total and severity ignore min_severity, and each severity value counts the records at or above that level. services ignores service and lists at most 100 services, largest first. histogram applies every filter: total and errors (ERROR and FATAL) over the counted Steps, and steps, one [total, errors] per Step, oldest first, null where the read stopped. When partial is true, every value is a minimum for the newest part of the range. Times are nanoseconds since the Unix epoch, as integers or decimal strings. Models do not know the current time, so compute it.",
+        "annotations": {"readOnlyHint": true},
+        "inputSchema": schema,
     })
 }
 
