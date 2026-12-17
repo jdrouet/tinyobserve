@@ -903,7 +903,7 @@ mod tests {
             assert!(
                 service.is_empty()
                     || PUBLIC.contains(&service.as_str())
-                    || metrics::CP_SERVICES.contains(&service.as_str()),
+                    || metrics::APP_SERVICES.contains(&service.as_str()),
                 "service.name {service}"
             );
         }

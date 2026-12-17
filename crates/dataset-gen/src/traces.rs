@@ -9,7 +9,7 @@ use tinyobserve_telemetry_otlp::{
     Span, SpanEvent, SpanStatus,
 };
 
-use crate::metrics::{CP_SERVICES, cp_resource, int_kv, str_kv, traefik_resource};
+use crate::metrics::{APP_SERVICES, app_resource, int_kv, str_kv, traefik_resource};
 use crate::{NANOS, Rng, Size, WINDOW_SECONDS};
 
 pub const SPANS_PER_WINDOW: usize = 370;
@@ -61,7 +61,7 @@ impl Traces {
             .iter()
             .map(|host| traefik_resource(host, rng))
             .collect();
-        resources.extend(CP_SERVICES.iter().map(|s| cp_resource(s, rng)));
+        resources.extend(APP_SERVICES.iter().map(|s| app_resource(s, rng)));
         Self { resources }
     }
 
@@ -166,7 +166,7 @@ impl Traces {
             let resource = if plan.traefik {
                 rng.below(TRAEFIK_RESOURCES)
             } else {
-                TRAEFIK_RESOURCES + rng.below(CP_SERVICES.len())
+                TRAEFIK_RESOURCES + rng.below(APP_SERVICES.len())
             };
             grouped
                 .entry(resource)
@@ -244,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_trace_that_does_not_fit_becomes_a_smaller_cp_trace() {
+    fn a_trace_that_does_not_fit_becomes_a_smaller_app_trace() {
         let mut rng = Rng::new(3);
         for remaining in 1..=8 {
             for _ in 0..2000 {
