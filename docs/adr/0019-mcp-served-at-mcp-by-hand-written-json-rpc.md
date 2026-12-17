@@ -2,6 +2,8 @@
 
 Amended by stories #210, #209 and #211: the endpoint has eight read-only tools, for logs, traces, metrics, Monitors and Dashboards, instead of one.
 
+Amended by ADR 0051: a ninth tool, `count_logs`, wraps `POST /api/logs/counts` (point 6).
+
 An MCP client can search logs, read traces, query metrics and see Monitors and Dashboards through `POST /mcp`. The API adapter handles the JSON-RPC messages itself on the existing hyper handler. No dependency is added.
 
 1. **Endpoint.** `POST /mcp` uses the streamable HTTP transport with single `application/json` replies. There is no SSE stream and there are no sessions: the server is stateless. `GET` and `DELETE` get 405.

@@ -252,15 +252,16 @@ Browse `http://127.0.0.1:8080/` and sign in with the API token.
 
 ### Connect an MCP client
 
-Any MCP client that supports streamable HTTP and custom headers can search logs, read traces, query metrics and see Monitors and Dashboards. With the tunnel open, point it at `http://127.0.0.1:8080/mcp` and send the API token as a header, `Authorization: Bearer <API token>`. For example:
+Any MCP client that supports streamable HTTP and custom headers can search and count logs, read traces, query metrics and see Monitors and Dashboards. With the tunnel open, point it at `http://127.0.0.1:8080/mcp` and send the API token as a header, `Authorization: Bearer <API token>`. For example:
 
 ```sh
 claude mcp add --transport http tinyobserve http://127.0.0.1:8080/mcp --header "Authorization: Bearer $API_TOKEN"
 ```
 
-The endpoint has eight read-only tools. Each returns the same JSON as the matching REST call, as text. The log and trace tools keep the 4 MiB cap.
+The endpoint has nine read-only tools. Each returns the same JSON as the matching REST call, as text. The log and trace tools keep the 4 MiB cap.
 
 - `search_logs` takes the same fields as the log search in [section 6](#6-check-timoniers-real-logs), including `cursor`.
+- `count_logs` takes the fields of `search_logs` except `limit` and `cursor`, and returns the counts of `POST /api/logs/counts`, described in [section 6](#6-check-timoniers-real-logs): per severity, per service and per Step.
 - `search_traces` takes the fields of `POST /api/traces/search`, described in [the traces section](#check-timoniers-traces). `operation` is the span name. Pass `next_cursor` back as `cursor` for the next page.
 - `get_trace` takes the `trace_id` field of `POST /api/traces/get` and returns the trace with every span.
 - `list_metric_names` takes the same fields as `POST /api/metrics/names`.

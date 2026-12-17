@@ -4,6 +4,8 @@ Amended by ADR 0041: the response also counts services; `min_severity` is no lon
 
 Amended by ADR 0042: the response also has a `histogram` key with the counts per Step (points 1, 7).
 
+Amended by ADR 0051: the MCP tool `count_logs` serves these counts (point 6 and the option "An MCP count tool").
+
 Issue #549. The Logs page shows how many matching logs each minimum severity would return, so a user sees the effect of a choice before making it. `POST /api/logs/counts` serves these counts.
 
 ## Decision

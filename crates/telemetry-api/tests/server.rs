@@ -1655,6 +1655,22 @@ fn tools_list_describes_every_query_tool_input() {
         )
     );
     assert_eq!(
+        input("count_logs"),
+        (
+            object(json!({
+                "start_unix_nano": nanos,
+                "end_unix_nano": nanos,
+                "service": string_or_null,
+                "text": string_or_null,
+                "min_severity": {"enum": ["trace", "debug", "info", "warn", "error", "fatal", null]},
+                "attributes": attributes,
+            })),
+            set(&["start_unix_nano", "end_unix_nano"]),
+        )
+    );
+    let count = tools.iter().find(|tool| tool["name"] == "count_logs");
+    assert_eq!(count.unwrap()["annotations"]["readOnlyHint"], true);
+    assert_eq!(
         input("search_traces"),
         (
             object(json!({
@@ -1983,4 +1999,38 @@ fn counts_refuse_what_search_refuses() {
     assert_eq!(slow.error(), "count timed out");
     assert_eq!(post_to(COUNTS, addr, &[JSON], VALID).status, 401);
     assert_eq!(exchange(addr, "GET", COUNTS, &[AUTH], b"").status, 405);
+}
+
+#[test]
+fn count_logs_answers_as_the_counts_route() {
+    let addr = start(LONG_TIMEOUT_SECS, 1);
+    let cases = [
+        (VALID, 200),
+        (r#"{"start_unix_nano":1000,"end_unix_nano":1}"#, 400),
+        (
+            r#"{"start_unix_nano":1,"end_unix_nano":1000,"cursor":"x"}"#,
+            400,
+        ),
+        (r#"{"nope":1}"#, 400),
+        (
+            r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"slow"}"#,
+            503,
+        ),
+    ];
+    for (body, status) in cases {
+        let rest = counts(addr, body);
+        assert_eq!(rest.status, status, "{body}");
+        let arguments: Value = serde_json::from_str(body).unwrap();
+        let params = serde_json::json!({"name": "count_logs", "arguments": arguments});
+        let reply = mcp_call(addr, &params).json();
+        let result = &reply["result"];
+        assert_eq!(
+            (
+                result["isError"].as_bool().unwrap(),
+                result["content"][0]["text"].as_str().unwrap().to_owned(),
+            ),
+            (status != 200, String::from_utf8(rest.body).unwrap()),
+            "{body}"
+        );
+    }
 }
