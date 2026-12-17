@@ -25,7 +25,7 @@ Each file is one uncompressed `ExportMetricsServiceRequest`,
 `ExportLogsServiceRequest` or `ExportTraceServiceRequest`, so one file is one
 Batch. File names are zero-padded, so lexical order is time order.
 
-- A reader (#612) decodes each file with prost and the `tinyobserve-telemetry-otlp` message types.
+- The storage benchmarks (#612) read these files; see [../storage-bench/README.md](../storage-bench/README.md).
 - A load script (#613) POSTs each file as `application/x-protobuf` to `/v1/metrics`, `/v1/logs` and `/v1/traces`.
 
 A day holds about 10.5 million metric Points over 5359 Series, 27,360 log
