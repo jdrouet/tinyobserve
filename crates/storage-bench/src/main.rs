@@ -182,8 +182,11 @@ fn discover(data: &Path, store: Store) -> Result<Vec<PathBuf>, Failure> {
     let at = |e: std::io::Error| Failure::Io(format!("{}: {e}", dir.display()));
     let mut files = Vec::new();
     for entry in fs::read_dir(&dir).map_err(at)? {
-        let path = entry.map_err(at)?.path();
-        if path.extension().is_some_and(|ext| ext == "pb") {
+        let entry = entry.map_err(at)?;
+        let path = entry.path();
+        if entry.file_type().map_err(at)?.is_file()
+            && path.extension().is_some_and(|ext| ext == "pb")
+        {
             files.push(path);
         }
     }
@@ -196,12 +199,14 @@ fn discover(data: &Path, store: Store) -> Result<Vec<PathBuf>, Failure> {
 // Creating each directory without `_all` makes a competing run fail instead of sharing a store.
 fn claim(db: &Path, runs: usize) -> Result<Vec<PathBuf>, Failure> {
     fs::create_dir_all(db).map_err(|e| Failure::Io(format!("{}: {e}", db.display())))?;
-    let mut claimed = Vec::new();
+    let mut claimed = Vec::<PathBuf>::new();
     for run in 1..=runs {
         let dir = db.join(format!("run-{run}"));
         if let Err(e) = fs::create_dir(&dir) {
             for made in &claimed {
-                let _ = fs::remove_dir(made);
+                if let Err(error) = fs::remove_dir(made) {
+                    eprintln!("could not remove {}: {error}", made.display());
+                }
             }
             return Err(match e.kind() {
                 ErrorKind::AlreadyExists => {
@@ -371,51 +376,54 @@ impl Call {
         })
     }
 
-    /// Items the call returned.
-    async fn run(self, sqlite: &SqliteLogStore) -> Result<u64, telemetry::QueryError> {
+    /// The time of the port call alone and the items it returned.
+    async fn run(self, sqlite: &SqliteLogStore) -> Result<(Duration, u64), telemetry::QueryError> {
         let count = |len: usize| len as u64;
         Ok(match self {
-            Self::Aggregate(q) => count(
-                telemetry::MetricStore::aggregate(sqlite, q)
-                    .await?
-                    .groups
-                    .len(),
-            ),
-            Self::Names(s, e) => count(
-                telemetry::MetricStore::names(sqlite, s, e, telemetry::MAX_NAMES + 1)
-                    .await?
-                    .len(),
-            ),
-            Self::Scan(q) => count(
-                telemetry::LogStore::scan(sqlite, q, telemetry::DEFAULT_LIMIT, None)
-                    .await?
-                    .records
-                    .len(),
-            ),
-            Self::CountFilters(q) => {
-                telemetry::LogStore::count_filters(sqlite, q)
-                    .await?
-                    .severity
-                    .total
+            Self::Aggregate(q) => {
+                let (result, spent) = timed(telemetry::MetricStore::aggregate(sqlite, q)).await?;
+                (spent, count(result.groups.len()))
             }
-            Self::Search(q) => count(
-                telemetry::TraceStore::search_traces(
+            Self::Names(s, e) => {
+                let names = telemetry::MetricStore::names(sqlite, s, e, telemetry::MAX_NAMES + 1);
+                let (names, spent) = timed(names).await?;
+                (spent, count(names.len()))
+            }
+            Self::Scan(q) => {
+                let scan = telemetry::LogStore::scan(sqlite, q, telemetry::DEFAULT_LIMIT, None);
+                let (page, spent) = timed(scan).await?;
+                (spent, count(page.records.len()))
+            }
+            Self::CountFilters(q) => {
+                let (counts, spent) = timed(telemetry::LogStore::count_filters(sqlite, q)).await?;
+                (spent, counts.severity.total)
+            }
+            Self::Search(q) => {
+                let search = telemetry::TraceStore::search_traces(
                     sqlite,
                     q,
                     telemetry::DEFAULT_TRACE_LIMIT,
                     None,
-                )
-                .await?
-                .traces
-                .len(),
-            ),
-            Self::Lookup(id) => count(
-                telemetry::TraceStore::trace(sqlite, id)
-                    .await?
-                    .map_or(0, |trace| trace.spans.len()),
-            ),
+                );
+                let (page, spent) = timed(search).await?;
+                (spent, count(page.traces.len()))
+            }
+            Self::Lookup(id) => {
+                let (trace, spent) = timed(telemetry::TraceStore::trace(sqlite, id)).await?;
+                (spent, count(trace.map_or(0, |trace| trace.spans.len())))
+            }
         })
     }
+}
+
+/// Times only the port call, so counting and dropping the response stay outside the sample.
+async fn timed<T>(
+    call: impl Future<Output = Result<T, telemetry::QueryError>>,
+) -> Result<(T, Duration), telemetry::QueryError> {
+    let started = Instant::now();
+    let response = call.await;
+    let spent = started.elapsed();
+    Ok((response?, spent))
 }
 
 fn first_trace_id(file: &Path) -> Result<Vec<u8>, Failure> {
@@ -430,8 +438,8 @@ fn first_trace_id(file: &Path) -> Result<Vec<u8>, Failure> {
         .ok_or_else(|| at(&"no spans"))
 }
 
-/// Runs `warmup` untimed calls, then `runs` calls timing only the awaited future; returns the
-/// samples and the item count of the last call.
+/// Runs `warmup` untimed calls, then `runs` calls; each returns its own timed duration and item
+/// count. Returns the samples and the item count of the last call.
 async fn measure<F, Fut>(
     runs: usize,
     warmup: usize,
@@ -439,17 +447,16 @@ async fn measure<F, Fut>(
 ) -> Result<(Vec<u64>, u64), Failure>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<u64, Failure>>,
+    Fut: Future<Output = Result<(Duration, u64), Failure>>,
 {
     for _ in 0..warmup {
         call().await?;
     }
     let (mut samples, mut items) = (Vec::new(), 0);
     for _ in 0..runs {
-        let future = call();
-        let started = Instant::now();
-        items = future.await?;
-        samples.push(nanos(started.elapsed())?);
+        let (spent, count) = call().await?;
+        samples.push(nanos(spent)?);
+        items = count;
     }
     Ok((samples, items))
 }
@@ -1164,17 +1171,31 @@ mod tests {
 
     #[test]
     fn measure_makes_warmup_then_timed_calls() {
-        for (runs, warmup, calls, samples) in [(1, 0, 1, 1), (2, 1, 3, 2)] {
+        let cases: [(usize, usize, u64, Vec<u64>); 2] =
+            [(1, 0, 1, vec![100]), (2, 1, 3, vec![200, 300])];
+        for (runs, warmup, calls, samples) in cases {
             let counter = std::cell::Cell::new(0);
             let (taken, items) = block_on(measure(runs, warmup, || {
                 counter.set(counter.get() + 1);
-                std::future::ready(Ok(counter.get()))
+                let spent = Duration::from_nanos(counter.get() * 100);
+                std::future::ready(Ok((spent, counter.get())))
             }))
             .unwrap();
             assert_eq!(counter.get(), calls, "{runs} {warmup}");
-            assert_eq!(taken.len(), samples, "{runs} {warmup}");
+            assert_eq!(taken, samples, "{runs} {warmup}");
             assert_eq!(items, calls);
         }
+    }
+
+    #[test]
+    fn ingest_ignores_a_directory_named_like_an_input_file() {
+        let dir = TempDir::new("pb-dir");
+        fs::create_dir_all(dir.0.join("data/logs/000000.pb")).unwrap();
+        let db = dir.0.join("db");
+        let result = execute(ingest_args("logs", &dir.0.join("data"), &db, "1"));
+        assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("no .pb files")));
+        assert_eq!(exit_status(result.map(|_| ()), &mut Vec::new()), 1);
+        assert!(!db.exists());
     }
 
     #[test]
