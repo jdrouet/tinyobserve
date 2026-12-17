@@ -1,0 +1,691 @@
+#!/usr/bin/env bash
+# Runs a storage benchmark or a load scenario on oracle2 and publishes the result file (#614, ADR 0049).
+# oracle2 is the only host. A remote supervisor holds the lock and cleans oracle2 before it releases it.
+# The remote and jq programs are single-quoted on purpose.
+# shellcheck disable=SC2016
+set -euo pipefail
+unset CDPATH
+orig=$PWD
+cd -P -- "$(dirname -- "$0")/.."
+repo=$PWD
+
+HOST=oracle2
+LOCK=/run/lock/tinyobserve-oracle2.lock
+MAX_LOAD=0.5
+DATASET_START=1796860800
+TUNNEL_INGEST=24318
+TUNNEL_API=28080
+REMOTE_INGEST=34318
+REMOTE_API=38080
+RUN_RE='^/[A-Za-z0-9._/-]+/tinyobserve-run\.[A-Za-z0-9]{6}$'
+DROP='sudo -n sh -c "sync && echo 3 > /proc/sys/vm/drop_caches"'
+KNOBS='"RAMP_START","RAMP_STEP","STEP_SECONDS","MAX_STEPS","LATENCY_TARGET_MS","DURATION_SECONDS","INGEST_PER_MINUTE"'
+SSH=(ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+
+# Runs with the lock and the preflight; owns the run directory and cleans it before the lock is released.
+SUPERVISOR=$(
+  cat <<'EOF'
+sha=$1 mode=$2 max=$3
+L=/run/lock/tinyobserve-oracle2.lock
+RUN= ended= bad= alive= finished= paused= pending=
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+note() { echo "$(now) $sha $1" >"$L"; }
+refuse() { echo "refused $1"; note refused; exit 3; }
+owned() {
+  c=$(readlink "/proc/$1/cwd" 2>/dev/null) && { [ "$c" = "$RUN" ]; return; }
+  [ -e "/proc/$1" ] || return 1
+  grep -q ") Z" "/proc/$1/stat" 2>/dev/null && return 1
+  return 2
+}
+scan() {
+  alive=
+  extra=$(pgrep -f "^\./tinyobserve"); s=$?
+  [ "$s" -le 1 ] || bad=1
+  pidlist=$(cat "$RUN/pids") || bad=1
+  for p in $pidlist $extra; do
+    owned "$p"
+    case $? in 0) alive="$alive $p" ;; 2) bad=1 ;; esac
+  done
+}
+cstate() { sudo -n docker inspect -f "{{.State.Status}}" "$1" </dev/null 2>/dev/null; }
+unpause() {
+  [ -n "$paused" ] || return 0
+  if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(cstate "$paused")" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
+}
+end() {
+  rc=$?
+  [ -z "$ended" ] || exit "$rc"
+  ended=1
+  trap "" TERM INT
+  [ -n "$RUN" ] || {
+    unpause
+    if [ -n "$bad" ]; then note "NOT clean"; echo "NOT clean"; exit 1; fi
+    [ "$rc" -eq 3 ] || { note aborted; echo aborted; }
+    exit "$rc"
+  }
+  flock "$RUN/admit" rm -f "$RUN/open" || bad=1
+  scan
+  for p in $alive; do owned "$p" && kill -TERM "$p" 2>/dev/null; done
+  i=0
+  while [ "$i" -lt 30 ]; do scan; [ -n "$alive" ] || break; sleep 1; i=$((i + 1)); done
+  if [ -n "$alive" ]; then
+    for p in $alive; do owned "$p" && kill -KILL "$p" 2>/dev/null; done
+    i=0
+    while [ "$i" -lt 10 ]; do sleep 1; scan; [ -n "$alive" ] || break; i=$((i + 1)); done
+    [ -z "$alive" ] || { bad=1; echo "processes still running:$alive"; }
+  fi
+  rm -rf "$RUN" || bad=1
+  procs=$(pgrep -af "^[^ ]*tinyobserve"); s=$?
+  case $s in
+    0) bad=1; echo "tinyobserve processes remain:"; echo "$procs" ;;
+    1) ;;
+    *) bad=1; echo "process probe failed" ;;
+  esac
+  set -- "$HOME"/tinyobserve-run.*
+  if [ -e "$1" ]; then bad=1; echo "run directories remain: $*"; fi
+  unpause
+  if [ -n "$bad" ]; then v="NOT clean"; elif [ -n "$finished" ] && [ "$rc" -eq 0 ]; then v=clean; else v=aborted; fi
+  note "$v"
+  echo "$v"
+  [ "$v" != "NOT clean" ] || exit 1
+  exit "$rc"
+}
+trap "" HUP PIPE
+exec 9>>"$L" || exit 1
+flock -n -E 75 9; s=$?
+if [ "$s" -eq 75 ]; then echo busy; cat "$L"; exit 75; fi
+[ "$s" -eq 0 ] || { echo "flock failed with status $s"; exit 1; }
+note running
+# Only a container this run paused, by full ID, is resumed. The pause client runs in its own session so a group signal cannot kill it.
+# A TERM or INT during the pause is honoured right after it.
+trap end EXIT
+trap "pending=143" TERM
+trap "pending=130" INT
+b=$(sudo -n docker ps -a --no-trunc --filter "name=^/?boinc\$" --format "{{.ID}} {{.State}}" </dev/null) || refuse "boinc state probe failed"
+[ "$(printf "%s\n" "$b" | grep -c .)" -le 1 ] || refuse "more than one boinc container"
+cid=${b% *} st=${b#* }
+case $st in
+  running) setsid -w sudo -n docker pause "$cid" </dev/null >/dev/null 2>&1 && paused=$cid || refuse "boinc could not be paused"; st=paused ;;
+  paused) st=already-paused ;;
+  "") st=absent ;;
+esac
+trap "exit 143" TERM
+trap "exit 130" INT
+[ -z "$pending" ] || exit "$pending"
+echo "pf boinc=$st"
+read -r l1 l5 l15 rest </proc/loadavg
+echo "pf loadavg=$l1 $l5 $l15"
+svc=$(systemctl is-active tinyobserve 2>/dev/null </dev/null)
+echo "pf service=$svc"
+echo "pf otelcol_contrib=$(systemctl is-active otelcol-contrib 2>/dev/null </dev/null)"
+echo "pf crowdsec=$(systemctl is-active crowdsec 2>/dev/null </dev/null)"
+procs=$(pgrep -af "^[^ ]*tinyobserve"); pst=$?
+count=0
+[ -z "$procs" ] || count=$(printf "%s\n" "$procs" | wc -l)
+echo "pf processes=$count"
+[ -z "$procs" ] || printf "%s\n" "$procs" | sed "s/^/pf process=/"
+cpu=$(grep -m1 "^model name" /proc/cpuinfo)
+echo "pf cpu=${cpu#*: }"
+echo "pf nproc=$(nproc)"
+read -r k mem u </proc/meminfo
+echo "pf mem_total_kib=$mem"
+echo "pf kernel=$(uname -r)"
+why=
+case $svc in
+  inactive | failed) ;;
+  "") why="service state probe failed" ;;
+  *) why="tinyobserve service is $svc" ;;
+esac
+[ "$pst" -le 1 ] || why="process probe failed"
+[ "$count" -eq 0 ] || why="$count tinyobserve processes are running"
+awk -v a="$l1" -v m="$max" "BEGIN{exit !(a<=m)}" || why="load $l1 is above $max"
+[ -z "$why" ] || refuse "$why"
+if [ "$mode" = cold ]; then
+  sudo -n sh -c "sync && echo 3 > /proc/sys/vm/drop_caches" </dev/null || refuse "cache drop refused"
+  echo "pf drop=ok"
+fi
+rm -rf "$HOME"/tinyobserve-run.* || refuse "stale run directories cannot be removed"
+RUN=$(mktemp -d "$HOME/tinyobserve-run.XXXXXX") || exit 1
+RUN=$(cd "$RUN" && pwd -P)
+touch "$RUN/open" "$RUN/admit" "$RUN/pids" || exit 1
+echo "held $RUN"
+line=
+read -r line && [ "$line" = finish ] && finished=1
+exit 0
+EOF
+)
+
+# Runs one work command in the run directory, only while the run is open, and registers its pid.
+WRAP='cd "$1" || exit 1; shift; exec 8>admit; flock 8 || exit 1; [ -e open ] || { echo "run closed" >&2; exit 1; }; echo $$ >>pids || exit 1; flock -u 8; exec 8>&-; exec "$@"'
+
+STOP='p=$(cat server.pid); d=$(pwd -P); mine() { [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$d" ]; }; mine && kill -TERM "$p" 2>/dev/null; i=0; while mine && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done; if mine; then echo "tinyobserve ignored TERM, killing it" >&2; kill -KILL "$p"; sleep 1; fi; ! mine'
+
+STATE='read -r l r </proc/loadavg; echo "load=$l"; echo "service=$(systemctl is-active tinyobserve)"; p=$(pgrep -af "^[^ ]*tinyobserve"); echo "pgrep=$?"; echo "processes=$(printf "%s" "$p" | grep -c .)"'
+
+DEV_DOCKERFILE='# check=skip=InvalidDefaultArgInFrom
+ARG RUST_IMAGE
+FROM ${RUST_IMAGE} AS build
+ARG PACKAGES
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    find crates -type f -exec touch {} + \
+ && mkdir /out \
+ && for p in $PACKAGES; do cargo build --release --locked -p "$p" && cp "target/release/$p" /out/ || exit 1; done
+FROM scratch
+COPY --from=build /out/ /'
+
+JQ_LIB='
+def stats($fl):
+  if any(.[]; . == null) then {median: null, min: null, max: null}
+  else sort as $s | ($s | length) as $n
+    | {median: (if $n % 2 == 1 then $s[$n / 2 | floor]
+                else $s[$n / 2 - 1] as $lo | $s[$n / 2] as $hi
+                  | $lo + (($hi - $lo) / 2 | if $fl then floor else . end) end),
+       min: $s[0], max: $s[-1]}
+  end;
+def lat($s; $e; $q): $s | map(.endpoints[$e].latency_ms[$q]) | stats(false);
+def summarize:
+  map(.summary) as $s
+  | {endpoints: ($s[0].endpoints | keys_unsorted | map(select(. != "load"))
+      | map(. as $e | {key: $e, value: {p50: lat($s; $e; "p50"), p95: lat($s; $e; "p95"), p99: lat($s; $e; "p99"),
+          throughput_per_second: ($s | map(.endpoints[$e].throughput_per_second) | stats(false))}})
+      | from_entries),
+     highest_sustained_rate: (if $s[0].ingest then ($s | map(.ingest.highest_sustained_rate) | stats(false)) else null end)};
+'
+COMMON='{kind: $kind, size: $size, mode: $mode, commit: $commit, runner_commit: $runner, invocation: $inv,
+  host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1}'
+BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats(true)) as $s
+  | '"$COMMON"' + {store: $store, scenario: $scenario, seed: 1, dataset_start: $dstart,
+      setup_command: (if $setup == "" then null else $setup end), runs: $runs, unit: "ns"}
+  + $s + {samples: $all, items: $runs[0].items,
+      items_per_second: (if $scenario == "ingest" and $s.median != null then $runs[0].items * 1e9 / $s.median else null end)}'
+LOAD_RESULT='. as $runs | '"$COMMON"' + {scenario: $scenario, dataset_start: $dstart, env: $env[0], runs: $runs}
+  + summarize + {http_probe_ms: $probe[0], network: "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"}'
+
+work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' tunnel_open='' released='' lock_status=0 run=''
+
+x() { "$@" 7>&-; }
+log() { echo "oracle2: $*" >&2; }
+die() {
+  echo "$1" >&2
+  exit "${2:-1}"
+}
+usage() {
+  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
+  echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
+  echo "       scripts/oracle2.sh check" >&2
+  exit 2
+}
+
+# Accepts a k6 run only when it exited 0 and left a summary that passed.
+k6_accepted() { [ "$1" -eq 0 ] && [ -f "$2" ] && x jq -se 'length == 1 and .[0].passed == true' "$2" >/dev/null 2>&1; }
+# Accepts one JSON line that holds the commit and exactly N numeric samples.
+bench_line_ok() {
+  [ "$(x wc -l <"$1")" -eq 1 ] &&
+    x jq -se --arg c "$2" --argjson n "$3" 'length == 1 and (.[0] | type == "object" and .commit == $c and (.samples | type == "array" and length == $n and all(.[]; type == "number" and (isnan | not) and (isinfinite | not))))' "$1" >/dev/null 2>&1
+}
+load_line() { x jq -c --arg c "$1" '{command: $c, summary: .}' "$2"; }
+
+# Links the result into place without replacing anything; the staged copy is removed by the exit trap.
+publish() {
+  mkdir -p -- "$(dirname -- "$2")" || return 1
+  staged=$(mktemp "$2.XXXXXX") || return 1
+  cp -- "$1" "$staged" || return 1
+  ln -T -- "$staged" "$2" || return 1
+  if rm -f -- "$staged"; then staged=; fi
+}
+
+run_check() {
+  local fail=0 k a
+  t=$(mktemp -d)
+  trap 'rm -rf "$t"' EXIT
+  expect() { [ "$2" = "$3" ] || { echo "check failed: $1: got $2, want $3" >&2; fail=1; }; }
+  st() { printf '%s' "$1" | jq -c "${JQ_LIB}stats($2) | [.median, .min, .max] | map(if type == \"number\" then . + 0 else . end)"; }
+  expect "floor, even" "$(st '[5,1,4,2]' true)" '[3,1,5]'
+  expect "floor, odd" "$(st '[3,1,2]' true)" '[2,1,3]'
+  expect "floor, half gap" "$(st '[7,8]' true)" '[7,7,8]'
+  expect "no floor, half gap" "$(st '[7,8]' false)" '[7.5,7,8]'
+  expect "no floor, float" "$(st '[1.5,2.0]' false)" '[1.75,1.5,2]'
+  expect "null with floor" "$(st '[1,null]' true)" '[null,null,null]'
+  expect "null without floor" "$(st '[1,null]' false)" '[null,null,null]'
+  fixture() {
+    jq -nc --argjson p "$1" --argjson r "$2" '{scenario: "query", passed: true, start: 1796860800,
+      files: {logs: 1, metrics: 1, traces: 1}, duration_seconds: 10,
+      totals: {requests: 4, ok: 4, refused: 0, timeouts: 0, errors: 0},
+      endpoints: {
+        load: {requests: 9, ok: 9, refused: 0, timeouts: 0, errors: 0, throughput_per_second: null, latency_ms: null},
+        "metrics.rate": {requests: 2, ok: 2, refused: 0, timeouts: 0, errors: 0, throughput_per_second: $r,
+          latency_ms: {p50: ($p - 4), p95: $p, p99: ($p + 1), max: ($p + 2)}},
+        "traces.lookup": {requests: 2, ok: 0, refused: 0, timeouts: 0, errors: 2, throughput_per_second: 0, latency_ms: null}},
+      ingest: null}'
+  }
+  fixture 7 1.5 >"$t/q1.json"
+  fixture 8 2.5 >"$t/q2.json"
+  { load_line "c" "$t/q1.json"; load_line "c" "$t/q2.json"; } >"$t/q.jsonl"
+  k=$(jq -s "${JQ_LIB}summarize" "$t/q.jsonl")
+  expect "load excluded" "$(jq -c '.endpoints | keys' <<<"$k")" '["metrics.rate","traces.lookup"]'
+  expect "p95 median" "$(jq -c '.endpoints["metrics.rate"].p95.median' <<<"$k")" '7.5'
+  expect "p50 median" "$(jq -c '.endpoints["metrics.rate"].p50.median' <<<"$k")" '3.5'
+  expect "throughput median" "$(jq -c '.endpoints["metrics.rate"].throughput_per_second.median' <<<"$k")" '2'
+  expect "null latency" "$(jq -c '.endpoints["traces.lookup"].p95' <<<"$k")" '{"median":null,"min":null,"max":null}'
+  expect "no ingest rate for query" "$(jq -c '.highest_sustained_rate' <<<"$k")" 'null'
+  for a in 4 null; do
+    jq -c --argjson h "$a" '.scenario = "ingest" | .ingest = {highest_sustained_rate: $h}' "$t/q1.json" >"$t/i$a.json"
+  done
+  { load_line "c" "$t/i4.json"; load_line "c" "$t/inull.json"; } >"$t/i.jsonl"
+  expect "null sustained rate" "$(jq -sc "${JQ_LIB}summarize | .highest_sustained_rate" "$t/i.jsonl")" '{"median":null,"min":null,"max":null}'
+  expect "k6 passed summary" "$(k6_accepted 0 "$t/q1.json" && echo yes || echo no)" yes
+  expect "k6 non-zero exit with passed summary" "$(k6_accepted 99 "$t/q1.json" && echo yes || echo no)" no
+  expect "k6 missing summary" "$(k6_accepted 0 "$t/none.json" && echo yes || echo no)" no
+  jq -c '.passed = false' "$t/q1.json" >"$t/failed.json"
+  { jq -c '.passed = false' "$t/q1.json"; cat "$t/q1.json"; } >"$t/stream.json"
+  expect "k6 stream with a failed and a passed summary" "$(k6_accepted 0 "$t/stream.json" && echo yes || echo no)" no
+  printf '{"commit":"c","samples":[1,2]}\n' >"$t/b-ok.json"
+  printf '{"commit":"c","samples":[null]}\n' >"$t/b-null.json"
+  expect "bench line" "$(bench_line_ok "$t/b-ok.json" c 2 && echo yes || echo no)" yes
+  expect "bench line with a null sample" "$(bench_line_ok "$t/b-null.json" c 1 && echo yes || echo no)" no
+  printf '{"commit":"c","samples":[NaN]}\n' >"$t/b-nan.json"
+  printf '{"commit":"c","samples":[1e1000]}\n' >"$t/b-inf.json"
+  expect "bench line with a NaN sample" "$(bench_line_ok "$t/b-nan.json" c 1 && echo yes || echo no)" no
+  expect "bench line with an infinite sample" "$(bench_line_ok "$t/b-inf.json" c 1 && echo yes || echo no)" no
+  expect "k6 failed summary" "$(k6_accepted 0 "$t/failed.json" && echo yes || echo no)" no
+  mkdir "$t/dest"
+  expect "publish over a directory" "$(publish "$t/q1.json" "$t/dest" 2>/dev/null && echo yes || echo no)" no
+  expect "publish leaves the directory empty" "$(ls -A "$t/dest")" ''
+  expect "publish" "$(publish "$t/q1.json" "$t/new.json" && echo yes || echo no)" yes
+  expect "publish never replaces" "$(publish "$t/q2.json" "$t/new.json" 2>/dev/null && echo yes || echo no)" no
+  expect "publish keeps the first" "$(cmp -s "$t/q1.json" "$t/new.json" && echo yes || echo no)" yes
+  printf 'pf loadavg=0.1 0.2 0.3\npf boinc=paused\npf service=inactive\npf otelcol_contrib=active\npf crowdsec=\npf processes=0\npf cpu=X Y\npf nproc=2\npf mem_total_kib=8\npf kernel=6.1\n' >"$t/pf.txt"
+  expect "pf boinc" "$(parse_pf "$t/pf.txt" | jq -c .preflight.boinc)" '"paused"'
+  expect "pf services" "$(parse_pf "$t/pf.txt" | jq -c .preflight.services)" '{"otelcol-contrib":"active","crowdsec":""}'
+  grep -v '^pf crowdsec=' "$t/pf.txt" >"$t/pf-missing.txt"
+  expect "pf without a service state" "$(parse_pf "$t/pf-missing.txt" >/dev/null 2>&1 && echo yes || echo no)" no
+  case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
+  [ "$fail" -eq 0 ] || exit 1
+  echo "check passed"
+  exit 0
+}
+
+# Runs on oracle2 only, as one ssh command, and fails when the lock connection is gone.
+remote() {
+  if [ -n "$lock_pid" ] && ! kill -0 "$lock_pid" 2>/dev/null; then
+    echo "lock connection lost" >&2
+    return 1
+  fi
+  local st=0
+  "${SSH[@]}" "$HOST" "$@" </dev/null 7>&- &
+  child=$!
+  wait "$child" || st=$?
+  child=
+  return "$st"
+}
+wrapped() { remote "sh -c '$WRAP' wrap $run $1"; }
+drop() { wrapped "$DROP" || die "cache drop failed"; }
+kv() { x sed -n "s/^$1=//p" "$2"; }
+
+release() {
+  [ -z "$released" ] || return 0
+  released=1
+  if [ "${1:-}" != finish ]; then exec 7>&-; fi
+  if [ -n "$k6_pid" ]; then
+    kill -TERM "$k6_pid" 2>/dev/null || true
+    wait "$k6_pid" 2>/dev/null || true
+  fi
+  if [ -n "$tunnel_open" ]; then
+    ssh -S "$work/tunnel.sock" -O exit "$HOST" </dev/null >/dev/null 2>&1 7>&- || true
+  fi
+  [ -n "$lock_pid" ] || return 0
+  if [ "${1:-}" = finish ]; then echo finish >&7 || true; fi
+  exec 7>&-
+  local n last
+  for ((n = 0; n < 120; n++)); do
+    kill -0 "$lock_pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill "$lock_pid" 2>/dev/null || true
+  wait "$lock_pid" || lock_status=$?
+  lock_pid=
+  [ -n "$held" ] || return 0
+  last=$(tail -n 1 "$work/lock.out") || true
+  if [ "$lock_status" -eq 0 ] && [ "$last" = clean ]; then
+    verdict=clean
+  elif [ "$last" = "NOT clean" ] || [ "$last" = aborted ]; then
+    verdict=$last
+  else
+    verdict=unknown
+    log "no verdict from the supervisor; the lock file now reads: $("${SSH[@]}" "$HOST" "flock -w 120 $LOCK cat $LOCK" </dev/null 2>&1 || true)"
+  fi
+  if [ "$verdict" != clean ]; then tail -n 20 "$work/lock.out" >&2 || true; fi
+  log "verdict: $verdict"
+}
+
+on_exit() {
+  local status=$?
+  set +e
+  if [ -z "$released" ]; then exec 7>&-; fi
+  if [ -n "$child" ]; then
+    local n
+    pkill -TERM -P "$child" 2>/dev/null
+    kill -TERM "$child" 2>/dev/null
+    for ((n = 0; n < 10; n++)); do
+      kill -0 "$child" 2>/dev/null || break
+      sleep 0.5
+    done
+    pkill -KILL -P "$child" 2>/dev/null
+    kill -KILL "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+    child=
+  fi
+  release
+  if [ -n "$staged" ]; then rm -f -- "$staged"; fi
+  if [ -n "$work" ]; then rm -rf -- "$work"; fi
+  if [ "$status" -eq 0 ] && [ -n "$held" ] && [ "$verdict" != clean ]; then status=1; fi
+  exit "$status"
+}
+
+# Turns the supervisor's pf lines into the preflight and host facts; fails when one is missing.
+parse_pf() {
+  x sed -n 's/^pf //p' "$1" | x jq -Rn '
+    [inputs | capture("^(?<k>[^=]+)=(?<v>.*)$") | {(.k): .v}] | add as $p
+    | (["loadavg", "service", "processes", "boinc", "otelcol_contrib", "crowdsec", "cpu", "nproc", "mem_total_kib", "kernel"] | map(select($p[.] == null))) as $missing
+    | if ($missing | length) > 0 then error("missing " + ($missing | join(","))) else . end
+    | {preflight: {loadavg: ($p.loadavg | split(" ") | map(tonumber)), service: $p.service, processes: ($p.processes | tonumber), boinc: $p.boinc,
+         services: {"otelcol-contrib": $p.otelcol_contrib, crowdsec: $p.crowdsec}},
+       host: {name: "oracle2", cpu: $p.cpu, nproc: ($p.nproc | tonumber), mem_total_kib: ($p.mem_total_kib | tonumber), kernel: $p.kernel}}
+  '
+}
+
+lock_start() {
+  mkfifo "$work/lock.in"
+  "${SSH[@]}" "$HOST" \
+    "sh -c '$SUPERVISOR' supervisor $sha12 $mode $MAX_LOAD" \
+    <"$work/lock.in" >"$work/lock.out" 2>"$work/lock.err" &
+  lock_pid=$!
+  exec 7>"$work/lock.in"
+  local n st=0
+  for ((n = 0; n < 60; n++)); do
+    x grep -Eq '^(held |busy$|refused )' "$work/lock.out" && break
+    kill -0 "$lock_pid" 2>/dev/null || break
+    x sleep 1
+  done
+  if x grep -q '^busy$' "$work/lock.out"; then
+    die "oracle2 is busy: a run holds the lock since $(x sed -n 2p "$work/lock.out"); measurements on oracle2 never overlap. Wait for it to finish." 3
+  fi
+  if x grep -q '^refused ' "$work/lock.out"; then
+    for ((n = 0; n < 120; n++)); do
+      kill -0 "$lock_pid" 2>/dev/null || break
+      x sleep 1
+    done
+    if kill -0 "$lock_pid" 2>/dev/null; then
+      kill -TERM "$lock_pid" 2>/dev/null || true
+      for ((n = 0; n < 5; n++)); do
+        kill -0 "$lock_pid" 2>/dev/null || break
+        x sleep 1
+      done
+      kill -KILL "$lock_pid" 2>/dev/null || true
+    fi
+    wait "$lock_pid" || st=$?
+    lock_pid=
+    x sed -n 's/^pf /  /p' "$work/lock.out" >&2
+    if [ "$st" -ne 3 ] || [ "$(x tail -n 1 "$work/lock.out")" = "NOT clean" ]; then
+      x cat "$work/lock.out" >&2
+      die "oracle2 refused the run and was not reported clean" 1
+    fi
+    die "oracle2 refused the run: $(x sed -n 's/^refused //p' "$work/lock.out")" 3
+  fi
+  run=$(x sed -n 's/^held //p' "$work/lock.out")
+  if ! [[ $run =~ $RUN_RE ]]; then
+    x cat "$work/lock.err" >&2
+    die "no usable answer from the oracle2 supervisor"
+  fi
+  held=1
+  parse_pf "$work/lock.out" >"$work/pre.json" || die "the preflight report is incomplete"
+  log "lock held (ssh pid $lock_pid)"
+}
+
+# Waits for the load to settle and checks again that nothing runs, right before the first measured run.
+settle() {
+  local deadline=$((SECONDS + 300)) load service procs pg
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    remote "$STATE" >"$work/state" || die "cannot read the state of oracle2"
+    load=$(kv load "$work/state")
+    service=$(kv service "$work/state")
+    procs=$(kv processes "$work/state")
+    pg=$(kv pgrep "$work/state")
+    { [ "$pg" = 1 ] && [ "$procs" = 0 ] && { [ "$service" = inactive ] || [ "$service" = failed ]; }; } ||
+      die "oracle2 changed since the preflight: service=$service processes=$procs"
+    if x awk -v a="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(a <= m) }'; then
+      x jq -n --argjson l "$load" --arg s "$service" '{loadavg_at_start: $l, service_at_start: $s, processes_at_start: 0}' >"$work/start.json"
+      return 0
+    fi
+    log "load $load is above $MAX_LOAD, waiting"
+    x sleep 10
+  done
+  die "oracle2 load did not settle"
+}
+
+set_common() {
+  common=(--arg kind "$cmd" --arg size "$size" --arg mode "$mode" --arg commit "$sha" --arg runner "$runner" --arg inv "${inv% }"
+    --argjson max "$MAX_LOAD" --slurpfile pre "$work/pre.json" --slurpfile start "$work/start.json" --arg t0 "$t0" --arg t1 "$t1")
+}
+
+bench_one() {
+  local cmd="$base $1"
+  if [ "$mode" = cold ]; then drop; fi
+  wrapped "$cmd" >"$work/b.out" || die "run $2 failed: $cmd"
+  if ! bench_line_ok "$work/b.out" "$sha" "$3"; then
+    die "run $2 printed output that is not one result line with $3 sample(s): $(x head -c 300 "$work/b.out")"
+  fi
+  x jq -c --arg c "$cmd" '{command: $c, samples, items}' "$work/b.out" >>"$work/runs.jsonl"
+}
+
+run_bench() {
+  local i
+  base="./tinyobserve-storage-bench --store $store --scenario $scenario --data data --commit $sha"
+  setup=
+  if [ "$scenario" != ingest ]; then
+    setup="./tinyobserve-storage-bench --store $store --scenario ingest --data data --db db --commit $sha --runs 1"
+    wrapped "$setup" >/dev/null || die "setup failed"
+  fi
+  settle
+  t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  : >"$work/runs.jsonl"
+  if [ "$scenario" = ingest ]; then
+    for ((i = 1; i <= runs; i++)); do
+      bench_one "--db ingest-$i --runs 1" "$i" 1
+      wrapped "rm -rf ingest-$i" || die "cannot remove ingest-$i"
+    done
+  elif [ "$mode" = warm ]; then
+    bench_one "--db db/run-1 --runs $runs" 1 "$runs"
+  else
+    for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1; done
+  fi
+  t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  set_common
+  x jq -s "$JQ_LIB$BENCH_RESULT" "${common[@]}" --arg store "$store" --arg scenario "$scenario" \
+    --argjson dstart "$DATASET_START" --arg setup "$setup" "$work/runs.jsonl" >"$work/result.json" || die "cannot aggregate the result"
+}
+
+# Every authenticated query endpoint is a POST of a JSON body; dashboards answers 200 on an empty store.
+api() { x curl --max-time 2 -o /dev/null -X POST -H 'Content-Type: application/json' --data '{}' -H "@$work/api.header" "$@" "http://127.0.0.1:$TUNNEL_API/api/dashboards"; }
+
+start_server() {
+  remote "cd $run && { sh -c '$WRAP' wrap $run nohup ./tinyobserve --config config.toml >tinyobserve.log 2>&1 </dev/null & echo \$! >server.pid; }" ||
+    die "cannot start tinyobserve"
+}
+stop_server() {
+  remote "cd $run && { $STOP; }" || die "tinyobserve did not stop"
+  wrapped "rm -rf store server.pid" || die "cannot reset the store"
+}
+await_ready() {
+  local n code
+  for ((n = 0; n < 30; n++)); do
+    remote "cd $run && kill -0 \$(cat server.pid)" || {
+      remote "tail -n 20 $run/tinyobserve.log" >&2 || true
+      die "tinyobserve exited during startup"
+    }
+    code=$(api -s -w '%{http_code}' 2>/dev/null || true)
+    if [ "$code" = 200 ]; then
+      remote "cd $run && kill -0 \$(cat server.pid)" && return 0
+      break
+    fi
+    x sleep 1
+  done
+  remote "tail -n 20 $run/tinyobserve.log" >&2 || true
+  die "tinyobserve did not become ready"
+}
+
+run_load() {
+  local i k6_status
+  x ssh -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes -f -N -M -S "$work/tunnel.sock" \
+    -L "127.0.0.1:$TUNNEL_INGEST:127.0.0.1:$REMOTE_INGEST" -L "127.0.0.1:$TUNNEL_API:127.0.0.1:$REMOTE_API" "$HOST" || die "cannot open the tunnel"
+  tunnel_open=1
+  start_server
+  await_ready
+  for _ in 1 2 3 4 5; do
+    reply=$(api -sS -w '%{http_code} %{time_total}') || die "probe request failed"
+    [ "${reply%% *}" = 200 ] || die "probe request answered ${reply%% *}"
+    echo "${reply#* }" >>"$work/probe.txt"
+  done
+  stop_server
+  x jq -s "$JQ_LIB"'map(. * 1000) | stats(false)' "$work/probe.txt" >"$work/probe.json"
+  settle
+  t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  : >"$work/runs.jsonl"
+  for ((i = 1; i <= runs; i++)); do
+    if [ "$mode" = cold ]; then drop; fi
+    start_server
+    await_ready
+    (
+      cd "$work" &&
+        START=$load_start INGEST_TOKEN=$ingest_token API_TOKEN=$api_token \
+          INGEST_URL="http://127.0.0.1:$TUNNEL_INGEST" API_URL="http://127.0.0.1:$TUNNEL_API" \
+          exec "$repo/scripts/load.sh" "$scenario" data "out-$i"
+    ) 7>&- >&2 &
+    k6_pid=$!
+    k6_status=0
+    wait "$k6_pid" || k6_status=$?
+    k6_pid=
+    k6_accepted "$k6_status" "$work/out-$i/$scenario.json" || die "run $i failed: k6 exited $k6_status"
+    stop_server
+    (cd "$work" && load_line "scripts/load.sh $scenario data out-$i" "out-$i/$scenario.json") >>"$work/runs.jsonl"
+  done
+  t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  x jq -n '$ENV | with_entries(select((.key | IN('"$KNOBS"')) and .value != "")) + {START: $start, INGEST_URL: $iu, API_URL: $au}' \
+    --arg start "$load_start" --arg iu "http://127.0.0.1:$TUNNEL_INGEST" --arg au "http://127.0.0.1:$TUNNEL_API" >"$work/env.json"
+  set_common
+  x jq -s "$JQ_LIB$LOAD_RESULT" "${common[@]}" --arg scenario "$scenario" --argjson dstart "$load_start" \
+    --slurpfile env "$work/env.json" --slurpfile probe "$work/probe.json" "$work/runs.jsonl" >"$work/result.json" || die "cannot aggregate the result"
+}
+
+[ "${1:-}" != check ] || { [ "$#" -eq 1 ] || usage; run_check; }
+inv=$(printf '%q ' scripts/oracle2.sh "$@")
+cmd=${1:-}
+case $cmd in
+  bench)
+    [ "$#" -ge 3 ] || usage
+    store=$2 scenario=$3
+    shift 3
+    case "$store $scenario" in
+      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "traces ingest" | "traces search" | "traces lookup") ;;
+      *) usage ;;
+    esac
+    name=bench-$store-$scenario
+    ;;
+  load)
+    [ "$#" -ge 2 ] || usage
+    scenario=$2
+    shift 2
+    case $scenario in ingest | query | mixed) ;; *) usage ;; esac
+    name=load-$scenario
+    ;;
+  *) usage ;;
+esac
+rev=HEAD size=day runs=5 mode='' out=''
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || usage
+  case $1 in
+    --mode) mode=$2 ;;
+    --commit) rev=$2 ;;
+    --size) size=$2 ;;
+    --runs) runs=$2 ;;
+    --out) out=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+case $mode in cold | warm) ;; *) usage ;; esac
+case $size in small | day) ;; *) usage ;; esac
+[[ $runs =~ ^[1-9][0-9]*$ ]] || usage
+sha=$(git rev-parse --verify --quiet "$rev^{commit}") || die "commit not found locally: fetch it first" 2
+sha12=${sha:0:12}
+runner=$(git rev-parse HEAD)
+if [ "$cmd" = load ] && [ -n "$(git status --porcelain -- load scripts/load.sh)" ]; then
+  die "load/ or scripts/load.sh has uncommitted changes: commit or stash them, the k6 instrument must be recorded" 2
+fi
+if [ -z "$out" ]; then
+  out=docs/experiments/results/$sha12/$name-$size-$mode.json
+elif [[ $out != /* ]]; then
+  out=$orig/$out
+fi
+if [ -e "$out" ] || [ -L "$out" ]; then die "$out exists: delete it or pass --out" 2; fi
+
+probe=0
+"${SSH[@]}" "$HOST" "flock -n -E 75 $LOCK true" </dev/null || probe=$?
+case $probe in
+  0) ;;
+  75) die "oracle2 is busy: a run holds the lock since $("${SSH[@]}" "$HOST" "cat $LOCK" </dev/null 2>/dev/null || echo unknown); measurements on oracle2 never overlap. Wait for it to finish." 3 ;;
+  *) die "cannot reach oracle2" ;;
+esac
+
+work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT TERM
+trap : PIPE
+mkdir "$work/src" "$work/remote"
+git archive "$sha" | tar -x -C "$work/src"
+rust_image=$(sed -n 's/^FROM \(rust:[^ ]*\) AS builder$/\1/p' "$work/src/Dockerfile")
+[ "$(printf '%s\n' "$rust_image" | grep -c .)" -eq 1 ] || die "expected one rust builder image in the Dockerfile of $sha12"
+packages=tinyobserve-dataset-gen
+if [ "$cmd" = bench ]; then packages="$packages tinyobserve-storage-bench"; fi
+log "building the dev tools from $sha12"
+printf '%s\n' "$DEV_DOCKERFILE" | docker build --platform linux/amd64 -f - --build-arg "RUST_IMAGE=$rust_image" \
+  --build-arg "PACKAGES=$packages" --output "type=local,dest=$work/bin" "$work/src" >&2
+if [ "$cmd" = load ]; then
+  log "building tinyobserve from $sha12"
+  docker build --platform linux/amd64 --output "type=local,dest=$work/release" "$work/src" >&2
+  load_start=$(($(date +%s) - 86400))
+  "$work/bin/tinyobserve-dataset-gen" --out "$work/data" --size "$size" --start "$load_start" >&2
+  ingest_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  api_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$api_token" >"$work/api.header")
+else
+  "$work/bin/tinyobserve-dataset-gen" --out "$work/remote/data" --size "$size" >&2
+  cp "$work/bin/tinyobserve-storage-bench" "$work/remote/"
+fi
+
+lock_start
+if [ "$cmd" = load ]; then
+  (umask 077 && printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s/store"\n' \
+    "$REMOTE_INGEST" "$ingest_token" "$REMOTE_API" "$api_token" "$run" >"$work/remote/config.toml")
+  x cp "$work/release/usr/bin/tinyobserve" "$work/remote/"
+fi
+log "copying to oracle2"
+kill -0 "$lock_pid" || die "lock connection lost"
+{ tar -C "$work/remote" -cf - . | "${SSH[@]}" "$HOST" "sh -c '$WRAP' wrap $run tar -xf - -C ."; } 7>&- &
+child=$!
+copy_status=0
+wait "$child" || copy_status=$?
+child=
+[ "$copy_status" -eq 0 ] || die "copy failed"
+if [ "$cmd" = bench ]; then run_bench; else run_load; fi
+release finish
+if [ "$verdict" != clean ]; then die "oracle2 was not reported clean (verdict: $verdict): no result published"; fi
+publish "$work/result.json" "$out" || die "cannot publish: $out appeared meanwhile"
+echo "$out"
+echo "oracle2 clean"
