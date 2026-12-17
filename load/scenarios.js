@@ -1,0 +1,430 @@
+// Load scenarios for tinyobserve (#613), run from a pinned k6 image.
+// SCENARIO is ingest, query, mixed or check (check needs no server and no data).
+import http from 'k6/http';
+import exec from 'k6/execution';
+import { Counter, Trend } from 'k6/metrics';
+import { open, SeekMode } from 'k6/experimental/fs';
+
+const SCENARIO = __ENV.SCENARIO;
+const env = (name, fallback) => (__ENV[name] !== undefined && __ENV[name] !== '' ? __ENV[name] : fallback);
+const need = (name) => {
+  const value = env(name);
+  if (value === undefined) throw new Error(`${name} is required`);
+  return value;
+};
+const num = (name, fallback) => Number(env(name, fallback));
+
+const INGEST_URL = env('INGEST_URL', 'http://127.0.0.1:4318');
+const API_URL = env('API_URL', 'http://127.0.0.1:8080');
+const RAMP_START = num('RAMP_START', 2);
+const RAMP_STEP = num('RAMP_STEP', 2);
+const STEP_SECONDS = num('STEP_SECONDS', 30);
+const MAX_STEPS = num('MAX_STEPS', 10);
+const LATENCY_TARGET_MS = num('LATENCY_TARGET_MS', 1000);
+const INGEST_PER_MINUTE = num('INGEST_PER_MINUTE', 4);
+const DURATION_SECONDS = num('DURATION_SECONDS', SCENARIO === 'mixed' ? 300 : 60);
+const FLOOR = 0.95;
+
+const live = SCENARIO !== 'check';
+const START = live ? Number(need('START')) : 0;
+const INGEST_TOKEN = live ? need('INGEST_TOKEN') : undefined;
+const API_TOKEN = live ? need('API_TOKEN') : undefined;
+
+const SIGNALS = ['metrics', 'logs', 'traces'];
+const INGEST = ['logs.ingest', 'metrics.ingest', 'traces.ingest'];
+
+const ok = new Counter('ok');
+const refused = new Counter('refused');
+const timeouts = new Counter('timeouts');
+const unexpected = new Counter('unexpected');
+const exhausted = new Counter('exhausted');
+const latency = new Trend('latency', true);
+
+async function probe(signal) {
+  const found = [];
+  for (let i = 0; ; i++) {
+    try {
+      found.push(await open(`/data/${signal}/${String(i).padStart(6, '0')}.pb`));
+    } catch (e) {
+      if (e.name !== 'NotFoundError') throw e;
+      return found;
+    }
+  }
+}
+
+const files = {};
+for (const signal of SIGNALS) files[signal] = live ? await probe(signal) : [];
+
+// Time order of the generator: two 30 s metric files, then one logs and one traces file per minute.
+const merged = [];
+for (let g = 0; g < Math.max(Math.ceil(files.metrics.length / 2), files.logs.length, files.traces.length); g++) {
+  for (const [signal, index] of [['metrics', 2 * g], ['metrics', 2 * g + 1], ['logs', g], ['traces', g]]) {
+    if (index < files[signal].length) merged.push([signal, index]);
+  }
+}
+
+const mixedBatches = Math.ceil((INGEST_PER_MINUTE * DURATION_SECONDS) / 60);
+const storedLimit = SCENARIO === 'mixed' ? merged.length - mixedBatches : merged.length;
+const stored = { metrics: 0, logs: 0, traces: 0 };
+for (const [signal] of merged.slice(0, Math.max(0, storedLimit))) stored[signal]++;
+
+const ns = (seconds) => `${seconds}000000000`;
+const endMetrics = START + 30 * stored.metrics;
+const endLogs = START + 60 * stored.logs;
+const endTraces = START + 60 * stored.traces;
+const metricsStart = Math.max(START, endMetrics - 21600);
+const metricsBody = (name, aggregation) => ({
+  name,
+  start_unix_nano: ns(metricsStart),
+  end_unix_nano: ns(endMetrics),
+  step_nanos: 60e9,
+  aggregation,
+  by: ['service.name'],
+});
+const logsWindow = { start_unix_nano: ns(START), end_unix_nano: ns(endLogs) };
+
+const QUERIES = [
+  ['logs.text-search', '/api/logs/search', 'logs', () => ({ ...logsWindow, text: 'accepted' })],
+  ['logs.severity-counts', '/api/logs/counts', 'total', () => logsWindow],
+  ['metrics.p95-by-service', '/api/metrics/query', 'groups', () => metricsBody('http.server.request.duration', 'p95')],
+  ['metrics.rate', '/api/metrics/query', 'groups', () => metricsBody('traefik_00', 'rate')],
+  ['metrics.names', '/api/metrics/names', 'metrics', () => ({ start_unix_nano: ns(START), end_unix_nano: ns(endMetrics) })],
+  [
+    'traces.search',
+    '/api/traces/search',
+    'traces',
+    () => ({ start_unix_nano: ns(Math.max(START, endTraces - 900)), end_unix_nano: ns(endTraces) }),
+  ],
+  ['traces.lookup', '/api/traces/get', 'spans', (traceId) => ({ trace_id: traceId })],
+];
+
+const endpointsByScenario = {
+  ingest: [...INGEST, 'load'],
+  query: [...QUERIES.map((q) => q[0]), 'load'],
+  mixed: [...INGEST, ...QUERIES.map((q) => q[0]), 'load'],
+};
+
+const stepsOf = () => Array.from({ length: MAX_STEPS }, (_, i) => i);
+
+function thresholds() {
+  const out = { unexpected: [{ threshold: 'count==0', abortOnFail: true }] };
+  for (const endpoint of endpointsByScenario[SCENARIO]) {
+    for (const metric of ['ok', 'refused', 'timeouts', 'unexpected']) out[`${metric}{endpoint:${endpoint}}`] = ['count>=0'];
+    out[`latency{endpoint:${endpoint}}`] = ['max>=0'];
+  }
+  if (SCENARIO === 'ingest') {
+    for (const step of stepsOf()) {
+      for (const metric of ['ok', 'refused', 'timeouts', 'exhausted']) out[`${metric}{step:${step}}`] = ['count>=0'];
+      out[`latency{step:${step}}`] = ['max>=0'];
+    }
+  }
+  return out;
+}
+
+function scenarios() {
+  const query = { executor: 'constant-vus', vus: 1, duration: `${DURATION_SECONDS}s`, exec: 'queries' };
+  if (SCENARIO === 'ingest') {
+    const stages = [];
+    for (const i of stepsOf()) {
+      const target = RAMP_START + i * RAMP_STEP;
+      stages.push({ target, duration: '0s' }, { target, duration: `${STEP_SECONDS}s` });
+    }
+    return {
+      ingest: {
+        executor: 'ramping-arrival-rate',
+        startRate: RAMP_START,
+        timeUnit: '1s',
+        preAllocatedVUs: 10,
+        maxVUs: 100,
+        stages,
+        exec: 'ingest',
+      },
+    };
+  }
+  if (SCENARIO === 'query') return { queries: query };
+  if (SCENARIO === 'mixed') {
+    return {
+      ingest: {
+        executor: 'constant-arrival-rate',
+        rate: INGEST_PER_MINUTE,
+        timeUnit: '1m',
+        duration: `${DURATION_SECONDS}s`,
+        preAllocatedVUs: 2,
+        maxVUs: 10,
+        exec: 'ingest',
+      },
+      queries: query,
+    };
+  }
+  return { check: { executor: 'shared-iterations', vus: 1, iterations: 1, exec: 'idle' } };
+}
+
+export const options = {
+  scenarios: scenarios(),
+  thresholds: live ? thresholds() : {},
+  setupTimeout: '30m',
+  summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max', 'count'],
+};
+
+// Mirrors the table of ADR 0048. res needs status, body and error_code.
+function classify(res, kind, key) {
+  const body = res.body === null || res.body === undefined ? '' : String(res.body);
+  if (res.status === 0) return res.error_code === 1050 ? 'timeout' : 'unexpected';
+  if (res.status === 200) {
+    if (kind === 'ingest') return body === '' ? 'ok' : 'unexpected';
+    let items = 0;
+    try {
+      const value = JSON.parse(body)[key];
+      items = Array.isArray(value) ? value.length : Number(value) || 0;
+    } catch (e) {
+      items = 0;
+    }
+    return items > 0 ? 'ok' : 'unexpected';
+  }
+  if (res.status === 503 && body.includes('too many requests in flight')) return 'refused';
+  if (res.status === 503 && kind === 'query' && body.includes('timed out')) return 'timeout';
+  return res.status === 408 ? 'timeout' : 'unexpected';
+}
+
+function record(res, endpoint, kind, key, step) {
+  const verdict = classify(res, kind, key);
+  const tags = step === undefined ? { endpoint } : { endpoint, step: String(step) };
+  const counter = { ok, refused, timeout: timeouts, unexpected }[verdict];
+  counter.add(1, tags);
+  if (verdict === 'ok' && endpoint !== 'load') latency.add(res.timings.duration, tags);
+  if (verdict === 'unexpected') {
+    console.error(`${endpoint}: status ${res.status} code ${res.error_code} body ${String(res.body).slice(0, 200)}`);
+  }
+  return verdict;
+}
+
+async function guard(endpoint, fn) {
+  try {
+    await fn();
+    return true;
+  } catch (e) {
+    if (!e.counted) unexpected.add(1, { endpoint });
+    console.error(`${endpoint}: ${e}`);
+    return false;
+  }
+}
+
+async function read([signal, index]) {
+  const file = files[signal][index];
+  const buffer = new ArrayBuffer((await file.stat()).size);
+  await file.seek(0, SeekMode.Start);
+  const read = await file.read(new Uint8Array(buffer));
+  if (read !== buffer.byteLength) throw new Error(`${signal}/${index}: short read`);
+  return buffer;
+}
+
+async function post(entry, endpoint, step) {
+  const params = { headers: { 'Content-Type': 'application/x-protobuf', Authorization: `Bearer ${INGEST_TOKEN}` } };
+  const res = http.post(`${INGEST_URL}/v1/${entry[0]}`, await read(entry), params);
+  return record(res, endpoint, 'ingest', null, step);
+}
+
+function query(path, body) {
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${API_TOKEN}` };
+  return http.post(`${API_URL}${path}`, JSON.stringify(body), { headers });
+}
+
+// A refused or timed out response is fatal in setup: the store would be partly loaded.
+function must(verdict, what) {
+  if (verdict === 'ok') return;
+  const error = new Error(`${what}: ${verdict}`);
+  error.counted = verdict === 'unexpected';
+  throw error;
+}
+
+async function prepare() {
+  const data = {};
+  if (SCENARIO !== 'query') {
+    // Duplicates answer 200 (ADR 0016), so a non-empty store would hide what is being measured.
+    const now = Math.floor(Date.now() / 1000);
+    const res = query('/api/logs/counts', { start_unix_nano: ns(now - 30 * 86400), end_unix_nano: ns(now + 86400) });
+    if (res.status !== 200 || JSON.parse(res.body).total > 0) {
+      throw new Error(`the store must be empty before the ${SCENARIO} scenario (status ${res.status})`);
+    }
+    if (SCENARIO === 'ingest') return data;
+  }
+  if (storedLimit <= 0) {
+    throw new Error('the dataset is too small for the mixed ingest');
+  }
+  for (const entry of merged.slice(0, storedLimit)) must(await post(entry, 'load'), `load ${entry[0]}`);
+  const res = query('/api/traces/search', { start_unix_nano: ns(START), end_unix_nano: ns(START + 60) });
+  must(record(res, 'load', 'query', 'traces'), 'first trace');
+  data.traceId = JSON.parse(res.body).traces[0].trace_id;
+  return data;
+}
+
+export async function setup() {
+  if (!live) {
+    await check();
+    return {};
+  }
+  let data;
+  if (!(await guard('load', async () => { data = await prepare(); }))) throw new Error('setup failed');
+  return data;
+}
+
+export function idle() {}
+
+export async function ingest() {
+  await guard('ingest', async () => {
+    const index = (SCENARIO === 'mixed' ? merged.length - mixedBatches : 0) + exec.scenario.iterationInTest;
+    const elapsed = Date.now() - exec.scenario.startTime;
+    const step = SCENARIO === 'ingest' ? Math.min(Math.floor(elapsed / (STEP_SECONDS * 1000)), MAX_STEPS - 1) : undefined;
+    if (index >= merged.length) {
+      exhausted.add(1, step === undefined ? {} : { step: String(step) });
+      return;
+    }
+    const entry = merged[index];
+    await post(entry, `${entry[0]}.ingest`, step);
+  });
+}
+
+export async function queries(data) {
+  await guard('queries', async () => {
+    for (const [endpoint, path, key, body] of QUERIES) {
+      record(query(path, body(data.traceId)), endpoint, 'query', key);
+    }
+  });
+}
+
+// Highest sustained rate: the last step of the leading run of sustained steps.
+function sustained(row) {
+  return row.refused === 0 && row.timeouts === 0 && row.p95_ms !== null && row.p95_ms <= LATENCY_TARGET_MS && row.ok >= FLOOR * row.planned;
+}
+
+function ramp(rows) {
+  let n = 0;
+  while (n < rows.length && sustained(rows[n])) n++;
+  const stop = rows[n];
+  const limitReached =
+    stop !== undefined &&
+    (stop.refused > 0 ||
+      stop.timeouts > 0 ||
+      (stop.p95_ms !== null && stop.p95_ms > LATENCY_TARGET_MS) ||
+      (stop.ok < FLOOR * stop.planned && stop.exhausted === 0));
+  return { n, highest: n > 0 ? rows[n - 1].rate : null, limitReached };
+}
+
+async function check() {
+  const synthetic = (status, body, errorCode) => ({ status, body, error_code: errorCode || 0 });
+  const logs = (body) => synthetic(200, body);
+  const rows = [
+    [synthetic(200, ''), 'ingest', null, 'ok'],
+    [synthetic(200, null), 'ingest', null, 'ok'],
+    [synthetic(200, '\n\x0cpartial'), 'ingest', null, 'unexpected'],
+    [logs('{"logs":[{}]}'), 'query', 'logs', 'ok'],
+    [logs('{"total":3}'), 'query', 'total', 'ok'],
+    [logs('{"logs":[]}'), 'query', 'logs', 'unexpected'],
+    [logs('{"total":0}'), 'query', 'total', 'unexpected'],
+    [logs('not json'), 'query', 'logs', 'unexpected'],
+    [synthetic(503, 'too many requests in flight'), 'ingest', null, 'refused'],
+    [synthetic(503, 'too many requests in flight'), 'query', 'logs', 'refused'],
+    [synthetic(503, 'search timed out'), 'query', 'logs', 'timeout'],
+    [synthetic(503, 'search timed out'), 'ingest', null, 'unexpected'],
+    [synthetic(408, ''), 'ingest', null, 'timeout'],
+    [synthetic(0, null, 1050), 'ingest', null, 'timeout'],
+    [synthetic(503, 'disk is above its cap'), 'ingest', null, 'unexpected'],
+    [synthetic(503, 'writer is not available'), 'ingest', null, 'unexpected'],
+    [synthetic(503, 'write failed'), 'query', 'logs', 'unexpected'],
+    [synthetic(503, 'storage is not available'), 'query', 'logs', 'unexpected'],
+    [synthetic(0, null, 1212), 'ingest', null, 'unexpected'],
+    [synthetic(0, null, 1212), 'query', 'logs', 'unexpected'],
+    [synthetic(500, 'boom'), 'query', 'logs', 'unexpected'],
+  ];
+  const wrong = rows.filter(([res, kind, key, want]) => classify(res, kind, key) !== want);
+  if (wrong.length > 0) throw new Error(`classify mismatch: ${JSON.stringify(wrong)}`);
+
+  const step = (rate, extra) => ({ rate, planned: rate * STEP_SECONDS, ok: rate * STEP_SECONDS, refused: 0, timeouts: 0, p95_ms: 1, exhausted: 0, ...extra });
+  const cases = [
+    [[step(2), step(4), step(6)], 6, false],
+    [[step(2), step(4, { refused: 1 }), step(6)], 2, true],
+    [[step(2), step(4, { timeouts: 1 }), step(6)], 2, true],
+    [[step(2), step(4, { p95_ms: LATENCY_TARGET_MS + 1 })], 2, true],
+    [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5 })], 2, true],
+    [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5, exhausted: 3 })], 2, false],
+    [[step(2, { ok: 0, p95_ms: null, exhausted: 5 })], null, false],
+    [[step(2, { refused: 1 }), step(4)], null, true],
+  ];
+  for (const [rows2, highest, limit] of cases) {
+    const got = ramp(rows2);
+    if (got.highest !== highest || got.limitReached !== limit) throw new Error(`ramp mismatch: ${JSON.stringify(got)} for ${JSON.stringify(rows2)}`);
+  }
+
+  if ((await guard('check', () => { throw new Error('expected'); })) !== false) {
+    throw new Error('an exception in an iteration must be counted unexpected');
+  }
+  console.log('check passed');
+}
+
+const count = (data, key) => (data.metrics[key] ? data.metrics[key].values.count : 0);
+
+function endpointSummary(data, endpoint, seconds) {
+  const tag = `{endpoint:${endpoint}}`;
+  const counts = { ok: count(data, `ok${tag}`), refused: count(data, `refused${tag}`), timeouts: count(data, `timeouts${tag}`), errors: count(data, `unexpected${tag}`) };
+  const values = data.metrics[`latency${tag}`] ? data.metrics[`latency${tag}`].values : null;
+  const timed = endpoint !== 'load';
+  return {
+    requests: counts.ok + counts.refused + counts.timeouts + counts.errors,
+    ...counts,
+    throughput_per_second: timed ? counts.ok / seconds : null,
+    latency_ms: timed && counts.ok > 0 ? { p50: values.med, p95: values['p(95)'], p99: values['p(99)'], max: values.max } : null,
+  };
+}
+
+function ingestSummary(data) {
+  const rows = stepsOf().map((i) => {
+    const tag = `{step:${i}}`;
+    const rate = RAMP_START + i * RAMP_STEP;
+    const values = data.metrics[`latency${tag}`] ? data.metrics[`latency${tag}`].values : null;
+    const okCount = count(data, `ok${tag}`);
+    return {
+      rate,
+      // k6 places the first arrival one interval after the start, so step 0 is one short.
+      planned: rate * STEP_SECONDS - (i === 0 ? 1 : 0),
+      ok: okCount,
+      refused: count(data, `refused${tag}`),
+      timeouts: count(data, `timeouts${tag}`),
+      p95_ms: okCount > 0 ? values['p(95)'] : null,
+      exhausted: count(data, `exhausted${tag}`),
+    };
+  });
+  const result = ramp(rows);
+  return {
+    latency_target_ms: LATENCY_TARGET_MS,
+    steps: rows.map(({ exhausted: _, ...row }, i) => ({ ...row, sustained: i < result.n })),
+    highest_sustained_rate: result.highest,
+    limit_reached: result.limitReached,
+    dataset_exhausted: rows.some((row) => row.exhausted > 0),
+  };
+}
+
+export function handleSummary(data) {
+  if (!live) return {};
+  const seconds = SCENARIO === 'ingest' ? MAX_STEPS * STEP_SECONDS : DURATION_SECONDS;
+  const endpoints = {};
+  for (const endpoint of endpointsByScenario[SCENARIO]) endpoints[endpoint] = endpointSummary(data, endpoint, seconds);
+  const without = (name, field) => count(data, name) - endpoints.load[field];
+  const totals = {
+    ok: without('ok', 'ok'),
+    refused: without('refused', 'refused'),
+    timeouts: without('timeouts', 'timeouts'),
+    errors: without('unexpected', 'errors'),
+  };
+  const summary = {
+    scenario: SCENARIO,
+    passed: count(data, 'unexpected') === 0,
+    start: START,
+    files: { logs: files.logs.length, metrics: files.metrics.length, traces: files.traces.length },
+    duration_seconds: seconds,
+    totals: { requests: totals.ok + totals.refused + totals.timeouts + totals.errors, ...totals },
+    endpoints,
+    ingest: SCENARIO === 'ingest' ? ingestSummary(data) : null,
+  };
+  const out = `/out/${SCENARIO}.json`;
+  return { [out]: JSON.stringify(summary, null, 2), stdout: `${SCENARIO} ${summary.passed ? 'passed' : 'FAILED'} -> ${out}\n` };
+}
