@@ -1,0 +1,177 @@
+# Load scenarios
+
+k6 scripts that load a running tinyobserve with the dataset of `tinyobserve-dataset-gen` (ADR 0046, ADR 0048, #613). The release build never includes them, and CI never runs them.
+
+## Where to measure
+
+Measurements are taken only on oracle2, through the runner (#614). tinyobserve runs on oracle2 and k6 runs off the VM, on the workstation, so every latency includes the network and the runner records the round trip. A local run on the `small` dataset is a smoke check that the scenarios work, and its numbers are not results.
+
+## Usage
+
+```
+scripts/load.sh ingest|query|mixed DATA OUT
+scripts/load.sh check
+```
+
+The script needs only Docker. It runs the pinned `grafana/k6:2.4.0` image with host networking, mounts `DATA` read-only as `/data` and `OUT` as `/out`, and exits with k6's exit code. The scenarios are in `load/scenarios.js`, selected by `SCENARIO`.
+
+Settings come from the environment by name. The script passes the names below to the container without their values, so a token is never written to a file or to argv. An empty value counts as unset.
+
+| Name | Default | Used by | Meaning |
+|---|---|---|---|
+| `START` | none, required | ingest, query, mixed | The `--start` the dataset was generated with |
+| `INGEST_TOKEN` | none, required | ingest, query, mixed | Bearer token for `/v1/*` |
+| `API_TOKEN` | none, required | ingest, query, mixed | Bearer token for `/api/*` |
+| `INGEST_URL` | `http://127.0.0.1:4318` | ingest, query, mixed | OTLP listener |
+| `API_URL` | `http://127.0.0.1:8080` | ingest, query, mixed | Query API listener |
+| `RAMP_START` | 2 | ingest | Batches per second of the first step |
+| `RAMP_STEP` | 2 | ingest | Batches per second added by each step |
+| `STEP_SECONDS` | 30 | ingest | Length of one step |
+| `MAX_STEPS` | 10 | ingest | Number of steps |
+| `LATENCY_TARGET_MS` | 1000 | ingest | p95 a step must stay under to be sustained |
+| `DURATION_SECONDS` | 60 for query, 300 for mixed | query, mixed | Length of the timed run |
+| `INGEST_PER_MINUTE` | 4 | mixed | Batches posted per minute |
+
+## Dataset
+
+Generate the dataset with a recent `--start`, as described under "Times" in [../crates/dataset-gen/README.md](../crates/dataset-gen/README.md). Ingest sets aside records older than Retention, so a `day` dataset needs `--start` between now - 7 days and now - 23 hours. `START` must equal the generator's `--start`, because the query windows are computed from it and from the number of files.
+
+`ingest` and `mixed` need an empty store. A Batch posted twice answers 200 and is stored once (ADR 0016), so a non-empty store would hide what is measured. Setup counts the logs of the last 30 days and refuses a store that holds any. `query` loads the whole dataset itself in setup, which is untimed, and counts those requests under the endpoint `load`. It does not check that the store was empty.
+
+No scenario posts a file twice, because a repeat would be deduplicated.
+
+## Scenarios
+
+**ingest** posts the dataset in time order with a ramping arrival rate. Step `i` lasts `STEP_SECONDS` at `RAMP_START + i * RAMP_STEP` Batches per second, for `MAX_STEPS` steps. Each step has a planned count, the number of arrivals it should produce. Step 0 plans one fewer than rate times `STEP_SECONDS`, because k6 places the first arrival one interval after the start. A step is sustained when all of these hold:
+
+- no response was refused or timed out,
+- the dataset did not run out during the step,
+- p95 of the ok responses is at most `LATENCY_TARGET_MS`,
+- ok responses are at least 95% of the planned count.
+
+`highest_sustained_rate` is the rate of the last step in the leading run of sustained steps, or null when step 0 is not sustained. A step after the first failed step is never sustained, even if it passes alone. The ramp is not aborted. The whole ramp always runs, and the limit comes from the per-step counts in the summary.
+
+`limit_reached` is true only when the leading run ended because of a refusal, a timeout, the p95 target or the 95% floor, and no response was unexpected. A step that ran out of Batches is never sustained, and it does not show a limit by itself: when the dataset runs out, `dataset_exhausted` is true and `limit_reached` is false unless the ending step also had a refusal, timeout or slow p95. Raise the rate only as far as the dataset lasts. The `day` dataset has 5760 Batches.
+
+**query** runs one closed-loop virtual user for `DURATION_SECONDS`. Each iteration runs the query set of #612 back to back, in this order. The endpoint names are:
+
+- `logs.text-search`
+- `logs.severity-counts`
+- `metrics.p95-by-service`
+- `metrics.rate`
+- `metrics.names`
+- `traces.search`
+- `traces.lookup`
+
+The query windows end at the last file of the dataset. `traces.lookup` reads the Trace that setup found.
+
+**mixed** posts steady ingest at `INGEST_PER_MINUTE` Batches per minute and runs the query virtual user at the same time, both for `DURATION_SECONDS`. The default of 4 per minute is oracle1's rate of 5760 Batches per day. The ingest posts the unstored tail of the dataset, the last `ceil(INGEST_PER_MINUTE * DURATION_SECONDS / 60)` Batches in time order, and setup loads the rest. Setup fails when the dataset is smaller than that tail.
+
+## Responses
+
+Every response is classified. Only `unexpected` fails a run. Refusals and timeouts are counted, and they end the sustained run of the ramp.
+
+| Class | Response |
+|---|---|
+| `ok` | Ingest: 200 with an empty body. Query: 200 with a JSON body whose result field is non-empty (`logs`, `groups`, `metrics`, `traces`, `spans`) or whose `total` is a positive integer |
+| `refused` | 503 with "too many requests in flight" |
+| `timeout` | 408, a k6 request timeout (status 0, code 1050), or a query 503 with "timed out", the search deadline of #619 |
+| `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and storage 503s, and connection errors |
+
+A 503 "timed out" on an ingest is `unexpected`. An exception while an iteration runs is also counted `unexpected`.
+
+## JSON summary
+
+Each run writes `OUT/<scenario>.json`, after deleting an older file of that name. Times are in milliseconds.
+
+```
+scenario             "ingest", "query" or "mixed"
+passed               true when no response was unexpected
+start                START
+files                { logs, metrics, traces }: files found in DATA
+duration_seconds     DURATION_SECONDS, or MAX_STEPS * STEP_SECONDS for ingest
+totals               { requests, ok, refused, timeouts, errors }, without `load`
+endpoints            one entry per endpoint, see below
+ingest               null, or the ramp result for the ingest scenario
+```
+
+`endpoints` has the ingest endpoints `logs.ingest`, `metrics.ingest` and `traces.ingest` (ingest and mixed), the seven query endpoints (query and mixed), and `load` (all three). Each entry holds:
+
+```
+requests, ok, refused, timeouts, errors
+throughput_per_second   ok responses divided by duration_seconds; null for load
+latency_ms              { p50, p95, p99, max } of the ok responses; null for load, or when ok is 0
+```
+
+Setup is not in `duration_seconds`. `load` has counts only. `errors` counts the `unexpected` responses. An exception in an iteration counts in `totals.errors` and `passed`, but in no endpoint.
+
+`ingest` holds:
+
+```
+latency_target_ms         LATENCY_TARGET_MS
+steps                     per step: { rate, planned, ok, refused, timeouts, p95_ms, sustained }
+highest_sustained_rate    Batches per second, or null
+limit_reached             boolean
+dataset_exhausted         true when any step ran out of Batches
+```
+
+`p95_ms` is null for a step with no ok response.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The run passed |
+| 99 | A response was unexpected during the run, and the threshold aborted it |
+| 255 | Setup failed: an empty or wrong dataset, a non-empty store, an unreachable server, a failed load, or a self-check mismatch |
+| 2 | Usage error from `scripts/load.sh`, which writes no summary |
+
+The runner (#614) must treat a non-zero exit, or a missing summary, as a failed run. A failed run may still leave a summary with `passed` false.
+
+## Self-check
+
+`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It prints `check passed`, and exits 255 on a mismatch.
+
+## Known limits
+
+- The servers' 10 s header read timeout can close an idle keep-alive connection between the mixed ingest posts, which are 15 s apart by default. A rare reset then counts as `unexpected`.
+- At high rates the k6 client on the workstation can be the limit instead of tinyobserve.
+- The `day` dataset can run out before tinyobserve refuses anything. Then `dataset_exhausted` is true and no limit was found.
+
+## Local smoke check
+
+This checks that the scenarios run. It produces no results.
+
+```sh
+cargo build --release -p tinyobserve -p tinyobserve-dataset-gen
+START=$(( $(date +%s) - 3600 ))
+target/release/tinyobserve-dataset-gen --out /tmp/small --size small --start "$START"
+INGEST_TOKEN=$(openssl rand -hex 32)
+API_TOKEN=$(openssl rand -hex 32)
+cat > /tmp/smoke.toml <<EOF
+[ingest]
+listen = "127.0.0.1:4318"
+tokens = ["$INGEST_TOKEN"]
+[storage]
+data_dir = "/tmp/smoke-store"
+[api]
+listen = "127.0.0.1:8080"
+tokens = ["$API_TOKEN"]
+EOF
+export START INGEST_TOKEN API_TOKEN
+```
+
+Start `target/release/tinyobserve --config /tmp/smoke.toml`, then run `scripts/load.sh check` and the scenarios. The `small` dataset has 60 files, so give the ingest small knobs. Four steps of 5 s at 1 to 4 Batches per second post about 50 Batches:
+
+```sh
+RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load.sh ingest /tmp/small /tmp/out
+```
+
+With `MAX_STEPS=6` the dataset runs out. Then `dataset_exhausted` is true and `limit_reached` is false: no limit was found. `mixed` fails in setup when the dataset is smaller than its ingest tail, so keep `DURATION_SECONDS` short:
+
+```sh
+scripts/load.sh query /tmp/small /tmp/out
+DURATION_SECONDS=60 scripts/load.sh mixed /tmp/small /tmp/out
+```
+
+`ingest` and `mixed` each need an empty store. Stop tinyobserve, delete `/tmp/smoke-store`, and start it again before each of them. Then read `/tmp/out/ingest.json`, `/tmp/out/query.json` and `/tmp/out/mixed.json`.

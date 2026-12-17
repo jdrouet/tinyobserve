@@ -26,7 +26,7 @@ Each file is one uncompressed `ExportMetricsServiceRequest`,
 Batch. File names are zero-padded, so lexical order is time order.
 
 - The storage benchmarks (#612) read these files; see [../storage-bench/README.md](../storage-bench/README.md).
-- A load script (#613) POSTs each file as `application/x-protobuf` to `/v1/metrics`, `/v1/logs` and `/v1/traces`.
+- The load scenarios (#613) POST each file once as `application/x-protobuf` to `/v1/metrics`, `/v1/logs` and `/v1/traces`; see [../../load/README.md](../../load/README.md).
 
 A day holds about 10.5 million metric Points over 5359 Series, 27,360 log
 records and 532,800 Spans. `small` is about 1/96 of that. The run prints the
