@@ -182,11 +182,8 @@ fn discover(data: &Path, store: Store) -> Result<Vec<PathBuf>, Failure> {
     let at = |e: std::io::Error| Failure::Io(format!("{}: {e}", dir.display()));
     let mut files = Vec::new();
     for entry in fs::read_dir(&dir).map_err(at)? {
-        let entry = entry.map_err(at)?;
-        let path = entry.path();
-        if entry.file_type().map_err(at)?.is_file()
-            && path.extension().is_some_and(|ext| ext == "pb")
-        {
+        let path = entry.map_err(at)?.path();
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "pb") {
             files.push(path);
         }
     }
@@ -1196,6 +1193,29 @@ mod tests {
         assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("no .pb files")));
         assert_eq!(exit_status(result.map(|_| ()), &mut Vec::new()), 1);
         assert!(!db.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ingest_follows_a_symlinked_input_file() {
+        let dir = TempDir::new("symlink");
+        let logs = dir.0.join("data/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join("000000.pb"),
+            log_file(&[(10, "first", 9), (20, "second", 9)]),
+        )
+        .unwrap();
+        let outside = dir.0.join("outside.pb");
+        fs::write(
+            &outside,
+            log_file(&[(70, "a", 9), (80, "b", 9), (90, "c", 9)]),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&outside, logs.join("000001.pb")).unwrap();
+        let db = dir.0.join("db");
+        let report = execute(ingest_args("logs", &dir.0.join("data"), &db, "1")).unwrap();
+        assert_eq!(report["items"], 5);
     }
 
     #[test]
