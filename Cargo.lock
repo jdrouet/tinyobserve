@@ -899,6 +899,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyobserve-dataset-gen"
+version = "0.11.0"
+dependencies = [
+ "prost",
+ "tinyobserve-telemetry-otlp",
+]
+
+[[package]]
 name = "tinyobserve-telemetry"
 version = "0.11.0"
 dependencies = [
