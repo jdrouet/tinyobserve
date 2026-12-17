@@ -4,7 +4,7 @@ k6 scripts that load a running tinyobserve with the dataset of `tinyobserve-data
 
 ## Where to measure
 
-Measurements are taken only on oracle2, through the runner (#614). tinyobserve runs on oracle2 and k6 runs off the VM, on the workstation, so every latency includes the network and the runner records the round trip. A local run on the `small` dataset is a smoke check that the scenarios work, and its numbers are not results.
+Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writes the results described in [docs/experiments/results/README.md](../docs/experiments/results/README.md). tinyobserve runs on oracle2 and k6 runs off the VM, on the workstation, so every latency includes the network and the runner records the round trip. A local run on the `small` dataset is a smoke check that the scenarios work, and its numbers are not results.
 
 ## Usage
 
@@ -126,7 +126,7 @@ dataset_exhausted         true when any step ran out of Batches
 | 255 | Setup failed: an empty or wrong dataset, a non-empty store, an unreachable server, a failed load, or a self-check mismatch |
 | 2 | Usage error from `scripts/load.sh`, which writes no summary |
 
-The runner (#614) must treat a non-zero exit, or a missing summary, as a failed run. A failed run may still leave a summary with `passed` false.
+`scripts/oracle2.sh` treats a non-zero exit, or a missing summary, as a failed run. A failed run may still leave a summary with `passed` false.
 
 ## Self-check
 

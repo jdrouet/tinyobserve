@@ -4,7 +4,7 @@ Times the storage adapter on the dataset of `tinyobserve-dataset-gen` (ADR 0046,
 
 ## Where to measure
 
-Measurements are taken only on oracle2, through the runner (#614). A local run on the `small` dataset is a smoke check that the tool works, and its timings are not results.
+Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writes the results described in [docs/experiments/results/README.md](../../docs/experiments/results/README.md). A local run on the `small` dataset is a smoke check that the tool works, and its timings are not results.
 
 ## What is measured
 
