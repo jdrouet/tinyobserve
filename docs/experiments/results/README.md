@@ -11,6 +11,8 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - `<sha12>` is the first 12 characters of the measured commit.
 - `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
 - `<size>` is `small` or `day`. `<mode>` is `cold` or `warm`.
+- A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
+- A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
 A round report cites a result by its path and by its `commit` field, the full 40-character SHA of the measured commit. `runner_commit` is the commit of the runner checkout, which supplies the k6 scripts and the runner itself.
 
@@ -24,10 +26,10 @@ A round report cites a result by its path and by its `commit` field, the full 40
 
 ## Running the runner
 
-Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq` and `curl`. oracle2 needs GNU time at `/usr/bin/time`. The measured commit must exist in the local checkout.
+Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The measured commit must exist in the local checkout.
 
 ```
-scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
+scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]
 scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
 scripts/oracle2.sh check
 ```
@@ -46,6 +48,14 @@ On success, stdout ends with the path of the result and the line `oracle2 clean`
 The preflight refuses a run while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. It records the 1-minute load average but does not refuse on it. Right before the first measured run, with the lock held, the runner waits for the load to drop to 0.5 or below, so back-to-back runs need no manual retry. It probes about every 10 seconds and gives up after 300 seconds, or after the number of whole seconds in `ORACLE2_SETTLE_TIMEOUT`; `0` probes once and does not wait. If the load is still above 0.5, the run is refused with the load and the time waited in the message; the exit status follows the table above. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
 
 The runner builds the commit in Docker on the workstation from a clean export, so uncommitted changes in the working tree do not affect a result. For `load`, the k6 scripts come from the runner checkout, so one instrument compares commits.
+
+## Profiles
+
+`bench --profile` runs the bench under `perf record` (`cpu-clock`, 99 Hz, dwarf call graphs) with the same lock, settle wait and cleanup, and publishes two files instead of a result: `<stem>.folded` and `<stem>.txt`. `--out` sets the stem, and the runner exits 2 if either file exists. The default stem is `<sha12>/<name>-<size>-<mode>-profile`.
+
+- `.folded` has one line per distinct stack, `comm;root;...;leaf count`, the input of any flame graph tool. A `;` in a frame name is written `:`.
+- `.txt` starts with `#` lines (invocation, commits, the perf command, the sample count) and lists `self% total% function` for each function at or above 0.5%, largest total first. Self is the share of samples whose leaf is the function. Total is the share of samples that have it anywhere in the stack, counted once per sample.
+- A profiled run is not a measurement: perf slows the bench, so cite a profile for where the time goes, never for how long it takes (ADR 0052).
 
 ## Cold and warm
 

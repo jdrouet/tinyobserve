@@ -29,6 +29,7 @@ SUPERVISOR=$(
 sha=$1 mode=$2
 L=/run/lock/tinyobserve-oracle2.lock
 RUN= ended= bad= alive= finished= paused= pending=
+PP="^(sudo -n )?(timeout [0-9]+ )?perf (record|script) "
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 note() { echo "$(now) $sha $1" >"$L"; }
 refuse() { echo "refused $1"; note refused; exit 3; }
@@ -74,10 +75,18 @@ end() {
     while [ "$i" -lt 10 ]; do sleep 1; scan; [ -n "$alive" ] || break; i=$((i + 1)); done
     [ -z "$alive" ] || { bad=1; echo "processes still running:$alive"; }
   fi
+  i=0
+  while [ "$i" -lt 930 ] && pgrep -f "$PP" >/dev/null; do sleep 1; i=$((i + 1)); done
   rm -rf "$RUN" || bad=1
   procs=$(pgrep -af "^[^ ]*tinyobserve"); s=$?
   case $s in
     0) bad=1; echo "tinyobserve processes remain:"; echo "$procs" ;;
+    1) ;;
+    *) bad=1; echo "process probe failed" ;;
+  esac
+  procs=$(pgrep -af "$PP"); s=$?
+  case $s in
+    0) bad=1; echo "perf processes remain:"; echo "$procs" ;;
     1) ;;
     *) bad=1; echo "process probe failed" ;;
   esac
@@ -160,6 +169,21 @@ STOP='p=$(cat server.pid); d=$(pwd -P); mine() { [ "$(readlink "/proc/$p/cwd" 2>
 
 TIME='/usr/bin/time -o rusage -f "%e %U %S %M"'
 
+PERF='sudo -n perf record -e cpu-clock -F 99 --call-graph dwarf --no-buildid-cache -q'
+
+# Folds perf script text (comm line, tab-indented "ip sym" frames leaf first, blank line) into "comm;root;...;leaf count" lines.
+FOLD='function emit() { if (have) { s = comm; for (i = n; i >= 1; i--) s = s ";" fr[i]; cnt[s]++ } have = 0; n = 0 }
+/^[ \t]*$/ { emit(); next }
+/^\t/ { f = $0; if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", f)) f = "[unknown]"; gsub(/;/, ":", f); fr[++n] = f; next }
+{ emit(); comm = $0; gsub(/^[ \t]+|[ \t]+$/, "", comm); have = 1 }
+END { emit(); for (s in cnt) print s, cnt[s] }'
+
+# Reads folded lines and prints "self% total%  name" for each function at or above 0.5%; a frame counts once per stack for total.
+SHARES='{ i = match($0, / [0-9]+$/); c = substr($0, i + 1) + 0; m = split(substr($0, 1, i - 1), fr, ";"); sum += c
+  self[fr[m]] += c; delete seen
+  for (j = 1; j <= m; j++) if (!(fr[j] in seen)) { seen[fr[j]] = 1; tot[fr[j]] += c } }
+END { for (k in tot) if (tot[k] * 200 >= sum || self[k] * 200 >= sum) printf "%5.1f%% %5.1f%% %s\n", self[k] * 100 / sum, tot[k] * 100 / sum, k }'
+
 PROC='set -e; p=$(cat server.pid); s=$(cat "/proc/$p/stat"); set -- ${s##*) }; echo "ticks=$((${12} + ${13}))"; echo "clk=$(getconf CLK_TCK)"; echo "hwm=$(sed -n "s/^VmHWM:[[:space:]]*\([0-9]*\) kB.*/\1/p" "/proc/$p/status")"'
 
 STATE='read -r l r </proc/loadavg; echo "load=$l"; echo "service=$(systemctl is-active tinyobserve)"; p=$(pgrep -af "^[^ ]*tinyobserve"); echo "pgrep=$?"; echo "processes=$(printf "%s" "$p" | grep -c .)"'
@@ -218,7 +242,7 @@ BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats
 LOAD_RESULT='. as $runs | '"$COMMON"' + {scenario: $scenario, dataset_start: $dstart, env: $env[0], runs: $runs}
   + summarize + ($runs | load_usage) + {http_probe_ms: $probe[0], network: "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"}'
 
-work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run=''
+profile='' profiled=0 release_wait=120 work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run=''
 
 x() { "$@" 7>&-; }
 log() { echo "oracle2: $*" >&2; }
@@ -227,9 +251,10 @@ die() {
   exit "${2:-1}"
 }
 usage() {
-  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
+  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
+  echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
   echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
   exit 2
 }
@@ -288,6 +313,9 @@ host_cpu() {
     | (($b | add) - ($a | add)) as $total | ((($b[3] + $b[4]) - ($a[3] + $a[4]))) as $idle
     | {nproc: $n, cpu_percent: (100 * ($total - $idle) / $total)}'
 }
+
+# Prints "self% total% name" rows from folded stacks, largest total first.
+shares() { x awk "$SHARES" "$1" | x env LC_ALL=C sort -k2,2nr -k3; }
 
 # Links the result into place without replacing anything; the staged copy is removed by the exit trap.
 publish() {
@@ -427,6 +455,19 @@ run_check() {
   a=0
   settle_case 300 4 0 0.9 0.3 || a=$?
   expect "settle wait taken at the probe start" "$a $(jq '.settle_wait_s == 14' "$t/settle/start.json")" "0 true"
+  printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n' >"$t/perf.txt"
+  expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'bench;main;<[u8: 32] as X>::f;leaf_a 2
+bench;main;<impl X for Y>::run;[unknown] 1'
+  printf 'c;a;b 3\nc;a 1\nc;b;b 1\n' >"$t/shares.folded"
+  expect "shares" "$(shares "$t/shares.folded")" '  0.0% 100.0% c
+ 20.0%  80.0% a
+ 80.0%  80.0% b'
+  a=0
+  b=$("$repo/scripts/oracle2.sh" bench logs ingest --mode warm --profile --commit 0000000000000000000000000000000000000000 2>&1) || a=$?
+  expect "profile flag" "$a $(grep -c 'commit not found locally' <<<"$b")" "2 1"
+  a=0
+  "$repo/scripts/oracle2.sh" load ingest --mode warm --profile >"$t/pl.out" 2>&1 || a=$?
+  expect "profile flag with load" "$a $(grep -c '^usage:' "$t/pl.out")" "2 1"
   printf '12.34 10.00 1.50 204800\n' >"$t/ru.txt"
   expect "rusage" "$(rusage_json "$t/ru.txt")" '{"wall_s":12.34,"user_s":10,"sys_s":1.5,"max_rss_kib":204800}'
   printf 'Command exited with non-zero status 1\n12.34 10.00 1.50 204800\n' >"$t/ru2.txt"
@@ -496,7 +537,7 @@ run_check() {
   expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$root" = 1 ]; then echo 00; else echo 10; fi)"
   expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
   expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
-  case $SUPERVISOR$WRAP$PROC in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
+  case $SUPERVISOR$WRAP$PROC$FOLD in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
   exit 0
@@ -534,7 +575,7 @@ release() {
   if [ "${1:-}" = finish ]; then echo finish >&7 || true; fi
   exec 7>&-
   local n last
-  for ((n = 0; n < 120; n++)); do
+  for ((n = 0; n < release_wait; n++)); do
     kill -0 "$lock_pid" 2>/dev/null || break
     sleep 1
   done
@@ -690,12 +731,18 @@ set_common() {
 }
 
 bench_one() {
-  local cmd="$base $1" usage files
+  local cmd="$base $1" usage files wrap
+  wrap="$TIME $cmd"
   if [ "$mode" = cold ]; then drop; fi
-  wrapped "$TIME $cmd" >"$work/b.out" || die "run $2 failed: $cmd"
+  if [ -n "$profile" ]; then
+    profiled=$2
+    wrap="sh -c \"$PERF -o perf-$2.data -- setpriv --reuid=\$(id -u) --regid=\$(id -g) --init-groups $cmd; exit\""
+  fi
+  wrapped "$wrap" >"$work/b.out" || die "run $2 failed: $cmd"
   if ! bench_line_ok "$work/b.out" "$sha" "$3"; then
     die "run $2 printed output that is not one result line with $3 sample(s): $(x head -c 300 "$work/b.out")"
   fi
+  [ -z "$profile" ] || return 0
   remote "cat $run/rusage" >"$work/rusage" || die "cannot read the resource use of run $2"
   usage=$(rusage_json "$work/rusage") || die "run $2 left no usable resource use"
   files=null
@@ -704,6 +751,29 @@ bench_one() {
     files=$(files_json "$work/files") || die "cannot read the store files of run $2"
   fi
   x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" '{command: $c, samples, items, rusage: $u, store_files: $f}' "$work/b.out" >>"$work/runs.jsonl"
+}
+
+# Turns the perf data of the bench runs into the folded stacks and the shares file; perf runs under the lock, inside the admission wrapper (ADR 0052).
+profile_report() {
+  local n samples
+  for ((n = 1; n <= profiled; n++)); do
+    wrapped "sh -c \"sudo -n timeout 900 perf script -i perf-$n.data -F comm,ip,sym >>perf.txt; exit\"" || die "perf script failed for run $n"
+  done
+  remote "cd $run && awk '$FOLD' perf.txt" >"$work/profile.raw" || die "cannot fold the profile"
+  x env LC_ALL=C sort "$work/profile.raw" >"$work/profile.folded"
+  [ -s "$work/profile.folded" ] || die "the profile has no samples"
+  samples=$(x awk '{ s += $NF } END { print s + 0 }' "$work/profile.folded")
+  {
+    echo "# invocation: ${inv% }"
+    echo "# commit: $sha"
+    echo "# runner_commit: $runner"
+    echo "# host: $HOST"
+    echo "# command: $PERF"
+    echo "# samples: $samples"
+    echo "# A profiled run is not a measurement (ADR 0052)"
+    echo "# self% total% function"
+    shares "$work/profile.folded"
+  } >"$work/profile.txt"
 }
 
 run_bench() {
@@ -727,6 +797,7 @@ run_bench() {
   else
     for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1; done
   fi
+  if [ -n "$profile" ]; then profile_report; return 0; fi
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   set_common
   x jq -s "$JQ_LIB$BENCH_RESULT" "${common[@]}" --arg store "$store" --arg scenario "$scenario" \
@@ -840,6 +911,11 @@ case $cmd in
 esac
 rev=HEAD size=day runs=5 mode='' out=''
 while [ "$#" -gt 0 ]; do
+  if [ "$1" = --profile ]; then
+    profile=1
+    shift
+    continue
+  fi
   [ "$#" -ge 2 ] || usage
   case $1 in
     --mode) mode=$2 ;;
@@ -852,6 +928,7 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 case $mode in cold | warm) ;; *) usage ;; esac
+[ -z "$profile" ] || [ "$cmd" = bench ] || usage
 case $size in small | day) ;; *) usage ;; esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
 settle_timeout=${ORACLE2_SETTLE_TIMEOUT:-300}
@@ -864,11 +941,16 @@ if [ "$cmd" = load ] && [ -n "$(git status --porcelain -- load scripts/load.sh)"
   die "load/ or scripts/load.sh has uncommitted changes: commit or stash them, the k6 instrument must be recorded" 2
 fi
 if [ -z "$out" ]; then
-  out=docs/experiments/results/$sha12/$name-$size-$mode.json
+  out=docs/experiments/results/$sha12/$name-$size-$mode
+  if [ -n "$profile" ]; then out=$out-profile; else out=$out.json; fi
 elif [[ $out != /* ]]; then
   out=$orig/$out
 fi
-if [ -e "$out" ] || [ -L "$out" ]; then die "$out exists: delete it or pass --out" 2; fi
+targets=("$out")
+if [ -n "$profile" ]; then targets=("$out.folded" "$out.txt"); release_wait=960; fi
+for f in "${targets[@]}"; do
+  if [ -e "$f" ] || [ -L "$f" ]; then die "$f exists: delete it or pass --out" 2; fi
+done
 
 sweep
 probe=0
@@ -924,6 +1006,13 @@ child=
 if [ "$cmd" = bench ]; then run_bench; else run_load; fi
 release finish
 if [ "$verdict" != clean ]; then die "oracle2 was not reported clean (verdict: $verdict): no result published"; fi
-publish "$work/result.json" "$out" || die "cannot publish: $out appeared meanwhile"
-echo "$out"
+if [ -n "$profile" ]; then
+  publish "$work/profile.folded" "$out.folded" || die "cannot publish: $out.folded appeared meanwhile"
+  publish "$work/profile.txt" "$out.txt" || die "cannot publish: $out.txt appeared meanwhile"
+  echo "$out.folded"
+  echo "$out.txt"
+else
+  publish "$work/result.json" "$out" || die "cannot publish: $out appeared meanwhile"
+  echo "$out"
+fi
 echo "oracle2 clean"
