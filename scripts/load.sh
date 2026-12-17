@@ -20,9 +20,9 @@ case "$scenario" in
   check) [ "$#" -eq 1 ] || usage ;;
   ingest | query | mixed)
     [ "$#" -eq 3 ] && [ -d "$2" ] || usage
-    data="$(cd -P -- "$2" && pwd)"
+    data="$(realpath -- "$2")"
     mkdir -p -- "$3"
-    out="$(cd -P -- "$3" && pwd)"
+    out="$(realpath -- "$3")"
     rm -f -- "$out/$scenario.json"
     args+=(-v "$data:/data:ro" -v "$out:/out")
     ;;

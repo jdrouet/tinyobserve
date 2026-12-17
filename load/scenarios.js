@@ -73,21 +73,21 @@ const endMetrics = START + 30 * stored.metrics;
 const endLogs = START + 60 * stored.logs;
 const endTraces = START + 60 * stored.traces;
 const metricsStart = Math.max(START, endMetrics - 21600);
-const metricsBody = (name, aggregation) => ({
+const metricsBody = (name, aggregation, by) => ({
   name,
   start_unix_nano: ns(metricsStart),
   end_unix_nano: ns(endMetrics),
   step_nanos: 60e9,
   aggregation,
-  by: ['service.name'],
+  by,
 });
 const logsWindow = { start_unix_nano: ns(START), end_unix_nano: ns(endLogs) };
 
 const QUERIES = [
   ['logs.text-search', '/api/logs/search', 'logs', () => ({ ...logsWindow, text: 'accepted' })],
   ['logs.severity-counts', '/api/logs/counts', 'total', () => logsWindow],
-  ['metrics.p95-by-service', '/api/metrics/query', 'groups', () => metricsBody('http.server.request.duration', 'p95')],
-  ['metrics.rate', '/api/metrics/query', 'groups', () => metricsBody('traefik_00', 'rate')],
+  ['metrics.p95-by-service', '/api/metrics/query', 'groups', () => metricsBody('http.server.request.duration', 'p95', ['service.name'])],
+  ['metrics.rate', '/api/metrics/query', 'groups', () => metricsBody('traefik_00', 'rate', [])],
   ['metrics.names', '/api/metrics/names', 'metrics', () => ({ start_unix_nano: ns(START), end_unix_nano: ns(endMetrics) })],
   [
     'traces.search',
@@ -172,14 +172,13 @@ function classify(res, kind, key) {
   if (res.status === 0) return res.error_code === 1050 ? 'timeout' : 'unexpected';
   if (res.status === 200) {
     if (kind === 'ingest') return body === '' ? 'ok' : 'unexpected';
-    let items = 0;
     try {
       const value = JSON.parse(body)[key];
-      items = Array.isArray(value) ? value.length : Number(value) || 0;
+      const good = key === 'total' ? Number.isInteger(value) && value > 0 : Array.isArray(value) && value.length > 0;
+      return good ? 'ok' : 'unexpected';
     } catch (e) {
-      items = 0;
+      return 'unexpected';
     }
-    return items > 0 ? 'ok' : 'unexpected';
   }
   if (res.status === 503 && body.includes('too many requests in flight')) return 'refused';
   if (res.status === 503 && kind === 'query' && body.includes('timed out')) return 'timeout';
@@ -238,12 +237,15 @@ function must(verdict, what) {
 }
 
 async function prepare() {
+  for (const signal of ['logs', 'metrics', 'traces']) {
+    if (files[signal].length === 0) throw new Error(`the dataset in /data has no ${signal} Batches`);
+  }
   const data = {};
   if (SCENARIO !== 'query') {
     // Duplicates answer 200 (ADR 0016), so a non-empty store would hide what is being measured.
     const now = Math.floor(Date.now() / 1000);
     const res = query('/api/logs/counts', { start_unix_nano: ns(now - 30 * 86400), end_unix_nano: ns(now + 86400) });
-    if (res.status !== 200 || JSON.parse(res.body).total > 0) {
+    if (res.status !== 200 || JSON.parse(res.body).total !== 0) {
       throw new Error(`the store must be empty before the ${SCENARIO} scenario (status ${res.status})`);
     }
     if (SCENARIO === 'ingest') return data;
@@ -294,7 +296,7 @@ export async function queries(data) {
 
 // Highest sustained rate: the last step of the leading run of sustained steps.
 function sustained(row) {
-  return row.refused === 0 && row.timeouts === 0 && row.p95_ms !== null && row.p95_ms <= LATENCY_TARGET_MS && row.ok >= FLOOR * row.planned;
+  return row.exhausted === 0 && row.refused === 0 && row.timeouts === 0 && row.p95_ms !== null && row.p95_ms <= LATENCY_TARGET_MS && row.ok >= FLOOR * row.planned;
 }
 
 function ramp(rows) {
@@ -335,6 +337,10 @@ async function check() {
     [synthetic(0, null, 1212), 'ingest', null, 'unexpected'],
     [synthetic(0, null, 1212), 'query', 'logs', 'unexpected'],
     [synthetic(500, 'boom'), 'query', 'logs', 'unexpected'],
+    [logs('{"groups":true}'), 'query', 'groups', 'unexpected'],
+    [logs('{"total":[1]}'), 'query', 'total', 'unexpected'],
+    [logs('{"total":"3"}'), 'query', 'total', 'unexpected'],
+    [logs('{}'), 'query', 'total', 'unexpected'],
   ];
   const wrong = rows.filter(([res, kind, key, want]) => classify(res, kind, key) !== want);
   if (wrong.length > 0) throw new Error(`classify mismatch: ${JSON.stringify(wrong)}`);
@@ -347,6 +353,8 @@ async function check() {
     [[step(2), step(4, { p95_ms: LATENCY_TARGET_MS + 1 })], 2, true],
     [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5 })], 2, true],
     [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5, exhausted: 3 })], 2, false],
+    [[step(2), step(4, { exhausted: 4, ok: 4 * STEP_SECONDS - 4 })], 2, false],
+    [[step(2), step(4, { exhausted: 1, refused: 1 })], 2, true],
     [[step(2, { ok: 0, p95_ms: null, exhausted: 5 })], null, false],
     [[step(2, { refused: 1 }), step(4)], null, true],
   ];
@@ -398,7 +406,7 @@ function ingestSummary(data) {
     latency_target_ms: LATENCY_TARGET_MS,
     steps: rows.map(({ exhausted: _, ...row }, i) => ({ ...row, sustained: i < result.n })),
     highest_sustained_rate: result.highest,
-    limit_reached: result.limitReached,
+    limit_reached: result.limitReached && count(data, 'unexpected') === 0,
     dataset_exhausted: rows.some((row) => row.exhausted > 0),
   };
 }
