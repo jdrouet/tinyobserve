@@ -92,6 +92,7 @@ files                { logs, metrics, traces }: files found in DATA
 duration_seconds     DURATION_SECONDS, or MAX_STEPS * STEP_SECONDS for ingest
 totals               { requests, ok, refused, timeouts, errors }, without `load`
 endpoints            one entry per endpoint, see below
+dropped_iterations   arrivals k6 could not start, for the run; 0 for query
 ingest               null, or the ramp result for the ingest scenario
 ```
 
@@ -135,7 +136,7 @@ dataset_exhausted         true when any step ran out of Batches
 ## Known limits
 
 - The servers' 10 s header read timeout can close an idle keep-alive connection between the mixed ingest posts, which are 15 s apart by default. A rare reset then counts as `unexpected`.
-- At high rates the k6 client on the workstation can be the limit instead of tinyobserve.
+- At high rates the k6 client on the workstation can be the limit instead of tinyobserve. The runner records `dropped_iterations` and the workstation CPU to tell the two apart.
 - The `day` dataset can run out before tinyobserve refuses anything. Then `dataset_exhausted` is true and no limit was found.
 
 ## Local smoke check
