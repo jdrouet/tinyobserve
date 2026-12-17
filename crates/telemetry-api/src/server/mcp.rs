@@ -2,7 +2,9 @@ use http_body_util::{BodyExt, Full};
 use hyper::header::{AUTHORIZATION, HeaderValue, ORIGIN};
 use hyper::{Method, Request, Response, StatusCode, body::Incoming};
 use serde::Serialize;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use tinyobserve_telemetry::{LogStore, MetricStore, TraceStore};
 
 use super::{
@@ -108,7 +110,7 @@ pub(super) async fn handle<S: LogStore + MetricStore + TraceStore, L: Alerts>(
             reply
         }
         Ok(Message::Request { id, method, params }) => {
-            dispatch(state, alerts, &id, &method, params).await
+            dispatch(state, alerts, &id, &method, params, &body).await
         }
     }
 }
@@ -160,6 +162,13 @@ fn parse_message(body: &[u8]) -> Result<Message, Invalid> {
     }
 }
 
+fn raw_arguments(body: &[u8]) -> Option<&RawValue> {
+    let mut envelope: HashMap<String, &RawValue> = serde_json::from_slice(body).ok()?;
+    let mut params: HashMap<String, &RawValue> =
+        serde_json::from_str(envelope.remove("params")?.get()).ok()?;
+    params.remove("arguments")
+}
+
 fn negotiate(requested: &str) -> &'static str {
     VERSIONS
         .into_iter()
@@ -191,6 +200,7 @@ async fn dispatch<S: LogStore + MetricStore + TraceStore, L: Alerts>(
     id: &Value,
     method: &str,
     mut params: Map<String, Value>,
+    body: &[u8],
 ) -> Reply {
     match method {
         "initialize" => match params.get("protocolVersion").and_then(Value::as_str) {
@@ -216,15 +226,16 @@ async fn dispatch<S: LogStore + MetricStore + TraceStore, L: Alerts>(
                 Some(Value::Object(arguments)) => arguments,
                 Some(_) => return invalid_params(id, "arguments must be an object"),
             };
-            let encoded = serde_json::to_vec(&arguments).unwrap_or_default();
+            // The route sees the request's own bytes, so error positions match a REST body.
+            let encoded = raw_arguments(body).map_or(&b"{}"[..], |raw| raw.get().as_bytes());
             let reply = match name.as_ref().and_then(Value::as_str) {
-                Some(TOOL) => search_logs(state, &encoded).await,
-                Some(COUNT_LOGS) => count_logs(state, &encoded).await,
-                Some("search_traces") => search_traces(state, &encoded).await,
-                Some("get_trace") => get_trace(state, &encoded).await,
-                Some(METRIC_NAMES) => list_metric_names(state, &encoded).await,
-                Some(METRIC_TAGS) => get_metric_tags(state, &encoded).await,
-                Some(METRIC_QUERY) => query_metrics(state, &encoded).await,
+                Some(TOOL) => search_logs(state, encoded).await,
+                Some(COUNT_LOGS) => count_logs(state, encoded).await,
+                Some("search_traces") => search_traces(state, encoded).await,
+                Some("get_trace") => get_trace(state, encoded).await,
+                Some(METRIC_NAMES) => list_metric_names(state, encoded).await,
+                Some(METRIC_TAGS) => get_metric_tags(state, encoded).await,
+                Some(METRIC_QUERY) => query_metrics(state, encoded).await,
                 Some(LIST_MONITORS) if arguments.is_empty() => list_alerts(state, alerts).await,
                 Some(LIST_DASHBOARDS) if arguments.is_empty() => list_dashboards(state),
                 Some(LIST_MONITORS | LIST_DASHBOARDS) => {
@@ -463,6 +474,33 @@ mod tests {
         ];
         for (body, expected) in table {
             assert_eq!(kind(body), expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn raw_arguments_match_the_parsed_value() {
+        let table = [
+            (
+                r#"{"params":{"arguments":{"a":1}},"params":{"arguments":{"c":3}}}"#,
+                Some(r#"{"c":3}"#),
+            ),
+            (
+                r#"{"params":{"arguments":{"a":1},"arguments":{"b":2}}}"#,
+                Some(r#"{"b":2}"#),
+            ),
+            (
+                r#"{"par\u0061ms":{"arguments":{"a":1}}}"#,
+                Some(r#"{"a":1}"#),
+            ),
+            (
+                "{\"params\":{\"arguments\":  \n {\"a\":1}}}",
+                Some(r#"{"a":1}"#),
+            ),
+            (r#"{"params":{"name":"x"}}"#, None),
+        ];
+        for (body, expected) in table {
+            let raw = raw_arguments(body.as_bytes()).map(RawValue::get);
+            assert_eq!(raw, expected, "{body}");
         }
     }
 

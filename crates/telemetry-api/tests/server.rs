@@ -1546,6 +1546,19 @@ fn call_tool(addr: SocketAddr, name: &str) -> (bool, String) {
     )
 }
 
+fn mcp_tool(addr: SocketAddr, name: &str, arguments: &str) -> (bool, String) {
+    let body = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\
+         \"params\":{{\"name\":\"{name}\",\"arguments\":  \n {arguments}}}}}"
+    );
+    let reply = post_to("/mcp", addr, &[AUTH, JSON], &body).json();
+    let result = &reply["result"];
+    (
+        result["isError"].as_bool().unwrap(),
+        result["content"][0]["text"].as_str().unwrap().to_owned(),
+    )
+}
+
 #[test]
 fn list_monitors_returns_the_alerts_body() {
     let body = br#"{"monitors":[{"name":"m","state":"firing"}]}"#;
@@ -2016,21 +2029,46 @@ fn count_logs_answers_as_the_counts_route() {
             r#"{"start_unix_nano":1,"end_unix_nano":1000,"service":"slow"}"#,
             503,
         ),
+        (
+            "{\n  \"start_unix_nano\": 1,\n  \"end_unix_nano\": 1000,\n  \"service\": \"\\u0061\",\n  \"limit\": \"x\"\n}",
+            400,
+        ),
+        (
+            r#"{"start_unix_nano":1,"end_unix_nano":1000,"limit":1,"limit":2}"#,
+            400,
+        ),
     ];
     for (body, status) in cases {
         let rest = counts(addr, body);
         assert_eq!(rest.status, status, "{body}");
-        let arguments: Value = serde_json::from_str(body).unwrap();
-        let params = serde_json::json!({"name": "count_logs", "arguments": arguments});
-        let reply = mcp_call(addr, &params).json();
-        let result = &reply["result"];
         assert_eq!(
-            (
-                result["isError"].as_bool().unwrap(),
-                result["content"][0]["text"].as_str().unwrap().to_owned(),
-            ),
+            mcp_tool(addr, "count_logs", body),
             (status != 200, String::from_utf8(rest.body).unwrap()),
             "{body}"
+        );
+    }
+}
+
+#[test]
+fn mcp_tools_report_the_route_error_positions() {
+    let addr = start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS);
+    let body = "{\n  \"n\\u006fpe\": 1\n}";
+    let pairs = [
+        ("search_logs", SEARCH),
+        ("count_logs", COUNTS),
+        ("search_traces", TRACES),
+        ("get_trace", TRACE),
+        ("list_metric_names", NAMES),
+        ("get_metric_tags", TAGS),
+        ("query_metrics", METRICS),
+    ];
+    for (tool, path) in pairs {
+        let rest = post_to(path, addr, &[AUTH, JSON], body);
+        assert_eq!(rest.status, 400, "{tool}");
+        assert_eq!(
+            mcp_tool(addr, tool, body),
+            (true, String::from_utf8(rest.body).unwrap()),
+            "{tool}"
         );
     }
 }

@@ -4,6 +4,8 @@ Amended by stories #210, #209 and #211: the endpoint has eight read-only tools, 
 
 Amended by ADR 0051: a ninth tool, `count_logs`, wraps `POST /api/logs/counts` (point 6).
 
+Note: a tool passes its `arguments` bytes to the endpoint as sent, so a malformed body gets the endpoint's error text, positions included, but arguments that the JSON-RPC parse itself rejects, such as `1e400`, a lone `\ud800` escape or nesting near 128 levels, get the -32700 error of point 5 first (#648).
+
 An MCP client can search logs, read traces, query metrics and see Monitors and Dashboards through `POST /mcp`. The API adapter handles the JSON-RPC messages itself on the existing hyper handler. No dependency is added.
 
 1. **Endpoint.** `POST /mcp` uses the streamable HTTP transport with single `application/json` replies. There is no SSE stream and there are no sessions: the server is stateless. `GET` and `DELETE` get 405.
