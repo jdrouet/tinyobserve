@@ -284,15 +284,216 @@ async fn ingest(
     Ok((samples, items))
 }
 
+// ADR 0046: the default start of the dataset generator; every query window is derived from it.
+const DATASET_START: u64 = 1_796_860_800;
+const NANOS: u64 = 1_000_000_000;
+const STEP_SECONDS: u64 = 60;
+
+/// End of the dataset in seconds: the generator spends 30 s of metrics or 60 s of logs and traces per file.
+fn window_end(store: Store, files: usize) -> u64 {
+    let seconds_per_file = if store == Store::Metrics { 30 } else { 60 };
+    DATASET_START + seconds_per_file * files as u64
+}
+
+fn trailing(start: u64, end: u64, seconds: u64) -> u64 {
+    end.saturating_sub(seconds).max(start)
+}
+
+fn metric_query(scenario: &str, start: u64, end: u64) -> telemetry::MetricQuery {
+    let p95 = scenario == "p95-by-service";
+    telemetry::MetricQuery {
+        name: if p95 {
+            "http.server.request.duration"
+        } else {
+            "traefik_00"
+        }
+        .into(),
+        start_unix_nano: trailing(start, end, 6 * 3600) * NANOS,
+        end_unix_nano: end * NANOS,
+        step_nanos: STEP_SECONDS * NANOS,
+        attributes: vec![],
+        by: if p95 {
+            vec!["service.name".into()]
+        } else {
+            vec![]
+        },
+        aggregation: if p95 {
+            telemetry::Aggregation::P95
+        } else {
+            telemetry::Aggregation::Rate
+        },
+    }
+}
+
+fn log_query(scenario: &str, start: u64, end: u64) -> telemetry::Query {
+    telemetry::Query {
+        start_unix_nano: start * NANOS,
+        end_unix_nano: end * NANOS,
+        service: None,
+        min_severity_number: None,
+        attributes: vec![],
+        text: (scenario == "text-search").then(|| "accepted".into()),
+    }
+}
+
+fn trace_query(start: u64, end: u64) -> telemetry::TraceQuery {
+    telemetry::TraceQuery {
+        start_unix_nano: trailing(start, end, 15 * 60) * NANOS,
+        end_unix_nano: end * NANOS,
+        service: None,
+        operation: None,
+        min_duration_nanos: None,
+        attributes: vec![],
+        errors_only: false,
+    }
+}
+
+#[derive(Clone)]
+enum Call {
+    Aggregate(telemetry::MetricQuery),
+    Names(u64, u64),
+    Scan(telemetry::Query),
+    CountFilters(telemetry::Query),
+    Search(telemetry::TraceQuery),
+    Lookup(Vec<u8>),
+}
+
+impl Call {
+    fn new(scenario: &str, files: &[PathBuf], store: Store) -> Result<Self, Failure> {
+        let (start, end) = (DATASET_START, window_end(store, files.len()));
+        Ok(match scenario {
+            "p95-by-service" | "rate" => Self::Aggregate(metric_query(scenario, start, end)),
+            "names" => Self::Names(start * NANOS, end * NANOS),
+            "text-search" => Self::Scan(log_query(scenario, start, end)),
+            "severity-counts" => Self::CountFilters(log_query(scenario, start, end)),
+            "search" => Self::Search(trace_query(start, end)),
+            _ => Self::Lookup(first_trace_id(&files[0])?),
+        })
+    }
+
+    /// Items the call returned.
+    async fn run(self, sqlite: &SqliteLogStore) -> Result<u64, telemetry::QueryError> {
+        let count = |len: usize| len as u64;
+        Ok(match self {
+            Self::Aggregate(q) => count(
+                telemetry::MetricStore::aggregate(sqlite, q)
+                    .await?
+                    .groups
+                    .len(),
+            ),
+            Self::Names(s, e) => count(
+                telemetry::MetricStore::names(sqlite, s, e, telemetry::MAX_NAMES + 1)
+                    .await?
+                    .len(),
+            ),
+            Self::Scan(q) => count(
+                telemetry::LogStore::scan(sqlite, q, telemetry::DEFAULT_LIMIT, None)
+                    .await?
+                    .records
+                    .len(),
+            ),
+            Self::CountFilters(q) => {
+                telemetry::LogStore::count_filters(sqlite, q)
+                    .await?
+                    .severity
+                    .total
+            }
+            Self::Search(q) => count(
+                telemetry::TraceStore::search_traces(
+                    sqlite,
+                    q,
+                    telemetry::DEFAULT_TRACE_LIMIT,
+                    None,
+                )
+                .await?
+                .traces
+                .len(),
+            ),
+            Self::Lookup(id) => count(
+                telemetry::TraceStore::trace(sqlite, id)
+                    .await?
+                    .map_or(0, |trace| trace.spans.len()),
+            ),
+        })
+    }
+}
+
+fn first_trace_id(file: &Path) -> Result<Vec<u8>, Failure> {
+    let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
+    let bytes = fs::read(file).map_err(|e| at(&e))?;
+    let spans = into_spans(decode_traces(&bytes, false).map_err(|e| at(&e))?)
+        .map_err(|e| at(&e))?
+        .0;
+    spans
+        .first()
+        .map(|span| span.trace_id.clone())
+        .ok_or_else(|| at(&"no spans"))
+}
+
+/// Runs `warmup` untimed calls, then `runs` calls timing only the awaited future; returns the
+/// samples and the item count of the last call.
+async fn measure<F, Fut>(
+    runs: usize,
+    warmup: usize,
+    mut call: F,
+) -> Result<(Vec<u64>, u64), Failure>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<u64, Failure>>,
+{
+    for _ in 0..warmup {
+        call().await?;
+    }
+    let (mut samples, mut items) = (Vec::new(), 0);
+    for _ in 0..runs {
+        let future = call();
+        let started = Instant::now();
+        items = future.await?;
+        samples.push(nanos(started.elapsed())?);
+    }
+    Ok((samples, items))
+}
+
+async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failure> {
+    let call = Call::new(&opts.scenario, files, opts.store)?;
+    let sqlite = SqliteLogStore::start(&opts.db)
+        .map_err(|e| Failure::Io(format!("{}: {e}", opts.db.display())))?;
+    let (samples, items) = measure(opts.runs, opts.warmup, || {
+        let call = call.clone();
+        let sqlite = &sqlite;
+        async move {
+            call.run(sqlite)
+                .await
+                .map_err(|e| Failure::Io(format!("{} {}: {e}", opts.store.as_str(), opts.scenario)))
+        }
+    })
+    .await?;
+    if items == 0 {
+        return Err(Failure::Io(format!(
+            "{} returned nothing: was --db ingested from this --data?",
+            opts.scenario
+        )));
+    }
+    Ok((samples, items))
+}
+
 fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<(), Failure> {
     let opts = parse(args).map_err(Failure::Usage)?;
-    if opts.scenario != "ingest" {
-        return Err(Failure::Usage("not implemented".into()));
+    let ingesting = opts.scenario == "ingest";
+    if !ingesting && !opts.db.is_dir() {
+        return Err(Failure::Usage(format!(
+            "{} is not an existing directory",
+            opts.db.display()
+        )));
     }
     let files = discover(&opts.data, opts.store)?;
-    let dirs = claim(&opts.db, opts.runs)?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-    let (samples, items) = runtime.block_on(ingest(opts.store, &files, &dirs))?;
+    let (samples, items) = if ingesting {
+        let dirs = claim(&opts.db, opts.runs)?;
+        runtime.block_on(ingest(opts.store, &files, &dirs))?
+    } else {
+        runtime.block_on(query(&opts, &files))?
+    };
     writeln!(stdout, "{}", report(&opts, &samples, items))?;
     Ok(())
 }
@@ -826,25 +1027,196 @@ mod tests {
         assert!(!db.exists());
     }
 
+    fn query_args(
+        store: &str,
+        scenario: &str,
+        data: &Path,
+        db: &Path,
+        extra: &[&str],
+    ) -> Vec<String> {
+        [
+            "--store",
+            store,
+            "--scenario",
+            scenario,
+            "--data",
+            data.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+            "--commit",
+            "abc123",
+        ]
+        .iter()
+        .chain(extra)
+        .map(ToString::to_string)
+        .collect()
+    }
+
+    fn ingested(dir: &TempDir) -> PathBuf {
+        let data = dataset(&dir.0);
+        for store in ["logs", "metrics", "traces"] {
+            let db = dir.0.join(format!("db-{store}"));
+            execute(ingest_args(store, &data, &db, "1")).unwrap();
+        }
+        data
+    }
+
     #[test]
-    fn query_scenarios_are_not_implemented_yet() {
-        let result = execute(
-            [
-                "--store",
-                "logs",
-                "--scenario",
-                "text-search",
-                "--data",
-                "d",
-                "--db",
-                "b",
-                "--commit",
-                "c",
-            ]
-            .map(String::from)
-            .to_vec(),
+    fn window_end_uses_seconds_per_file() {
+        assert_eq!(window_end(Store::Metrics, 2880), START + 86400);
+        assert_eq!(window_end(Store::Logs, 1440), START + 86400);
+        assert_eq!(window_end(Store::Traces, 15), START + 900);
+        assert_eq!(window_end(Store::Metrics, 30), START + 900);
+    }
+
+    #[test]
+    fn windows_at_exact_boundaries() {
+        let day = START + 86400;
+        for scenario in ["p95-by-service", "rate"] {
+            let q = metric_query(scenario, START, day);
+            assert_eq!(
+                (q.start_unix_nano, q.end_unix_nano),
+                (at(64800), at(86400)),
+                "{scenario}"
+            );
+        }
+        let q = trace_query(START, day);
+        assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(85500), at(86400)));
+        let q = log_query("text-search", START, day);
+        assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(0), at(86400)));
+        let small = START + 900;
+        let q = metric_query("rate", START, small);
+        assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(0), at(900)));
+        let q = trace_query(START, small);
+        assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(0), at(900)));
+        let q = log_query("severity-counts", START, small);
+        assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(0), at(900)));
+    }
+
+    #[test]
+    fn metric_query_fields() {
+        let end = START + 60;
+        let p95 = metric_query("p95-by-service", START, end);
+        assert_eq!(p95.name, "http.server.request.duration");
+        assert_eq!(p95.by, ["service.name"]);
+        assert_eq!(p95.aggregation, Aggregation::P95);
+        assert_eq!(p95.step_nanos, 60 * NANOS);
+        assert!(p95.attributes.is_empty());
+        assert_eq!((p95.start_unix_nano, p95.end_unix_nano), (at(0), at(60)));
+        let rate = metric_query("rate", START, end);
+        assert_eq!(rate.name, "traefik_00");
+        assert!(rate.by.is_empty());
+        assert_eq!(rate.aggregation, Aggregation::Rate);
+        assert_eq!(rate.step_nanos, 60 * NANOS);
+    }
+
+    #[test]
+    fn log_query_fields() {
+        let end = START + 120;
+        let text = log_query("text-search", START, end);
+        assert_eq!(text.text.as_deref(), Some("accepted"));
+        let counts = log_query("severity-counts", START, end);
+        assert_eq!(counts.text, None);
+        for q in [&text, &counts] {
+            assert_eq!((q.start_unix_nano, q.end_unix_nano), (at(0), at(120)));
+            assert_eq!(q.service, None);
+            assert_eq!(q.min_severity_number, None);
+            assert!(q.attributes.is_empty());
+        }
+    }
+
+    #[test]
+    fn each_query_scenario_returns_items() {
+        let dir = TempDir::new("queries");
+        let data = ingested(&dir);
+        let cases = [
+            ("metrics", "p95-by-service", 2),
+            ("metrics", "rate", 1),
+            ("metrics", "names", 2),
+            ("logs", "text-search", 1),
+            ("logs", "severity-counts", 5),
+            ("traces", "search", 2),
+            ("traces", "lookup", 2),
+        ];
+        for (store, scenario, items) in cases {
+            let db = dir.0.join(format!("db-{store}/run-1"));
+            let list = query_args(
+                store,
+                scenario,
+                &data,
+                &db,
+                &["--runs", "2", "--warmup", "1"],
+            );
+            let report = execute(list).unwrap();
+            assert_eq!(report["items"], items, "{store} {scenario}");
+            assert_eq!(report["samples"].as_array().unwrap().len(), 2);
+            assert_eq!(report["scenario"], scenario);
+            assert!(report["items_per_second"].is_null());
+        }
+        let sqlite = SqliteLogStore::start(&dir.0.join("db-logs/run-1")).unwrap();
+        let counts = block_on(LogStore::count_filters(
+            &sqlite,
+            log_query("severity-counts", START, START + 120),
+        ))
+        .unwrap();
+        assert_eq!(counts.severity.at_least, [4, 4, 4, 2, 1, 0]);
+    }
+
+    #[test]
+    fn measure_makes_warmup_then_timed_calls() {
+        for (runs, warmup, calls, samples) in [(1, 0, 1, 1), (2, 1, 3, 2)] {
+            let counter = std::cell::Cell::new(0);
+            let (taken, items) = block_on(measure(runs, warmup, || {
+                counter.set(counter.get() + 1);
+                std::future::ready(Ok(counter.get()))
+            }))
+            .unwrap();
+            assert_eq!(counter.get(), calls, "{runs} {warmup}");
+            assert_eq!(taken.len(), samples, "{runs} {warmup}");
+            assert_eq!(items, calls);
+        }
+    }
+
+    #[test]
+    fn a_cold_invocation_takes_one_sample() {
+        let dir = TempDir::new("cold");
+        let data = ingested(&dir);
+        let db = dir.0.join("db-metrics/run-1");
+        let list = query_args(
+            "metrics",
+            "names",
+            &data,
+            &db,
+            &["--runs", "1", "--warmup", "0"],
         );
-        assert!(matches!(result, Err(Failure::Usage(m)) if m == "not implemented"));
+        let report = execute(list).unwrap();
+        assert_eq!(report["samples"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn query_with_nothing_found_fails() {
+        let dir = TempDir::new("nothing");
+        let data = ingested(&dir);
+        let db = dir.0.join("db-logs/run-1");
+        let mut stdout = Vec::new();
+        let result = run(
+            query_args("metrics", "rate", &data, &db, &["--runs", "1"]).into_iter(),
+            &mut stdout,
+        );
+        assert!(stdout.is_empty());
+        assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("returned nothing")));
+        assert_eq!(exit_status(result, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn query_needs_an_existing_db() {
+        let dir = TempDir::new("no-db");
+        let data = dataset(&dir.0);
+        let db = dir.0.join("missing");
+        let result = execute(query_args("logs", "text-search", &data, &db, &[]));
+        assert!(matches!(&result, Err(Failure::Usage(_))));
+        assert_eq!(exit_status(result.map(|_| ()), &mut Vec::new()), 2);
+        assert!(!db.exists());
     }
 
     #[test]
