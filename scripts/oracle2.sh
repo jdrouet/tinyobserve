@@ -266,7 +266,8 @@ publish() {
 }
 
 run_check() {
-  local fail=0 k a mocks
+  local fail=0 k a mocks root=0
+  [ "$(id -u)" -ne 0 ] || root=1
   mocks="$(type -t sleep) $(type -t ssh) $(type -t rm)"
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
@@ -409,20 +410,19 @@ run_check() {
   )
   sweep_case &
   wait $! || true
-  chmod u+r "$t/sweep/tinyobserve-run.nopidread/pid"
   dead=$(cat "$t/sweep.dead")
   kept() {
     local n
     for n; do if [ -e "$t/sweep/tinyobserve-run.$n" ]; then printf 1; else printf 0; fi; done
   }
-  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 3"
+  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 $((3 + root))"
   expect "sweep closes its tunnel once" "$(grep -c "dead/tunnel.sock -O exit" "$t/sweep.ssh")" 1
   expect "sweep keeps a live and a pid-less run" "$(kept live nopid)" 11
   expect "sweep keeps a run whose tunnel stays open" "$(kept stuck) $(grep -c 'tunnel of a killed run (pid [0-9]*) could not be closed' "$t/sweep.err")" "1 1"
   expect "sweep removes a run with a stale socket" "$(grep -c 'stale/tunnel.sock -o LogLevel=ERROR -O check' "$t/sweep.ssh") $(grep -c 'stale/tunnel.sock -O exit' "$t/sweep.ssh")" "1 0"
   expect "sweep survives a directory it cannot remove" "$(cat "$t/sweep.rc" 2>/dev/null) $(kept rmfail) $(grep -c 'could not remove .*rmfail' "$t/sweep.err")" "0 1 1"
   expect "sweep keeps a run whose tunnel it cannot probe" "$(kept noprobe noexec) $(grep -c 'could not check the tunnel of a killed run (pid [0-9]*), kept' "$t/sweep.err")" "11 2"
-  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$(id -u)" -eq 0 ]; then echo 00; else echo 10; fi)"
+  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$root" = 1 ]; then echo 00; else echo 10; fi)"
   expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
   expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
   case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
