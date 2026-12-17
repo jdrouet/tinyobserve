@@ -353,7 +353,7 @@ async function check() {
     [[step(2), step(4, { p95_ms: LATENCY_TARGET_MS + 1 })], 2, true],
     [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5 })], 2, true],
     [[step(2), step(4, { ok: 4 * STEP_SECONDS * 0.5, exhausted: 3 })], 2, false],
-    [[step(2), step(4, { exhausted: 4, ok: 4 * STEP_SECONDS - 4 })], 2, false],
+    [[step(2), step(4, { planned: 120, ok: 116, exhausted: 4 })], 2, false],
     [[step(2), step(4, { exhausted: 1, refused: 1 })], 2, true],
     [[step(2, { ok: 0, p95_ms: null, exhausted: 5 })], null, false],
     [[step(2, { refused: 1 }), step(4)], null, true],
