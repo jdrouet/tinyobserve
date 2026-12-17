@@ -11,7 +11,7 @@ Issue #612. Storage changes need numbers: how long a day of Batches takes to ing
 5. **Warm and cold.** One process measures `--warmup` untimed calls and then `--runs` timed calls on one open store. A cold sample is one call of a fresh process after the page cache was dropped, so the runner starts a prebuilt binary with `--runs 1 --warmup 0` once per cold sample.
 6. **No framework.** Timing is `std::time::Instant`. Each sample is in nanoseconds. The result is the median with the minimum and maximum as the spread. There is no new dependency.
 7. **One JSON line.** Stdout holds exactly one JSON line per invocation and progress goes to stderr. `--commit` is required, because a Docker-built copy has no `.git`. A failed query, including a statement that reaches its 10 s deadline (#619), exits 1 with no JSON.
-8. **Never in CI.** Timings on shared runners are noise. The crate has unit tests on small fixtures, which `cargo test --workspace` runs. The benchmarks themselves run by hand.
+8. **Never in CI.** Timings on shared runners are noise. The crate has unit tests on small fixtures, which `cargo test --workspace` runs. The benchmarks themselves run by hand, and results are measured only on oracle2 through the runner (#614).
 
 ## Consequences
 

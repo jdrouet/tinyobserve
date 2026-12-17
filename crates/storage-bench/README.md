@@ -2,6 +2,10 @@
 
 Times the storage adapter on the dataset of `tinyobserve-dataset-gen` (ADR 0046, ADR 0047, #612). The release build never compiles this crate, and CI never runs it.
 
+## Where to measure
+
+Measurements are taken only on oracle2, through the runner (#614). A local run on the `small` dataset is a smoke check that the tool works, and its timings are not results.
+
 ## What is measured
 
 The timed region is one call of a storage port: `append` for ingest, and `aggregate`, `names`, `scan`, `count_filters`, `search_traces` or `trace` for a query. There is no HTTP, no OTLP decoding and no Retention job in it. The tool decodes each file and converts it to a Batch before the timer starts, and it counts and drops the response after the timer stops.
@@ -39,7 +43,7 @@ On day data `severity-counts` can be partial: read it as a lower bound, not as a
 
 ## Layout
 
-`ingest` with `--runs N` writes `DB/run-1` to `DB/run-N`. Each directory is created before any timing, and an existing one is a usage error. Nothing is deleted, so N full copies stay on disk (about 0.75 GB per run for a day of metrics). Pass `--runs` for day ingest with that in mind.
+`ingest` with `--runs N` writes `DB/run-1` to `DB/run-N`. Each directory is created before any timing, and an existing one is a usage error. Nothing is deleted, so N full copies stay on disk (approximately 0.75 GB of disk per run for a day of metrics). Pass `--runs` for day ingest with that in mind.
 
 A query takes `--db DB/run-1`. It needs an existing directory, because opening a missing one would create an empty store.
 
@@ -82,9 +86,9 @@ An ingest sample is the summed time of the `append` calls of every file of one r
 - `1`: an I/O or store error, a query that returned nothing, or a query that failed. A statement that reaches its 10 s deadline fails with `TimedOut` and prints no JSON (#619).
 - `2`: a usage error, with the usage line on stderr.
 
-## Walkthrough
+## Walkthrough: local smoke check
 
-From the repository root, on a small dataset:
+This checks that the tool works on the `small` dataset. It is not a measurement. From the repository root:
 
 ```
 cargo build --release -p tinyobserve-dataset-gen -p tinyobserve-storage-bench
