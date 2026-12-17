@@ -907,6 +907,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyobserve-storage-bench"
+version = "0.11.0"
+dependencies = [
+ "prost",
+ "serde_json",
+ "tinyobserve-telemetry",
+ "tinyobserve-telemetry-otlp",
+ "tinyobserve-telemetry-sqlite",
+ "tokio",
+]
+
+[[package]]
 name = "tinyobserve-telemetry"
 version = "0.11.0"
 dependencies = [

@@ -1,5 +1,7 @@
 # The code is split into a core and adapters, one crate per domain and per adapter
 
+Amended by ADR 0047: a dev-tool binary crate outside the release build may also call the storage adapter with Batches decoded by the OTLP adapter.
+
 Amended by ADR 0046: a dev-tool binary crate outside the release build may use the OTLP adapter's types.
 
 Amended by ADR 0033: the UI crate also hands the binary the hash of its inline bootstrap script, for the CSP.
