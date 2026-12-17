@@ -14,9 +14,14 @@ Issue #632. The 1-minute load average on a 2 vCPU host decays slowly, so a run s
 - The page cache of a cold run is dropped at the preflight, before the wait, and again before each sample or run, so the wait does not change a cold result.
 - The 300-second limit is the previous fixed wait. The load criterion of 0.5 is unchanged and gates the start of the measured runs, because the runner settles once.
 
+## Leftovers of a killed run
+
+Issue #633. A run killed with SIGKILL leaves its work directory and its SSH tunnel master on the workstation. The work directory is named `tinyobserve-run.*` and holds a `pid` file with the pid of the runner. At start, before the busy probe, the runner removes each such directory whose pid is not running, closes its tunnel and logs it. It keeps a directory whose tunnel master still answers but cannot be closed, or whose tunnel it cannot check, so the next run retries. It never touches a directory without a `pid` file or with a running pid. Three races are accepted: a reused pid keeps the leftovers of a dead run until that process ends, a run killed before it wrote its pid leaves a directory the sweep skips, and a directory under another `TMPDIR` is not seen.
+
 ## Considered Options
 
 - **Rejecting a low reading that arrives after the deadline**: rejected. The timeout bounds the wait, and the load criterion guards the measurement.
 - **An operational cap on how long one may set the wait**: rejected. A longer wait cannot admit a loaded run. The only limit is the input check that `ORACLE2_SETTLE_TIMEOUT` has at most 9 digits.
 - **A wait in the preflight**: rejected. The build is already done when the preflight runs, and the copy and a benchmark query's setup ingest raise the load after it, so the check before the first measured run is needed anyway.
 - **A fixed pause between runs, in the round script**: rejected. It cannot tell a settled host from a busy one.
+- **A lock on the work directory or a namespace lock**: rejected by the maintainer for size. The races are rare and only leave leftovers or keep them a while.

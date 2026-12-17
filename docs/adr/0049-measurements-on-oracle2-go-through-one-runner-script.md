@@ -1,6 +1,6 @@
 # Measurements on oracle2 go through one runner script
 
-Amended by ADR 0050: the preflight records the load and no longer refuses on it; the runner waits for the load to settle once, with the lock held, and refuses only if it stays above the limit.
+Amended by ADR 0050: the preflight records the load and no longer refuses on it; the runner waits for the load to settle once, with the lock held, and refuses only if it stays above the limit; a run removes the local leftovers of a killed run.
 
 Issue #614. The storage benchmarks (ADR 0047) and the load scenarios (ADR 0048) give numbers only when they run the same way each time: the same build, the same dataset, a known cache state and an idle host. Run by hand, the steps drift, two runs can overlap, and oracle2 can be left with a stray process. One script owns the procedure and writes a result file with what a later reader needs to compare two runs.
 

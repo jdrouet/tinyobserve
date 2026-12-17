@@ -215,7 +215,36 @@ usage() {
   echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
+  echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
   exit 2
+}
+
+# Removes the leftovers of runs killed with SIGKILL: only a directory whose owner pid is not running (#633, ADR 0050).
+# Never fails the run; a directory whose tunnel cannot be closed is kept for the next run.
+sweep() {
+  local d p err
+  for d in "${TMPDIR:-/var/tmp}"/tinyobserve-run.*; do
+    [ -f "$d/pid" ] || continue
+    IFS= read -r p <"$d/pid" || continue
+    [[ $p =~ ^[0-9]+$ ]] || continue
+    ! kill -0 "$p" 2>/dev/null || continue
+    if [ -e "$d/tunnel.sock" ]; then
+      if err=$(ssh -S "$d/tunnel.sock" -o LogLevel=ERROR -O check "$HOST" </dev/null 2>&1 >/dev/null); then
+        if ! ssh -S "$d/tunnel.sock" -O exit "$HOST" </dev/null >/dev/null 2>&1; then
+          log "the tunnel of a killed run (pid $p) could not be closed, kept: $d"
+          continue
+        fi
+      elif [[ $err != *"connect($d/tunnel.sock): Connection refused"* && $err != *"connect($d/tunnel.sock): No such file or directory"* ]]; then
+        log "could not check the tunnel of a killed run (pid $p), kept: $d"
+        continue
+      fi
+    fi
+    if rm -rf -- "$d"; then
+      log "removed the work directory and tunnel of a killed run (pid $p): $d"
+    else
+      log "could not remove the work directory of a killed run (pid $p): $d"
+    fi
+  done
 }
 
 # Accepts a k6 run only when it exited 0 and left a summary that passed.
@@ -237,7 +266,8 @@ publish() {
 }
 
 run_check() {
-  local fail=0 k a
+  local fail=0 k a mocks
+  mocks="$(type -t sleep) $(type -t ssh) $(type -t rm)"
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
   expect() { [ "$2" = "$3" ] || { echo "check failed: $1: got $2, want $3" >&2; fail=1; }; }
@@ -345,7 +375,53 @@ run_check() {
   a=0
   settle_case 5 0 2 0.9 0.5 || a=$?
   expect "settle oversleep" "$a $(wc -l <"$t/settle/probes")" "3 1"
-  expect "mocks removed" "$(type -t sleep)" file
+  sweep_case() (
+    local sw=$t/sweep n
+    mkdir -p "$sw"/tinyobserve-run.{dead,live,nopid,noexec,noprobe,nopidread,rmfail,stale,stuck,zlast}
+    sh -c 'exit 0' &
+    wait $!
+    echo $! >"$t/sweep.dead"
+    for n in dead noexec noprobe rmfail stale stuck zlast; do echo $! >"$sw/tinyobserve-run.$n/pid"; done
+    for n in dead noexec noprobe stale stuck; do : >"$sw/tinyobserve-run.$n/tunnel.sock"; done
+    echo $$ >"$sw/tinyobserve-run.live/pid"
+    echo $! >"$sw/tinyobserve-run.nopidread/pid"
+    chmod 000 "$sw/tinyobserve-run.nopidread/pid"
+    # shellcheck disable=SC2329,SC2317
+    ssh() {
+      echo "$*" >>"$t/sweep.ssh"
+      case $* in
+        *stuck*"-O exit"*) return 1 ;;
+        *stale*"-O check"*) echo "Control socket connect($2): Connection refused" >&2 && return 255 ;;
+        *noexec*"-O check"*) echo "/no/helper: No such file or directory" >&2 && return 255 ;;
+        *noprobe*"-O check"*) echo "command-line: bad configuration option" >&2 && return 255 ;;
+      esac
+    }
+    # shellcheck disable=SC2329,SC2317
+    rm() {
+      case $* in *rmfail*) return 1 ;; esac
+      command rm "$@"
+    }
+    TMPDIR=$sw sweep 2>"$t/sweep.err"
+    echo 0 >"$t/sweep.rc"
+  )
+  sweep_case &
+  wait $! || true
+  chmod u+r "$t/sweep/tinyobserve-run.nopidread/pid"
+  dead=$(cat "$t/sweep.dead")
+  kept() {
+    local n
+    for n; do if [ -e "$t/sweep/tinyobserve-run.$n" ]; then printf 1; else printf 0; fi; done
+  }
+  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 3"
+  expect "sweep closes its tunnel once" "$(grep -c "dead/tunnel.sock -O exit" "$t/sweep.ssh")" 1
+  expect "sweep keeps a live and a pid-less run" "$(kept live nopid)" 11
+  expect "sweep keeps a run whose tunnel stays open" "$(kept stuck) $(grep -c 'tunnel of a killed run (pid [0-9]*) could not be closed' "$t/sweep.err")" "1 1"
+  expect "sweep removes a run with a stale socket" "$(grep -c 'stale/tunnel.sock -o LogLevel=ERROR -O check' "$t/sweep.ssh") $(grep -c 'stale/tunnel.sock -O exit' "$t/sweep.ssh")" "1 0"
+  expect "sweep survives a directory it cannot remove" "$(cat "$t/sweep.rc" 2>/dev/null) $(kept rmfail) $(grep -c 'could not remove .*rmfail' "$t/sweep.err")" "0 1 1"
+  expect "sweep keeps a run whose tunnel it cannot probe" "$(kept noprobe noexec) $(grep -c 'could not check the tunnel of a killed run (pid [0-9]*), kept' "$t/sweep.err")" "11 2"
+  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$(id -u)" -eq 0 ]; then echo 00; else echo 10; fi)"
+  expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
+  expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
   case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
@@ -703,6 +779,7 @@ elif [[ $out != /* ]]; then
 fi
 if [ -e "$out" ] || [ -L "$out" ]; then die "$out exists: delete it or pass --out" 2; fi
 
+sweep
 probe=0
 "${SSH[@]}" "$HOST" "flock -n -E 75 $LOCK true" </dev/null || probe=$?
 case $probe in
@@ -711,7 +788,8 @@ case $probe in
   *) die "cannot reach oracle2" ;;
 esac
 
-work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" tinyobserve-run.XXXXXX)
+echo $$ >"$work/pid"
 trap on_exit EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT TERM
