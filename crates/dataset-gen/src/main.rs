@@ -599,6 +599,86 @@ mod tests {
     }
 
     #[test]
+    fn a_metric_run_from_time_zero_clamps_only_cumulative_starts() {
+        let dir = TempDir::new("zero-start-metrics");
+        generate(&dir.0, 7, 0);
+        let mut seen = [0; 4];
+        for (_, request) in requests(&dir.0) {
+            for data in request
+                .resource_metrics
+                .iter()
+                .flat_map(|r| &r.scope_metrics)
+                .flat_map(|s| &s.metrics)
+                .filter_map(|m| m.data.as_ref())
+            {
+                let (kind, times): (usize, Vec<(u64, u64)>) = match data {
+                    metric::Data::Gauge(g) => (
+                        0,
+                        g.data_points
+                            .iter()
+                            .map(|p| (p.start_time_unix_nano, p.time_unix_nano))
+                            .collect(),
+                    ),
+                    metric::Data::Sum(s) => (
+                        1,
+                        s.data_points
+                            .iter()
+                            .map(|p| (p.start_time_unix_nano, p.time_unix_nano))
+                            .collect(),
+                    ),
+                    metric::Data::Histogram(h) => (
+                        2,
+                        h.data_points
+                            .iter()
+                            .map(|p| (p.start_time_unix_nano, p.time_unix_nano))
+                            .collect(),
+                    ),
+                    metric::Data::Summary(s) => (
+                        3,
+                        s.data_points
+                            .iter()
+                            .map(|p| (p.start_time_unix_nano, p.time_unix_nano))
+                            .collect(),
+                    ),
+                    metric::Data::ExponentialHistogram(_) => unreachable!(),
+                };
+                for (start, time) in times {
+                    if kind == 0 {
+                        assert_eq!(start, 0, "gauge start");
+                    } else {
+                        assert!(0 < start && start <= time, "start {start} time {time}");
+                    }
+                    seen[kind] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    }
+
+    fn fnv1a(digest: &mut u64, bytes: &[u8]) {
+        for byte in bytes {
+            *digest = (*digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn metrics_digest(start: u64) -> u64 {
+        let dir = TempDir::new(&format!("pinned-{start}"));
+        generate(&dir.0, 1, start);
+        let mut digest = 0xcbf2_9ce4_8422_2325;
+        for (name, bytes) in files_in(&dir.0, "metrics") {
+            fnv1a(&mut digest, name.as_bytes());
+            fnv1a(&mut digest, &bytes);
+        }
+        digest
+    }
+
+    #[test]
+    fn default_start_output_is_pinned() {
+        assert_eq!(metrics_digest(DEFAULT_START), 4_646_371_238_700_960_494);
+        assert_eq!(metrics_digest(1), 14_688_176_654_646_109_436);
+    }
+
+    #[test]
     fn small_log_and_trace_files_decode_within_ingest_limits() {
         let dir = TempDir::new("log-trace-limits");
         let stdout = generate(&dir.0, 1, DEFAULT_START);
