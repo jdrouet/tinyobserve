@@ -24,7 +24,7 @@ A round report cites a result by its path and by its `commit` field, the full 40
 
 ## Running the runner
 
-Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq` and `curl`. The measured commit must exist in the local checkout.
+Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq` and `curl`. oracle2 needs GNU time at `/usr/bin/time`. The measured commit must exist in the local checkout.
 
 ```
 scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
@@ -94,12 +94,15 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `store`, `scenario` | As in `crates/storage-bench/README.md` |
 | `seed`, `dataset_start` | Always 1, and the default start of the generator |
 | `setup_command` | The untimed ingest that built the store a query reads, or null for `ingest` |
-| `runs` | `{command, samples, items}` for each invocation |
+| `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. |
+| `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included |
+| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest` only; null for queries. |
 | `unit` | `ns` |
 | `median`, `min`, `max` | Over all samples. An even count takes the lower middle value plus half the gap, floored to an integer. Null if any sample is null. |
 | `samples` | All samples, in run order |
 | `items` | Items per call, from the first invocation |
 | `items_per_second` | `items` divided by the median, for `ingest`. Null otherwise. |
+| `max_rss_kib`, `cpu_percent` | `median`, `min` and `max` over the runs of the peak RSS in KiB and of the CPU use, `(user_s + sys_s) * 100 / wall_s`, where 100 is one vCPU. These cover the whole process, so they are secondary to the load `server_*` figures for the ingest RSS and CPU. |
 
 A bench run fails when the tool prints anything other than one result line with the expected commit and sample count. A query that reaches its deadline makes the run fail and no result is written.
 
@@ -110,9 +113,14 @@ A bench run fails when the tool prints anything other than one result line with 
 | `scenario` | `ingest`, `query` or `mixed` |
 | `dataset_start` | The start passed to the generator |
 | `env` | The scenario settings that were set, plus `START`, `INGEST_URL` and `API_URL`. Tokens are never written. |
-| `runs` | `{command, summary}` for each run, with the full k6 summary of `load/README.md` |
+| `runs` | `{command, summary, server, k6_host}` for each run, with the full k6 summary of `load/README.md` |
+| `runs[].server` | `{cpu_s, max_rss_kib}` of tinyobserve on oracle2: the CPU seconds (user plus system) over the k6 window, and its peak RSS since it started. The window runs from just before k6 starts to just after it exits, so it includes the k6 container start and its setup. |
+| `runs[].k6_host` | `{nproc, cpu_percent}` of the whole workstation over the same window and k6 init and setup: the busy share of all its CPUs, 0 to 100, with iowait counted as idle. Keep the workstation otherwise idle during load runs, or other work inflates it. |
 | `endpoints` | For each endpoint of the summary except `load`: `p50`, `p95` and `p99` latency in milliseconds, and `throughput_per_second`. Each holds the `median`, `min` and `max` over the runs, not floored. Null when the summary has no value. |
 | `highest_sustained_rate` | The same statistics over the runs for `ingest`. Null for other scenarios. |
+| `dropped_iterations` | The statistics over the runs of the arrivals k6 could not start, a run total. 0 for `query`. |
+| `server_cpu_percent` | `ingest` only, null otherwise: the statistics over the runs of `server.cpu_s * 100 / duration_seconds`, where 100 is one vCPU. It slightly overstates the rate, because the window also holds k6 start and setup. |
+| `server_max_rss_kib`, `k6_host_cpu_percent` | The statistics over the runs of `server.max_rss_kib` and `k6_host.cpu_percent`. For `ingest` the RSS and CPU cover all three signals, because the dataset posts logs, metrics and traces. |
 | `http_probe_ms` | See above, as `median`, `min` and `max` |
 | `network` | A note that every latency includes the tunnel |
 
