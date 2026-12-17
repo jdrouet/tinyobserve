@@ -19,7 +19,7 @@ args=(--rm --network host --user "$(id -u):$(id -g)" -e "SCENARIO=$scenario")
 case "$scenario" in
   check) [ "$#" -eq 1 ] || usage ;;
   ingest | query | mixed)
-    [ "$#" -eq 3 ] && [ -d "$2" ] || usage
+    if [ "$#" -ne 3 ] || [ ! -d "$2" ]; then usage; fi
     data="$(realpath -- "$2")"
     mkdir -p -- "$3"
     out="$(realpath -- "$3")"
