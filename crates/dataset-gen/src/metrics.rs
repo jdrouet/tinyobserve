@@ -563,7 +563,9 @@ impl Series {
         tally: &mut Tally,
     ) {
         let attributes = self.attributes.clone();
-        let number = |value| NumberDataPoint {
+        // A cumulative start time of 0 is the epoch, so clamp it to 1 ns.
+        let cumulative = start.max(1);
+        let number = |start, value| NumberDataPoint {
             start_time_unix_nano: start,
             time_unix_nano: time,
             value: Some(value),
@@ -574,25 +576,25 @@ impl Series {
             State::Counter(total) => {
                 *total += rng.below_u64(1000);
                 let value = number_data_point::Value::AsInt(to_i64(*total));
-                buffers.numbers.push(number(value));
+                buffers.numbers.push(number(cumulative, value));
             }
             State::Level(base) => {
                 let value = *base + to_i64(rng.below_u64(201)) - 100;
                 buffers
                     .numbers
-                    .push(number(number_data_point::Value::AsInt(value)));
+                    .push(number(cumulative, number_data_point::Value::AsInt(value)));
             }
             State::Gauge(base) => {
                 let value = *base + rng.unit() * *base * 0.1;
                 buffers
                     .numbers
-                    .push(number(number_data_point::Value::AsDouble(value)));
+                    .push(number(start, number_data_point::Value::AsDouble(value)));
             }
             State::Histogram { counts, sum } => {
                 let observations = rng.below_u64(40);
                 observe(counts, sum, observations, rng);
                 buffers.histograms.push(HistogramDataPoint {
-                    start_time_unix_nano: start,
+                    start_time_unix_nano: cumulative,
                     time_unix_nano: time,
                     count: counts.iter().sum(),
                     sum: Some(*sum),
@@ -615,7 +617,7 @@ impl Series {
                     })
                     .to_vec();
                 buffers.summaries.push(SummaryDataPoint {
-                    start_time_unix_nano: start,
+                    start_time_unix_nano: cumulative,
                     time_unix_nano: time,
                     count: *count,
                     sum: *sum,
