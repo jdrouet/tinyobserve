@@ -8,7 +8,7 @@ Issue #615. A baseline says how long a logs call takes, not where the time goes.
 2. **The supervisor waits for perf.** At cleanup it waits up to 930 seconds for processes whose command line starts with `perf record`, `perf script` or either behind `sudo -n` or `timeout N`, and reports `NOT clean` if any remain. It never kills by name (ADR 0049 point 5). Any such process on oracle2 counts, because nothing else profiles there.
 3. **Stacks are folded on oracle2, shares are computed on the workstation.** awk turns the `perf script` text into `comm;root;...;leaf count` lines, with `;` in a frame replaced by `:`. The runner publishes `<stem>.folded` and `<stem>.txt` under `docs/experiments/results/<sha12>/`, where `--out` sets the stem. The text file lists self and total share for each function at or above 0.5%.
 4. **No result JSON is written.** perf overhead means the run is not a measurement.
-5. **Results record resource use.** Bench results hold GNU time resource use and the store file sizes, and load results hold the server CPU and RSS, the workstation CPU while k6 runs, and k6's dropped iterations.
+5. **Results record resource use.** Bench results hold GNU time resource use and the store file sizes, and load results hold the server CPU and RSS, the k6 container's CPU and the workstation CPU as context, and k6's dropped iterations.
 6. **The constant-rate confirmation run is committed.** It is run with `--out docs/experiments/results/<sha12>/load-ingest-constant-day-warm.json`. The runner needs no change for it.
 
 ## Consequences

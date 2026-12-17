@@ -229,6 +229,7 @@ def load_usage:
   | {server_cpu_percent: (if $r[0].summary.scenario == "ingest"
        then ($r | map(.server.cpu_s * 100 / .summary.duration_seconds) | stats(false)) else null end),
      server_max_rss_kib: ($r | map(.server.max_rss_kib) | stats(false)),
+     k6_cpu_percent: ($r | map(.k6.cpu_percent) | stats(false)),
      k6_host_cpu_percent: ($r | map(.k6_host.cpu_percent) | stats(false))};
 '
 COMMON='{kind: $kind, size: $size, mode: $mode, commit: $commit, runner_commit: $runner, invocation: $inv,
@@ -294,7 +295,7 @@ bench_line_ok() {
   [ "$(x wc -l <"$1")" -eq 1 ] &&
     x jq -se --arg c "$2" --argjson n "$3" 'length == 1 and (.[0] | type == "object" and .commit == $c and (.samples | type == "array" and length == $n and all(.[]; type == "number" and (isnan | not) and (isinfinite | not))))' "$1" >/dev/null 2>&1
 }
-load_line() { x jq -c --arg c "$1" --argjson s "${3:-null}" --argjson k "${4:-null}" '{command: $c, summary: ., server: $s, k6_host: $k}' "$2"; }
+load_line() { x jq -c --arg c "$1" --argjson s "${3:-null}" --argjson h "${4:-null}" --argjson k "${5:-null}" '{command: $c, summary: ., server: $s, k6: $k, k6_host: $h}' "$2"; }
 # Parses the last line of a GNU time -f "%e %U %S %M" file.
 rusage_json() { x tail -n 1 "$1" | x jq -Rc 'split(" ") | map(tonumber + 0) | {wall_s: .[0], user_s: .[1], sys_s: .[2], max_rss_kib: .[3]}'; }
 # Turns find -printf "%s %P\n" lines into [{path, bytes}], sorted by path.
@@ -312,6 +313,13 @@ host_cpu() {
     ($a | cpu) as $a | ($b | cpu) as $b
     | (($b | add) - ($a | add)) as $total | ((($b[3] + $b[4]) - ($a[3] + $a[4]))) as $idle
     | {nproc: $n, cpu_percent: (100 * ($total - $idle) / $total)}'
+}
+
+# Takes the k6 container's cpu.stat, the wall seconds of its window and the CPU count: its CPU seconds and share of all CPUs, 0 to 100.
+k6_cpu() {
+  x jq -nc --rawfile s "$1" --argjson w "$2" --argjson n "$3" '
+    (($s | capture("(^|\n)usage_usec (?<u>[0-9]+)(\n|$)") // error("no usage_usec")).u | tonumber / 1000000) as $c
+    | {cpu_s: $c, cpu_percent: ($c * 100 / ($w * $n))}'
 }
 
 # Prints "self% total% name" rows from folded stacks, largest total first.
@@ -488,10 +496,16 @@ bench;main;<impl X for Y>::run;[unknown] 1'
   { load_line "c" "$t/d0.json"; load_line "c" "$t/d4.json"; } >"$t/d.jsonl"
   expect "dropped iterations" "$(jq -sc "${JQ_LIB}summarize | .dropped_iterations" "$t/d.jsonl")" '{"median":2,"min":0,"max":4}'
   expect "dropped iterations absent" "$(jq -c '.dropped_iterations' <<<"$k")" '{"median":null,"min":null,"max":null}'
-  lu() { printf '%s' "$1" | jq -c "${JQ_LIB}load_usage | [.server_cpu_percent.median, .server_max_rss_kib.median, .k6_host_cpu_percent.median]"; }
-  lr() { printf '[{"summary":{"scenario":"%s","duration_seconds":30},"server":{"cpu_s":30,"max_rss_kib":10},"k6_host":{"nproc":4,"cpu_percent":40}},{"summary":{"scenario":"%s","duration_seconds":30},"server":{"cpu_s":45,"max_rss_kib":30},"k6_host":{"nproc":4,"cpu_percent":60}}]' "$1" "$1"; }
-  expect "load usage" "$(lu "$(lr ingest)")" '[125,20,50]'
-  expect "load usage for query has no server cpu" "$(lu "$(lr query)")" '[null,20,50]'
+  printf 'usage_usec 30000000\nuser_usec 1\n' >"$t/k6a.stat"
+  expect "k6 cpu" "$(k6_cpu "$t/k6a.stat" 30 4)" '{"cpu_s":30,"cpu_percent":25}'
+  printf 'user_usec 1\nsystem_usec 2\n' >"$t/k6b.stat"
+  if k6_cpu "$t/k6b.stat" 30 4 >/dev/null 2>&1; then echo "check failed: k6 cpu without usage_usec must fail" >&2; fail=1; fi
+  if k6_cpu "$t/none.stat" 30 4 >/dev/null 2>&1; then echo "check failed: k6 cpu without a stat file must fail" >&2; fail=1; fi
+  expect "load line k6" "$(load_line c "$t/q1.json" null '{"nproc":4,"cpu_percent":40}' '{"cpu_s":3,"cpu_percent":10}' | jq -c '[.k6, .k6_host.cpu_percent]')" '[{"cpu_s":3,"cpu_percent":10},40]'
+  lu() { printf '%s' "$1" | jq -c "${JQ_LIB}load_usage | [.server_cpu_percent.median, .server_max_rss_kib.median, .k6_host_cpu_percent.median, .k6_cpu_percent.median]"; }
+  lr() { printf '[{"summary":{"scenario":"%s","duration_seconds":30},"server":{"cpu_s":30,"max_rss_kib":10},"k6":{"cpu_s":6,"cpu_percent":5},"k6_host":{"nproc":4,"cpu_percent":40}},{"summary":{"scenario":"%s","duration_seconds":30},"server":{"cpu_s":45,"max_rss_kib":30},"k6":{"cpu_s":12,"cpu_percent":10},"k6_host":{"nproc":4,"cpu_percent":60}}]' "$1" "$1"; }
+  expect "load usage" "$(lu "$(lr ingest)")" '[125,20,50,7.5]'
+  expect "load usage for query has no server cpu" "$(lu "$(lr query)")" '[null,20,50,7.5]'
   sweep_case() (
     local sw=$t/sweep n
     mkdir -p "$sw"/tinyobserve-run.{dead,live,nopid,noexec,noprobe,nopidread,rmfail,stale,stuck,zlast}
@@ -838,10 +852,11 @@ await_ready() {
 sample_server() {
   remote "cd $run && { $PROC; }" >"$work/proc-$1-$2" || die "cannot sample tinyobserve"
   x sed -n 1p /proc/stat >"$work/cpu-$1-$2"
+  x date +%s.%N >"$work/wall-$1-$2"
 }
 
 run_load() {
-  local i k6_status server k6host
+  local i k6_status server k6host k6wall k6
   x ssh -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes -f -N -M -S "$work/tunnel.sock" \
     -L "127.0.0.1:$TUNNEL_INGEST:127.0.0.1:$REMOTE_INGEST" -L "127.0.0.1:$TUNNEL_API:127.0.0.1:$REMOTE_API" "$HOST" || die "cannot open the tunnel"
   tunnel_open=1
@@ -876,8 +891,10 @@ run_load() {
     sample_server b "$i"
     server=$(server_usage "$work/proc-a-$i" "$work/proc-b-$i") || die "cannot compute the server usage of run $i"
     k6host=$(host_cpu "$work/cpu-a-$i" "$work/cpu-b-$i" "$(nproc)") || die "cannot compute the workstation CPU of run $i"
+    k6wall=$(x jq -nr --rawfile a "$work/wall-a-$i" --rawfile b "$work/wall-b-$i" '($b | rtrimstr("\n") | tonumber) - ($a | rtrimstr("\n") | tonumber)') || die "cannot compute the window of run $i"
+    k6=$(k6_cpu "$work/out-$i/k6-cpu.stat" "$k6wall" "$(nproc)") || die "cannot read the k6 container CPU of run $i"
     stop_server
-    (cd "$work" && load_line "scripts/load.sh $scenario data out-$i" "out-$i/$scenario.json" "$server" "$k6host") >>"$work/runs.jsonl"
+    (cd "$work" && load_line "scripts/load.sh $scenario data out-$i" "out-$i/$scenario.json" "$server" "$k6host" "$k6") >>"$work/runs.jsonl"
   done
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   x jq -n '$ENV | with_entries(select((.key | IN('"$KNOBS"')) and .value != "")) + {START: $start, INGEST_URL: $iu, API_URL: $au}' \

@@ -136,7 +136,7 @@ dataset_exhausted         true when any step ran out of Batches
 ## Known limits
 
 - The servers' 10 s header read timeout can close an idle keep-alive connection between the mixed ingest posts, which are 15 s apart by default. A rare reset then counts as `unexpected`.
-- At high rates the k6 client on the workstation can be the limit instead of tinyobserve. The runner records `dropped_iterations` and the workstation CPU to tell the two apart.
+- At high rates the k6 client on the workstation can be the limit instead of tinyobserve. The runner records `dropped_iterations` and the k6 container's CPU to tell the two apart, with the workstation CPU as context.
 - The `day` dataset can run out before tinyobserve refuses anything. Then `dataset_exhausted` is true and no limit was found.
 
 ## Local smoke check

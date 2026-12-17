@@ -123,14 +123,15 @@ A bench run fails when the tool prints anything other than one result line with 
 | `scenario` | `ingest`, `query` or `mixed` |
 | `dataset_start` | The start passed to the generator |
 | `env` | The scenario settings that were set, plus `START`, `INGEST_URL` and `API_URL`. Tokens are never written. |
-| `runs` | `{command, summary, server, k6_host}` for each run, with the full k6 summary of `load/README.md` |
+| `runs` | `{command, summary, server, k6, k6_host}` for each run, with the full k6 summary of `load/README.md` |
 | `runs[].server` | `{cpu_s, max_rss_kib}` of tinyobserve on oracle2: the CPU seconds (user plus system) over the k6 window, and its peak RSS since it started. The window runs from just before k6 starts to just after it exits, so it includes the k6 container start and its setup. |
-| `runs[].k6_host` | `{nproc, cpu_percent}` of the whole workstation over the same window and k6 init and setup: the busy share of all its CPUs, 0 to 100, with iowait counted as idle. Keep the workstation otherwise idle during load runs, or other work inflates it. |
+| `runs[].k6` | `{cpu_s, cpu_percent}` of the k6 container alone, from its own cgroup: the CPU seconds, and `cpu_s * 100 / (wall seconds * nproc)` over the same window, the share of all workstation CPUs, 0 to 100. Read this one to tell whether k6 was the limit (#628). |
+| `runs[].k6_host` | `{nproc, cpu_percent}` of the whole workstation over the same window: the busy share of all its CPUs, 0 to 100, with iowait counted as idle. It is context only, because other work on the workstation inflates it. |
 | `endpoints` | For each endpoint of the summary except `load`: `p50`, `p95` and `p99` latency in milliseconds, and `throughput_per_second`. Each holds the `median`, `min` and `max` over the runs, not floored. Null when the summary has no value. |
 | `highest_sustained_rate` | The same statistics over the runs for `ingest`. Null for other scenarios. |
 | `dropped_iterations` | The statistics over the runs of the arrivals k6 could not start, a run total. 0 for `query`. |
 | `server_cpu_percent` | `ingest` only, null otherwise: the statistics over the runs of `server.cpu_s * 100 / duration_seconds`, where 100 is one vCPU. It slightly overstates the rate, because the window also holds k6 start and setup. |
-| `server_max_rss_kib`, `k6_host_cpu_percent` | The statistics over the runs of `server.max_rss_kib` and `k6_host.cpu_percent`. For `ingest` the RSS and CPU cover all three signals, because the dataset posts logs, metrics and traces. |
+| `server_max_rss_kib`, `k6_cpu_percent`, `k6_host_cpu_percent` | The statistics over the runs of `server.max_rss_kib`, `k6.cpu_percent` and `k6_host.cpu_percent`. For `ingest` the RSS and CPU cover all three signals, because the dataset posts logs, metrics and traces. |
 | `http_probe_ms` | See above, as `median`, `min` and `max` |
 | `network` | A note that every latency includes the tunnel |
 
