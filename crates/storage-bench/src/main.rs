@@ -458,7 +458,30 @@ where
     Ok((samples, items))
 }
 
+/// dataset-gen starts every metrics Point at its `--start`, and the query windows assume the
+/// default one.
+fn check_dataset_start(data: &Path) -> Result<(), Failure> {
+    let file = discover(data, Store::Metrics)?.swap_remove(0);
+    let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
+    let bytes = fs::read(&file).map_err(|e| at(&e))?;
+    let Batch::Metrics(points) = Batch::load(Store::Metrics, &bytes).map_err(|e| at(&e))? else {
+        unreachable!("loaded as metrics")
+    };
+    match points
+        .iter()
+        .map(|point| point.start_time_unix_nano)
+        .find(|start| *start != DATASET_START * NANOS)
+    {
+        Some(start) => Err(at(&format!(
+            "generated with --start {}, the query windows need the default --start {DATASET_START}",
+            start / NANOS
+        ))),
+        None => Ok(()),
+    }
+}
+
 async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failure> {
+    check_dataset_start(&opts.data)?;
     let call = Call::new(&opts.scenario, files, opts.store)?;
     let sqlite = SqliteLogStore::start(&opts.db)
         .map_err(|e| Failure::Io(format!("{}: {e}", opts.db.display())))?;
@@ -608,9 +631,9 @@ mod tests {
         .encode_to_vec()
     }
 
-    fn histogram(k: u64, offset: u64) -> HistogramDataPoint {
+    fn histogram(k: u64, offset: u64, start: u64) -> HistogramDataPoint {
         HistogramDataPoint {
-            start_time_unix_nano: at(0),
+            start_time_unix_nano: at(start),
             time_unix_nano: at(offset),
             count: 2 * k + 4,
             sum: Some((2 * k + 4) as f64 * 0.5),
@@ -636,7 +659,7 @@ mod tests {
     }
 
     // File 0 holds the Points at +5, +15 and +25 seconds, file 1 those at +35, +45 and +55.
-    fn metrics_file(file: u64) -> Vec<u8> {
+    fn metrics_file(file: u64, start: u64) -> Vec<u8> {
         let ks = (file * 3)..(file * 3 + 3);
         let offset = |k: u64| 5 + 10 * k;
         let duration = |service: &str| {
@@ -646,7 +669,7 @@ mod tests {
                     name: "http.server.request.duration".into(),
                     unit: "s".into(),
                     data: Some(metric::Data::Histogram(Histogram {
-                        data_points: ks.clone().map(|k| histogram(k, offset(k))).collect(),
+                        data_points: ks.clone().map(|k| histogram(k, offset(k), start)).collect(),
                         aggregation_temporality: CUMULATIVE,
                     })),
                 }],
@@ -661,7 +684,7 @@ mod tests {
                     data_points: ks
                         .clone()
                         .map(|k| NumberDataPoint {
-                            start_time_unix_nano: at(0),
+                            start_time_unix_nano: at(start),
                             time_unix_nano: at(offset(k)),
                             value: Some(number_data_point::Value::AsDouble((k + 1) as f64 * 10.0)),
                             ..Default::default()
@@ -722,7 +745,7 @@ mod tests {
                     log_file(&[(70, "ban scheduled", 17), (80, "reload done", 9)]),
                 ],
             ),
-            ("metrics", [metrics_file(0), metrics_file(1)]),
+            ("metrics", [metrics_file(0, 0), metrics_file(1, 0)]),
             (
                 "traces",
                 [
@@ -1246,6 +1269,36 @@ mod tests {
         );
         assert!(stdout.is_empty());
         assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("returned nothing")));
+        assert_eq!(exit_status(result, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn a_dataset_with_another_start_is_refused() {
+        let dir = TempDir::new("other-start");
+        let data = dir.0.join("data");
+        fs::create_dir_all(data.join("metrics")).unwrap();
+        fs::create_dir_all(data.join("logs")).unwrap();
+        fs::write(data.join("metrics/000000.pb"), metrics_file(0, 1)).unwrap();
+        let logs = log_file(&[(11, "connection accepted", 9)]);
+        fs::write(data.join("logs/000000.pb"), logs).unwrap();
+        let db = dir.0.join("db");
+        execute(ingest_args("logs", &data, &db, "1")).unwrap();
+        let mut stdout = Vec::new();
+        let result = run(
+            query_args(
+                "logs",
+                "text-search",
+                &data,
+                &db.join("run-1"),
+                &["--runs", "1"],
+            )
+            .into_iter(),
+            &mut stdout,
+        );
+        assert!(stdout.is_empty());
+        assert!(
+            matches!(&result, Err(Failure::Io(m)) if m.contains("--start 1796860801") && m.contains("1796860800"))
+        );
         assert_eq!(exit_status(result, &mut Vec::new()), 1);
     }
 
