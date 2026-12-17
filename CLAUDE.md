@@ -20,6 +20,7 @@ cargo clippy -p tinyobserve --features fault-injection --all-targets --locked --
 cargo test -p tinyobserve --features fault-injection --locked --test ingest --test alerting
 cargo build -p tinyobserve --release --features fault-injection --locked
 docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 scripts/*.sh
+scripts/oracle2.sh check
 docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 scripts/coverage.sh
 scripts/e2e.sh up --build --exit-code-from playwright
@@ -27,7 +28,7 @@ scripts/e2e.sh up --build --exit-code-from playwright
 
 `scripts/ui-bundle.sh` builds crates/telemetry-ui/build in the Node image pinned in the Dockerfile and needs only Docker. The `check` and `coverage` jobs set `TINYOBSERVE_REQUIRE_UI=1`, so a missing bundle fails them instead of embedding the placeholder (ADR 0033). Without the bundle, local coverage falls below the floor.
 
-The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing.
+The two `docker run` lines run the shellcheck job and lint the workflows in their upstream images, so neither tool needs installing. `scripts/oracle2.sh check` is the rest of the shellcheck job: it tests the oracle2 runner on inline fixtures, needs bash and jq, and never reaches oracle2.
 
 The `coverage` job fails when workspace line coverage drops below `floor` in scripts/coverage.sh, and prints both values. The floor only goes up: when coverage rises, raise it to the highest half percent at or below the measured value (97.6% gives 97.5), never to the measured value itself, and never lower it to let a change pass. One-time local setup: `rustup component add llvm-tools` and `cargo install --locked cargo-llvm-cov@0.9.0`; the script also needs `jq`.
 
