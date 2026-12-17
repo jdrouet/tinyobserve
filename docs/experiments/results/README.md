@@ -1,0 +1,125 @@
+# Measurement results
+
+Each file here is the output of one `scripts/oracle2.sh` invocation: a storage benchmark (ADR 0047) or a load scenario (ADR 0048) measured on oracle2. ADR 0049 records the design.
+
+## Layout and citing
+
+```
+docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
+```
+
+- `<sha12>` is the first 12 characters of the measured commit.
+- `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
+- `<size>` is `small` or `day`. `<mode>` is `cold` or `warm`.
+
+A round report cites a result by its path and by its `commit` field, the full 40-character SHA of the measured commit. `runner_commit` is the commit of the runner checkout, which supplies the k6 scripts and the runner itself.
+
+## Rules
+
+- Commit only files that `scripts/oracle2.sh` wrote from a run on oracle2.
+- Never commit smoke or validation numbers. Pass `--out` with a path outside this directory for such runs.
+- Never edit a result by hand. Run the measurement again instead. The runner refuses to overwrite an existing result.
+- The host is recorded by its alias, `oracle2`, with its CPU model, core count, memory and kernel version. No host name is recorded.
+- The runner pauses the `boinc` container during a run and resumes it in cleanup (maintainer decision 2026-12-17, #610). `otelcol-contrib` and `crowdsec` keep running, as on oracle1, and the result records their state.
+
+## Running the runner
+
+Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq` and `curl`. The measured commit must exist in the local checkout.
+
+```
+scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
+scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
+scripts/oracle2.sh check
+```
+
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation on inline fixtures and needs neither ssh nor Docker.
+
+On success, stdout ends with the path of the result and the line `oracle2 clean`. Progress goes to stderr.
+
+| Exit | Meaning |
+|---|---|
+| 0 | The result was published and oracle2 was reported clean. |
+| 1 | A build, a run, the lock connection or the publish failed, or oracle2 was not reported clean. No result is published. |
+| 2 | Usage error, a commit that is not in the local checkout, a `load/` or `scripts/load.sh` with uncommitted changes, or an output file that already exists. |
+| 3 | oracle2 is busy or the preflight refused the run. Nothing on oracle2 was changed. |
+
+The preflight refuses a run while the 1-minute load average on oracle2 is above 0.5, while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. Back-to-back runs may need a short wait. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
+
+The runner builds the commit in Docker on the workstation from a clean export, so uncommitted changes in the working tree do not affect a result. For `load`, the k6 scripts come from the runner checkout, so one instrument compares commits.
+
+## Cold and warm
+
+A cold sample starts after the page cache of oracle2 was dropped. A warm run never drops it. The first warm run sees whatever the cache holds after the copy to oracle2.
+
+| Kind | Cold | Warm |
+|---|---|---|
+| bench `ingest` | N fresh processes, each with one sample, with a cache drop before each | The same without the drop |
+| bench query | N fresh processes after a cache drop, each with one sample and no warm-up | One invocation with N samples after one warm-up call |
+| load | A cache drop before each run, and a fresh tinyobserve with an empty store for each run | The same without the drop |
+
+A warm bench query therefore has one entry in `runs`, and that entry holds all N samples. Every other result has one entry per run.
+
+For a load `query`, setup loads the dataset into the store again for each run, so cold and warm differ little.
+
+## Where the data lives
+
+The bench dataset is generated on the workstation and copied to oracle2 with the binary. It uses the default seed and start of ADR 0046.
+
+The load dataset is generated on the workstation with a start of 24 hours before the run, and stays there, because k6 reads it there. It is not copied. The start is recorded as `dataset_start`.
+
+## Load latency includes the network
+
+k6 runs on the workstation and reaches tinyobserve through an SSH tunnel. The tunnel ends are `127.0.0.1:24318` (ingest) and `127.0.0.1:28080` (API) on the workstation. On oracle2, tinyobserve listens on `127.0.0.1:34318` and `127.0.0.1:38080`, because other services use the usual ports.
+
+Every latency in a load result includes the tunnel. `http_probe_ms` measures it for scale: five authenticated `POST /api/dashboards` requests through the tunnel against an idle tinyobserve, with connection setup and server handling included, in milliseconds. The runner uses the same request to decide that tinyobserve is ready.
+
+## Fields common to all results
+
+| Field | Meaning |
+|---|---|
+| `kind` | `bench` or `load` |
+| `size`, `mode` | The options of the invocation |
+| `commit` | The measured commit, 40 characters |
+| `runner_commit` | HEAD of the runner checkout |
+| `invocation` | The command line of the runner |
+| `host` | `name` (`oracle2`), `cpu`, `nproc`, `mem_total_kib`, `kernel` |
+| `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start` and `processes_at_start` from the check right before the first measured run |
+| `started_at`, `finished_at` | UTC, around the measured runs |
+| `runs` | One entry per invocation of the tool |
+
+## Bench fields
+
+| Field | Meaning |
+|---|---|
+| `store`, `scenario` | As in `crates/storage-bench/README.md` |
+| `seed`, `dataset_start` | Always 1, and the default start of the generator |
+| `setup_command` | The untimed ingest that built the store a query reads, or null for `ingest` |
+| `runs` | `{command, samples, items}` for each invocation |
+| `unit` | `ns` |
+| `median`, `min`, `max` | Over all samples. An even count takes the lower middle value plus half the gap, floored to an integer. Null if any sample is null. |
+| `samples` | All samples, in run order |
+| `items` | Items per call, from the first invocation |
+| `items_per_second` | `items` divided by the median, for `ingest`. Null otherwise. |
+
+A bench run fails when the tool prints anything other than one result line with the expected commit and sample count. A query that reaches its deadline makes the run fail and no result is written.
+
+## Load fields
+
+| Field | Meaning |
+|---|---|
+| `scenario` | `ingest`, `query` or `mixed` |
+| `dataset_start` | The start passed to the generator |
+| `env` | The scenario settings that were set, plus `START`, `INGEST_URL` and `API_URL`. Tokens are never written. |
+| `runs` | `{command, summary}` for each run, with the full k6 summary of `load/README.md` |
+| `endpoints` | For each endpoint of the summary except `load`: `p50`, `p95` and `p99` latency in milliseconds, and `throughput_per_second`. Each holds the `median`, `min` and `max` over the runs, not floored. Null when the summary has no value. |
+| `highest_sustained_rate` | The same statistics over the runs for `ingest`. Null for other scenarios. |
+| `http_probe_ms` | See above, as `median`, `min` and `max` |
+| `network` | A note that every latency includes the tunnel |
+
+A load run fails when k6 exits non-zero, leaves no summary, or leaves a summary with `passed` false.
+
+## When oracle2 is not clean
+
+After every run, a supervisor on oracle2 stops the run's processes, deletes its run directory and checks that no `tinyobserve` process or run directory remains. It reports `clean`, `aborted` (the run did not finish) or `NOT clean`. The runner publishes a result only on `clean`. On `NOT clean` it exits 1 and publishes nothing. The next run is refused until the leftover process or directory is gone, so inspect oracle2 over ssh and stop it.
+
+If the workstation is killed with SIGKILL, oracle2 is still cleaned, but the local work directory (under `TMPDIR`, or `/var/tmp`) and an SSH tunnel master may remain on the workstation. Remove them by hand.
