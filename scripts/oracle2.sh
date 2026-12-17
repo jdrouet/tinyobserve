@@ -340,11 +340,14 @@ run_check() {
   expect "published" "$(final_status 0 1 clean 0 "")" 0
   expect "finished but aborted" "$(final_status 0 1 aborted 0 "")" 1
   expect "interrupted" "$(final_status 130 1 aborted 0 "")" 130
-  tick() { SECONDS=$((SECONDS + $1)); }
+  tick() { SECONDS=$((${SECONDS:-0} + $1)); }
   settle_case() (
     local timeout=$1 cost=$2 late=$3 loads
     shift 3
     loads=("$@")
+    # Unset SECONDS so only tick moves the fixture clock; tick 0 restarts it as a plain 0.
+    unset SECONDS
+    tick 0
     rm -rf "$t/settle" && mkdir "$t/settle"
     # shellcheck disable=SC2329
     remote() {
@@ -359,10 +362,10 @@ run_check() {
   )
   a=0
   settle_case 300 0 0 0.9 0.3 || a=$?
-  expect "settle after one poll" "$a $(jq '.settle_wait_s | . == 10 or . == 11' "$t/settle/start.json")" "0 true"
+  expect "settle after one poll" "$a $(jq '.settle_wait_s == 10' "$t/settle/start.json")" "0 true"
   a=0
   settle_case 25 0 0 0.8 0.9 || a=$?
-  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 2[56] s' "$t/settle/err")" "3 1"
+  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 25 s' "$t/settle/err")" "3 1"
   a=0
   settle_case 300 0 0 "" || a=$?
   expect "settle empty load" "$a $(grep -c 'cannot read the load' "$t/settle/err")" "1 1"
