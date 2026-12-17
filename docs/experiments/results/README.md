@@ -36,7 +36,7 @@ scripts/oracle2.sh check
 
 `--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 
-On success, stdout ends with the path of the result and the line `oracle2 clean`. Progress goes to stderr.
+On success, stdout ends with the path of the result (a `--profile` run prints the `.folded` and `.txt` paths) and the line `oracle2 clean`. Progress goes to stderr.
 
 | Exit | Meaning |
 |---|---|

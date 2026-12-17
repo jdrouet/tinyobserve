@@ -175,7 +175,7 @@ PERF='sudo -n perf record -e cpu-clock -F 99 --call-graph dwarf --no-buildid-cac
 FOLD='function emit() { if (have) { s = comm; for (i = n; i >= 1; i--) s = s ";" fr[i]; cnt[s]++ } have = 0; n = 0 }
 /^[ \t]*$/ { emit(); next }
 /^\t/ { f = $0; if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", f)) f = "[unknown]"; gsub(/;/, ":", f); fr[++n] = f; next }
-{ emit(); comm = $0; gsub(/^[ \t]+|[ \t]+$/, "", comm); have = 1 }
+{ emit(); comm = $0; gsub(/^[ \t]+|[ \t]+$/, "", comm); gsub(/;/, ":", comm); have = 1 }
 END { emit(); for (s in cnt) print s, cnt[s] }'
 
 # Reads folded lines and prints "self% total%  name" for each function at or above 0.5%; a frame counts once per stack for total.
@@ -455,8 +455,9 @@ run_check() {
   a=0
   settle_case 300 4 0 0.9 0.3 || a=$?
   expect "settle wait taken at the probe start" "$a $(jq '.settle_wait_s == 14' "$t/settle/start.json")" "0 true"
-  printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n' >"$t/perf.txt"
-  expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'bench;main;<[u8: 32] as X>::f;leaf_a 2
+  printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n\na;b \n\t55 leaf_a\n' >"$t/perf.txt"
+  expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'a:b;leaf_a 1
+bench;main;<[u8: 32] as X>::f;leaf_a 2
 bench;main;<impl X for Y>::run;[unknown] 1'
   printf 'c;a;b 3\nc;a 1\nc;b;b 1\n' >"$t/shares.folded"
   expect "shares" "$(shares "$t/shares.folded")" '  0.0% 100.0% c
@@ -759,7 +760,7 @@ profile_report() {
   for ((n = 1; n <= profiled; n++)); do
     wrapped "sh -c \"sudo -n timeout 900 perf script -i perf-$n.data -F comm,ip,sym >>perf.txt; exit\"" || die "perf script failed for run $n"
   done
-  remote "cd $run && awk '$FOLD' perf.txt" >"$work/profile.raw" || die "cannot fold the profile"
+  wrapped "awk '$FOLD' perf.txt" >"$work/profile.raw" || die "cannot fold the profile"
   x env LC_ALL=C sort "$work/profile.raw" >"$work/profile.folded"
   [ -s "$work/profile.folded" ] || die "the profile has no samples"
   samples=$(x awk '{ s += $NF } END { print s + 0 }' "$work/profile.folded")
@@ -947,7 +948,7 @@ elif [[ $out != /* ]]; then
   out=$orig/$out
 fi
 targets=("$out")
-if [ -n "$profile" ]; then targets=("$out.folded" "$out.txt"); release_wait=960; fi
+if [ -n "$profile" ]; then targets=("$out.folded" "$out.txt"); release_wait=1000; fi
 for f in "${targets[@]}"; do
   if [ -e "$f" ] || [ -L "$f" ]; then die "$f exists: delete it or pass --out" 2; fi
 done
