@@ -48,10 +48,9 @@ scan() {
     case $? in 0) alive="$alive $p" ;; 2) bad=1 ;; esac
   done
 }
-cstate() { sudo -n docker inspect -f "{{.State.Status}}" "$1" </dev/null 2>/dev/null; }
 unpause() {
   [ -n "$paused" ] || return 0
-  if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(cstate "$paused")" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
+  if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(sudo -n docker inspect -f "{{.State.Status}}" "$paused" </dev/null 2>/dev/null)" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
 }
 end() {
   rc=$?
@@ -103,7 +102,6 @@ trap end EXIT
 trap "pending=143" TERM
 trap "pending=130" INT
 b=$(sudo -n docker ps -a --no-trunc --filter "name=^/?boinc\$" --format "{{.ID}} {{.State}}" </dev/null) || refuse "boinc state probe failed"
-[ "$(printf "%s\n" "$b" | grep -c .)" -le 1 ] || refuse "more than one boinc container"
 cid=${b% *} st=${b#* }
 case $st in
   running) setsid -w sudo -n docker pause "$cid" </dev/null >/dev/null 2>&1 && paused=$cid || refuse "boinc could not be paused"; st=paused ;;
