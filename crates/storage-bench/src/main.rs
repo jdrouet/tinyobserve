@@ -458,9 +458,36 @@ where
     Ok((samples, items))
 }
 
-async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failure> {
+/// dataset-gen starts every metrics Point at its `--start`, and the query windows assume the
+/// default one.
+fn check_dataset_start(data: &Path) -> Result<(), Failure> {
+    let file = discover(data, Store::Metrics)?.swap_remove(0);
+    let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
+    let bytes = fs::read(&file).map_err(|e| at(&e))?;
+    let Batch::Metrics(points) = Batch::load(Store::Metrics, &bytes).map_err(|e| at(&e))? else {
+        unreachable!("loaded as metrics")
+    };
+    match points
+        .iter()
+        .map(|point| point.start_time_unix_nano)
+        .find(|start| *start != DATASET_START * NANOS)
+    {
+        Some(start) => Err(at(&format!(
+            "generated with --start {}, the query windows need the default --start {DATASET_START}",
+            start / NANOS
+        ))),
+        None => Ok(()),
+    }
+}
+
+async fn query(
+    opts: &Opts,
+    files: &[PathBuf],
+    deadline: Duration,
+) -> Result<(Vec<u64>, u64), Failure> {
+    check_dataset_start(&opts.data)?;
     let call = Call::new(&opts.scenario, files, opts.store)?;
-    let sqlite = SqliteLogStore::start(&opts.db)
+    let sqlite = SqliteLogStore::start_with(&opts.db, deadline)
         .map_err(|e| Failure::Io(format!("{}: {e}", opts.db.display())))?;
     let (samples, items) = measure(opts.runs, opts.warmup, || {
         let call = call.clone();
@@ -481,7 +508,11 @@ async fn query(opts: &Opts, files: &[PathBuf]) -> Result<(Vec<u64>, u64), Failur
     Ok((samples, items))
 }
 
-fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<(), Failure> {
+fn run(
+    args: impl Iterator<Item = String>,
+    stdout: &mut impl Write,
+    deadline: Duration,
+) -> Result<(), Failure> {
     let opts = parse(args).map_err(Failure::Usage)?;
     let ingesting = opts.scenario == "ingest";
     if !ingesting && !opts.db.is_dir() {
@@ -496,7 +527,7 @@ fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<()
         let dirs = claim(&opts.db, opts.runs)?;
         runtime.block_on(ingest(opts.store, &files, &dirs))?
     } else {
-        runtime.block_on(query(&opts, &files))?
+        runtime.block_on(query(&opts, &files, deadline))?
     };
     writeln!(stdout, "{}", report(&opts, &samples, items))?;
     Ok(())
@@ -517,7 +548,11 @@ fn exit_status(result: Result<(), Failure>, stderr: &mut impl Write) -> u8 {
 }
 
 fn main() -> ExitCode {
-    let result = run(std::env::args().skip(1), &mut std::io::stdout());
+    let result = run(
+        std::env::args().skip(1),
+        &mut std::io::stdout(),
+        tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE,
+    );
     ExitCode::from(exit_status(result, &mut std::io::stderr()))
 }
 
@@ -535,6 +570,7 @@ mod tests {
     };
 
     use super::*;
+    use tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE;
 
     const START: u64 = 1_796_860_800;
     const NANOS: u64 = 1_000_000_000;
@@ -608,9 +644,9 @@ mod tests {
         .encode_to_vec()
     }
 
-    fn histogram(k: u64, offset: u64) -> HistogramDataPoint {
+    fn histogram(k: u64, offset: u64, start: u64) -> HistogramDataPoint {
         HistogramDataPoint {
-            start_time_unix_nano: at(0),
+            start_time_unix_nano: at(start),
             time_unix_nano: at(offset),
             count: 2 * k + 4,
             sum: Some((2 * k + 4) as f64 * 0.5),
@@ -636,7 +672,7 @@ mod tests {
     }
 
     // File 0 holds the Points at +5, +15 and +25 seconds, file 1 those at +35, +45 and +55.
-    fn metrics_file(file: u64) -> Vec<u8> {
+    fn metrics_file(file: u64, start: u64) -> Vec<u8> {
         let ks = (file * 3)..(file * 3 + 3);
         let offset = |k: u64| 5 + 10 * k;
         let duration = |service: &str| {
@@ -646,7 +682,7 @@ mod tests {
                     name: "http.server.request.duration".into(),
                     unit: "s".into(),
                     data: Some(metric::Data::Histogram(Histogram {
-                        data_points: ks.clone().map(|k| histogram(k, offset(k))).collect(),
+                        data_points: ks.clone().map(|k| histogram(k, offset(k), start)).collect(),
                         aggregation_temporality: CUMULATIVE,
                     })),
                 }],
@@ -661,7 +697,7 @@ mod tests {
                     data_points: ks
                         .clone()
                         .map(|k| NumberDataPoint {
-                            start_time_unix_nano: at(0),
+                            start_time_unix_nano: at(start),
                             time_unix_nano: at(offset(k)),
                             value: Some(number_data_point::Value::AsDouble((k + 1) as f64 * 10.0)),
                             ..Default::default()
@@ -722,7 +758,7 @@ mod tests {
                     log_file(&[(70, "ban scheduled", 17), (80, "reload done", 9)]),
                 ],
             ),
-            ("metrics", [metrics_file(0), metrics_file(1)]),
+            ("metrics", [metrics_file(0, 0), metrics_file(1, 0)]),
             (
                 "traces",
                 [
@@ -761,7 +797,7 @@ mod tests {
 
     fn execute(list: Vec<String>) -> Result<serde_json::Value, Failure> {
         let mut stdout = Vec::new();
-        run(list.into_iter(), &mut stdout)?;
+        run(list.into_iter(), &mut stdout, STATEMENT_DEADLINE)?;
         let text = String::from_utf8(stdout).unwrap();
         assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
         Ok(serde_json::from_str(&text).unwrap())
@@ -1243,10 +1279,77 @@ mod tests {
         let result = run(
             query_args("metrics", "rate", &data, &db, &["--runs", "1"]).into_iter(),
             &mut stdout,
+            STATEMENT_DEADLINE,
         );
         assert!(stdout.is_empty());
         assert!(matches!(&result, Err(Failure::Io(m)) if m.contains("returned nothing")));
         assert_eq!(exit_status(result, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn a_dataset_with_another_start_is_refused() {
+        let dir = TempDir::new("other-start");
+        let data = dir.0.join("data");
+        fs::create_dir_all(data.join("metrics")).unwrap();
+        fs::create_dir_all(data.join("logs")).unwrap();
+        fs::write(data.join("metrics/000000.pb"), metrics_file(0, 1)).unwrap();
+        let logs = log_file(&[(11, "connection accepted", 9)]);
+        fs::write(data.join("logs/000000.pb"), logs).unwrap();
+        let db = dir.0.join("db");
+        execute(ingest_args("logs", &data, &db, "1")).unwrap();
+        let mut stdout = Vec::new();
+        let result = run(
+            query_args(
+                "logs",
+                "text-search",
+                &data,
+                &db.join("run-1"),
+                &["--runs", "1"],
+            )
+            .into_iter(),
+            &mut stdout,
+            STATEMENT_DEADLINE,
+        );
+        assert!(stdout.is_empty());
+        assert!(
+            matches!(&result, Err(Failure::Io(m)) if m.contains("--start 1796860801") && m.contains("1796860800"))
+        );
+        assert_eq!(exit_status(result, &mut Vec::new()), 1);
+    }
+
+    #[test]
+    fn a_query_past_the_deadline_prints_no_json_and_exits_1() {
+        let dir = TempDir::new("deadline");
+        let data = dir.0.join("data");
+        fs::create_dir_all(data.join("metrics")).unwrap();
+        fs::create_dir_all(data.join("logs")).unwrap();
+        fs::write(data.join("metrics/000000.pb"), metrics_file(0, 0)).unwrap();
+        let bodies: Vec<String> = (0..5000).map(|n| format!("record {n}")).collect();
+        let records: Vec<(u64, &str, i32)> = bodies.iter().map(|b| (10, b.as_str(), 9)).collect();
+        fs::write(data.join("logs/000000.pb"), log_file(&records)).unwrap();
+        let db = dir.0.join("db");
+        execute(ingest_args("logs", &data, &db, "1")).unwrap();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        // A zero deadline interrupts any statement past SQLite's first progress check.
+        let result = run(
+            query_args(
+                "logs",
+                "severity-counts",
+                &data,
+                &db.join("run-1"),
+                &["--runs", "1", "--warmup", "0"],
+            )
+            .into_iter(),
+            &mut stdout,
+            Duration::ZERO,
+        );
+        let status = exit_status(result, &mut stderr);
+        assert_eq!(status, 1);
+        assert!(stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(stderr).unwrap(),
+            "logs severity-counts: storage read timed out\n"
+        );
     }
 
     #[test]
