@@ -26,7 +26,7 @@ usage() {
 }
 
 scenario="${1:-}"
-args=(--rm --network host --user "$(id -u):$(id -g)" -e "SCENARIO=$scenario")
+args=(--rm --network host --cgroupns private --user "$(id -u):$(id -g)" -e "SCENARIO=$scenario")
 case "$scenario" in
   check) [ "$#" -eq 1 ] || usage ;;
   ingest | query | mixed)

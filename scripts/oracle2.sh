@@ -852,7 +852,7 @@ await_ready() {
 sample_server() {
   remote "cd $run && { $PROC; }" >"$work/proc-$1-$2" || die "cannot sample tinyobserve"
   x sed -n 1p /proc/stat >"$work/cpu-$1-$2"
-  x date +%s.%N >"$work/wall-$1-$2"
+  x cut -d " " -f 1 /proc/uptime >"$work/wall-$1-$2"
 }
 
 run_load() {
