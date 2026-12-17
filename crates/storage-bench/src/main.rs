@@ -1,0 +1,863 @@
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+use tinyobserve_telemetry::{self as telemetry, LogRecord, Point, Span};
+use tinyobserve_telemetry_otlp::{
+    DecodeError, decode, decode_metrics, decode_traces, into_points, into_records, into_spans,
+};
+use tinyobserve_telemetry_sqlite::SqliteLogStore;
+
+const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME \
+                     --data DIR --db DIR --commit SHA [--runs N] [--warmup N]";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Store {
+    Logs,
+    Metrics,
+    Traces,
+}
+
+impl Store {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Metrics => "metrics",
+            Self::Traces => "traces",
+        }
+    }
+
+    fn scenarios(self) -> &'static [&'static str] {
+        match self {
+            Self::Logs => &["ingest", "text-search", "severity-counts"],
+            Self::Metrics => &["ingest", "p95-by-service", "rate", "names"],
+            Self::Traces => &["ingest", "search", "lookup"],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Opts {
+    store: Store,
+    scenario: String,
+    data: PathBuf,
+    db: PathBuf,
+    commit: String,
+    runs: usize,
+    warmup: usize,
+}
+
+#[derive(Debug)]
+enum Failure {
+    Usage(String),
+    Io(String),
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error.to_string())
+    }
+}
+
+fn next_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+fn number(flag: &str, value: &str) -> Result<usize, String> {
+    value
+        .parse()
+        .map_err(|_| format!("{flag} needs a whole number, got {value}"))
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
+    let (mut store, mut scenario, mut data, mut db, mut commit) = (None, None, None, None, None);
+    let (mut runs, mut warmup) = (5, 1);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--store" => {
+                store = Some(match next_value(&mut args, &flag)?.as_str() {
+                    "logs" => Store::Logs,
+                    "metrics" => Store::Metrics,
+                    "traces" => Store::Traces,
+                    other => {
+                        return Err(format!("--store is logs, metrics or traces, got {other}"));
+                    }
+                });
+            }
+            "--scenario" => scenario = Some(next_value(&mut args, &flag)?),
+            "--data" => data = Some(PathBuf::from(next_value(&mut args, &flag)?)),
+            "--db" => db = Some(PathBuf::from(next_value(&mut args, &flag)?)),
+            "--commit" => commit = Some(next_value(&mut args, &flag)?),
+            "--runs" => {
+                runs = number(&flag, &next_value(&mut args, &flag)?)?;
+                if runs == 0 {
+                    return Err("--runs must be at least 1".into());
+                }
+            }
+            "--warmup" => warmup = number(&flag, &next_value(&mut args, &flag)?)?,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    let store = store.ok_or("--store is required")?;
+    let scenario = scenario.ok_or("--scenario is required")?;
+    if !store.scenarios().contains(&scenario.as_str()) {
+        return Err(format!(
+            "{} has no scenario {scenario}, it has {}",
+            store.as_str(),
+            store.scenarios().join(", ")
+        ));
+    }
+    Ok(Opts {
+        store,
+        scenario,
+        data: data.ok_or("--data is required")?,
+        db: db.ok_or("--db is required")?,
+        commit: commit.ok_or("--commit is required")?,
+        runs,
+        warmup,
+    })
+}
+
+/// Median, minimum and maximum; an even count takes the lower of the two middle samples plus half their gap.
+fn stats(samples: &[u64]) -> (u64, u64, u64) {
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let middle = sorted.len() / 2;
+    let median = if sorted.len() % 2 == 1 {
+        sorted[middle]
+    } else {
+        sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2
+    };
+    (median, sorted[0], sorted[sorted.len() - 1])
+}
+
+fn items_per_second(items: u64, median_nanos: u64) -> f64 {
+    items as f64 * 1e9 / median_nanos as f64
+}
+
+fn nanos(duration: Duration) -> Result<u64, Failure> {
+    u64::try_from(duration.as_nanos())
+        .map_err(|_| Failure::Io("a duration overflows u64 nanoseconds".into()))
+}
+
+fn host() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn report(opts: &Opts, samples: &[u64], items: u64) -> serde_json::Value {
+    let (median, min, max) = stats(samples);
+    let throughput = (opts.scenario == "ingest").then(|| items_per_second(items, median));
+    json!({
+        "store": opts.store.as_str(),
+        "scenario": opts.scenario,
+        "runs": opts.runs,
+        "warmup": opts.warmup,
+        "unit": "ns",
+        "median": median,
+        "min": min,
+        "max": max,
+        "samples": samples,
+        "items": items,
+        "items_per_second": throughput,
+        "commit": opts.commit,
+        "host": host(),
+    })
+}
+
+/// Lexical file-name order is time order in the dataset; directory listing order is not defined.
+fn lexical(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    files.sort();
+    files
+}
+
+fn discover(data: &Path, store: Store) -> Result<Vec<PathBuf>, Failure> {
+    let dir = data.join(store.as_str());
+    let at = |e: std::io::Error| Failure::Io(format!("{}: {e}", dir.display()));
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(at)? {
+        let path = entry.map_err(at)?.path();
+        if path.extension().is_some_and(|ext| ext == "pb") {
+            files.push(path);
+        }
+    }
+    if files.is_empty() {
+        return Err(Failure::Io(format!("{}: no .pb files", dir.display())));
+    }
+    Ok(lexical(files))
+}
+
+// Creating each directory without `_all` makes a competing run fail instead of sharing a store.
+fn claim(db: &Path, runs: usize) -> Result<Vec<PathBuf>, Failure> {
+    fs::create_dir_all(db).map_err(|e| Failure::Io(format!("{}: {e}", db.display())))?;
+    let mut claimed = Vec::new();
+    for run in 1..=runs {
+        let dir = db.join(format!("run-{run}"));
+        if let Err(e) = fs::create_dir(&dir) {
+            for made in &claimed {
+                let _ = fs::remove_dir(made);
+            }
+            return Err(match e.kind() {
+                ErrorKind::AlreadyExists => {
+                    Failure::Usage(format!("{} already exists", dir.display()))
+                }
+                _ => Failure::Io(format!("{}: {e}", dir.display())),
+            });
+        }
+        claimed.push(dir);
+    }
+    Ok(claimed)
+}
+
+enum Batch {
+    Logs(Vec<LogRecord>),
+    Metrics(Vec<Point>),
+    Traces(Vec<Span>),
+}
+
+impl Batch {
+    fn load(store: Store, bytes: &[u8]) -> Result<Self, DecodeError> {
+        Ok(match store {
+            Store::Logs => Self::Logs(into_records(decode(bytes, false)?)?),
+            Store::Metrics => Self::Metrics(into_points(decode_metrics(bytes, false)?)?.0),
+            Store::Traces => Self::Traces(into_spans(decode_traces(bytes, false)?)?.0),
+        })
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Logs(items) => items.len(),
+            Self::Metrics(items) => items.len(),
+            Self::Traces(items) => items.len(),
+        }
+    }
+
+    async fn append(self, store: &SqliteLogStore, received: u64) -> Result<(), telemetry::Error> {
+        match self {
+            Self::Logs(items) => telemetry::LogStore::append(store, items, received).await,
+            Self::Metrics(items) => telemetry::MetricStore::append(store, items).await,
+            Self::Traces(items) => telemetry::TraceStore::append(store, items).await,
+        }
+    }
+}
+
+/// One sample per directory: the summed time of the `append` calls of every file, in order.
+async fn ingest(
+    store: Store,
+    files: &[PathBuf],
+    dirs: &[PathBuf],
+) -> Result<(Vec<u64>, u64), Failure> {
+    let (mut samples, mut items) = (Vec::new(), 0);
+    for (index, dir) in dirs.iter().enumerate() {
+        let sqlite = SqliteLogStore::start(dir)
+            .map_err(|e| Failure::Io(format!("{}: {e}", dir.display())))?;
+        let (mut spent, mut count) = (Duration::ZERO, 0);
+        for file in files {
+            let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
+            let bytes = fs::read(file).map_err(|e| at(&e))?;
+            let batch = Batch::load(store, &bytes).map_err(|e| at(&e))?;
+            count += batch.len() as u64;
+            let received = nanos(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default(),
+            )?;
+            let started = Instant::now();
+            batch.append(&sqlite, received).await.map_err(|e| at(&e))?;
+            spent += started.elapsed();
+        }
+        let sample = nanos(spent)?;
+        eprintln!(
+            "run {}/{}: {sample} ns for {count} items",
+            index + 1,
+            dirs.len()
+        );
+        samples.push(sample);
+        items = count;
+    }
+    Ok((samples, items))
+}
+
+fn run(args: impl Iterator<Item = String>, stdout: &mut impl Write) -> Result<(), Failure> {
+    let opts = parse(args).map_err(Failure::Usage)?;
+    if opts.scenario != "ingest" {
+        return Err(Failure::Usage("not implemented".into()));
+    }
+    let files = discover(&opts.data, opts.store)?;
+    let dirs = claim(&opts.db, opts.runs)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    let (samples, items) = runtime.block_on(ingest(opts.store, &files, &dirs))?;
+    writeln!(stdout, "{}", report(&opts, &samples, items))?;
+    Ok(())
+}
+
+fn exit_status(result: Result<(), Failure>, stderr: &mut impl Write) -> u8 {
+    match result {
+        Ok(()) => 0,
+        Err(Failure::Usage(message)) => {
+            let _ = writeln!(stderr, "{message}\n{USAGE}");
+            2
+        }
+        Err(Failure::Io(message)) => {
+            let _ = writeln!(stderr, "{message}");
+            1
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let result = run(std::env::args().skip(1), &mut std::io::stdout());
+    ExitCode::from(exit_status(result, &mut std::io::stderr()))
+}
+
+#[cfg(test)]
+mod tests {
+    use prost::Message;
+    use tinyobserve_telemetry::{
+        Aggregation, LogStore, MetricQuery, MetricStore, Query, TraceQuery, TraceStore,
+    };
+    use tinyobserve_telemetry_otlp::{
+        AnyValue, ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest,
+        Histogram, HistogramDataPoint, InstrumentationScope, KeyValue, Metric, NumberDataPoint,
+        Resource, ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics,
+        ScopeSpans, Sum, any_value, metric, number_data_point,
+    };
+
+    use super::*;
+
+    const START: u64 = 1_796_860_800;
+    const NANOS: u64 = 1_000_000_000;
+    const CUMULATIVE: i32 = 2;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(test: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("storage-bench-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn args(list: &[&str]) -> std::vec::IntoIter<String> {
+        list.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    fn string(value: &str) -> Option<AnyValue> {
+        Some(AnyValue {
+            value: Some(any_value::Value::StringValue(value.into())),
+        })
+    }
+
+    fn resource() -> Option<Resource> {
+        Some(Resource {
+            attributes: vec![KeyValue {
+                key: "service.name".into(),
+                value: string("svc-a"),
+            }],
+        })
+    }
+
+    fn at(offset: u64) -> u64 {
+        (START + offset) * NANOS
+    }
+
+    fn log_file(records: &[(u64, &str, i32)]) -> Vec<u8> {
+        let log_records = records
+            .iter()
+            .map(
+                |(offset, body, severity)| tinyobserve_telemetry_otlp::LogRecord {
+                    time_unix_nano: at(*offset),
+                    observed_time_unix_nano: at(*offset),
+                    severity_number: *severity,
+                    body: string(body),
+                    ..Default::default()
+                },
+            )
+            .collect();
+        ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                resource: resource(),
+                scope_logs: vec![ScopeLogs {
+                    scope: Some(InstrumentationScope::default()),
+                    log_records,
+                }],
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    fn histogram(k: u64, offset: u64) -> HistogramDataPoint {
+        HistogramDataPoint {
+            start_time_unix_nano: at(0),
+            time_unix_nano: at(offset),
+            count: 2 * k + 4,
+            sum: Some((2 * k + 4) as f64 * 0.5),
+            bucket_counts: vec![k + 1, k + 2, 1],
+            explicit_bounds: vec![0.1, 1.0],
+            ..Default::default()
+        }
+    }
+
+    fn metrics_resource(service: &str, metrics: Vec<Metric>) -> ResourceMetrics {
+        ResourceMetrics {
+            resource: Some(Resource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: string(service),
+                }],
+            }),
+            scope_metrics: vec![ScopeMetrics {
+                scope: Some(InstrumentationScope::default()),
+                metrics,
+            }],
+        }
+    }
+
+    // File 0 holds the Points at +5, +15 and +25 seconds, file 1 those at +35, +45 and +55.
+    fn metrics_file(file: u64) -> Vec<u8> {
+        let ks = (file * 3)..(file * 3 + 3);
+        let offset = |k: u64| 5 + 10 * k;
+        let duration = |service: &str| {
+            metrics_resource(
+                service,
+                vec![Metric {
+                    name: "http.server.request.duration".into(),
+                    unit: "s".into(),
+                    data: Some(metric::Data::Histogram(Histogram {
+                        data_points: ks.clone().map(|k| histogram(k, offset(k))).collect(),
+                        aggregation_temporality: CUMULATIVE,
+                    })),
+                }],
+            )
+        };
+        let mut traefik = metrics_resource(
+            "svc-a",
+            vec![Metric {
+                name: "traefik_00".into(),
+                unit: "1".into(),
+                data: Some(metric::Data::Sum(Sum {
+                    data_points: ks
+                        .clone()
+                        .map(|k| NumberDataPoint {
+                            start_time_unix_nano: at(0),
+                            time_unix_nano: at(offset(k)),
+                            value: Some(number_data_point::Value::AsDouble((k + 1) as f64 * 10.0)),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    aggregation_temporality: CUMULATIVE,
+                    is_monotonic: true,
+                })),
+            }],
+        );
+        let mut svc_a = duration("svc-a");
+        svc_a.scope_metrics[0]
+            .metrics
+            .append(&mut traefik.scope_metrics[0].metrics);
+        ExportMetricsServiceRequest {
+            resource_metrics: vec![svc_a, duration("svc-b")],
+        }
+        .encode_to_vec()
+    }
+
+    fn span(trace: u8, id: u8, parent: Option<u8>, start: u64) -> tinyobserve_telemetry_otlp::Span {
+        tinyobserve_telemetry_otlp::Span {
+            trace_id: vec![trace; 16],
+            span_id: vec![id; 8],
+            parent_span_id: parent.map(|p| vec![p; 8]).unwrap_or_default(),
+            name: format!("op-{id}"),
+            start_time_unix_nano: at(start),
+            end_time_unix_nano: at(start) + NANOS / 2,
+            ..Default::default()
+        }
+    }
+
+    fn traces_file(spans: Vec<tinyobserve_telemetry_otlp::Span>) -> Vec<u8> {
+        ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: resource(),
+                scope_spans: vec![ScopeSpans {
+                    scope: Some(InstrumentationScope::default()),
+                    spans,
+                }],
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    /// Writes 000001.pb before 000000.pb, so creation order is not file-name order.
+    fn dataset(root: &Path) -> PathBuf {
+        let data = root.join("data");
+        let sets = [
+            (
+                "logs",
+                [
+                    log_file(&[
+                        (10, "connection accepted for user", 9),
+                        (20, "session opened", 13),
+                        (30, "port closed", 0),
+                    ]),
+                    log_file(&[(70, "ban scheduled", 17), (80, "reload done", 9)]),
+                ],
+            ),
+            ("metrics", [metrics_file(0), metrics_file(1)]),
+            (
+                "traces",
+                [
+                    traces_file(vec![span(0x11, 1, None, 1), span(0x11, 2, Some(1), 2)]),
+                    traces_file(vec![span(0x22, 3, None, 70)]),
+                ],
+            ),
+        ];
+        for (store, [first, second]) in sets {
+            fs::create_dir_all(data.join(store)).unwrap();
+            fs::write(data.join(store).join("000001.pb"), second).unwrap();
+            fs::write(data.join(store).join("000000.pb"), first).unwrap();
+        }
+        data
+    }
+
+    fn ingest_args(store: &str, data: &Path, db: &Path, runs: &str) -> Vec<String> {
+        [
+            "--store",
+            store,
+            "--scenario",
+            "ingest",
+            "--data",
+            data.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+            "--commit",
+            "abc123",
+            "--runs",
+            runs,
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+    }
+
+    fn execute(list: Vec<String>) -> Result<serde_json::Value, Failure> {
+        let mut stdout = Vec::new();
+        run(list.into_iter(), &mut stdout)?;
+        let text = String::from_utf8(stdout).unwrap();
+        assert_eq!(text.lines().count(), 1, "one JSON line: {text}");
+        Ok(serde_json::from_str(&text).unwrap())
+    }
+
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    async fn read_back(store: &str, dir: &Path) {
+        let sqlite = SqliteLogStore::start(dir).unwrap();
+        let (low, high) = (at(0), at(120));
+        match store {
+            "logs" => {
+                let query = Query {
+                    start_unix_nano: low,
+                    end_unix_nano: high,
+                    service: None,
+                    min_severity_number: None,
+                    attributes: vec![],
+                    text: None,
+                };
+                let page = LogStore::scan(&sqlite, query, 100, None).await.unwrap();
+                assert_eq!(page.records.len(), 5, "{}", dir.display());
+            }
+            "metrics" => {
+                let names = MetricStore::names(&sqlite, low, at(60), 1001)
+                    .await
+                    .unwrap();
+                let seen: Vec<(&str, u64)> =
+                    names.iter().map(|n| (n.name.as_str(), n.series)).collect();
+                assert_eq!(
+                    seen,
+                    [("http.server.request.duration", 2), ("traefik_00", 1)],
+                    "{}",
+                    dir.display()
+                );
+                let query = MetricQuery {
+                    name: "traefik_00".into(),
+                    start_unix_nano: low,
+                    end_unix_nano: at(60),
+                    step_nanos: 30 * NANOS,
+                    attributes: vec![],
+                    by: vec![],
+                    aggregation: Aggregation::Max,
+                };
+                let result = MetricStore::aggregate(&sqlite, query).await.unwrap();
+                assert_eq!(result.groups.len(), 1);
+                assert!(result.groups[0].values.iter().all(Option::is_some));
+                assert_eq!(result.groups[0].values.len(), 2);
+            }
+            _ => {
+                let query = TraceQuery {
+                    start_unix_nano: low,
+                    end_unix_nano: high,
+                    service: None,
+                    operation: None,
+                    min_duration_nanos: None,
+                    attributes: vec![],
+                    errors_only: false,
+                };
+                let page = TraceStore::search_traces(&sqlite, query, 20, None)
+                    .await
+                    .unwrap();
+                assert_eq!(page.traces.len(), 2, "{}", dir.display());
+                assert_eq!(page.traces.iter().map(|t| t.span_count).sum::<u64>(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn stats_of_odd_and_even_samples() {
+        assert_eq!(stats(&[5, 1, 3]), (3, 1, 5));
+        assert_eq!(stats(&[4, 1, 3, 2]), (2, 1, 4));
+        assert_eq!(stats(&[7]), (7, 7, 7));
+    }
+
+    #[test]
+    fn items_per_second_divides_by_the_median() {
+        assert!((items_per_second(1000, 500_000_000) - 2000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn lexical_orders_files_whatever_order_they_were_listed_in() {
+        let listed = ["d/000002.pb", "d/000000.pb", "d/000010.pb", "d/000001.pb"]
+            .map(PathBuf::from)
+            .to_vec();
+        let sorted = ["d/000000.pb", "d/000001.pb", "d/000002.pb", "d/000010.pb"]
+            .map(PathBuf::from)
+            .to_vec();
+        assert_eq!(lexical(listed), sorted);
+    }
+
+    #[test]
+    fn parse_accepts_every_option() {
+        let all = parse(args(&[
+            "--store",
+            "metrics",
+            "--scenario",
+            "rate",
+            "--data",
+            "d",
+            "--db",
+            "b",
+            "--commit",
+            "abc",
+            "--runs",
+            "3",
+            "--warmup",
+            "0",
+        ]));
+        let expected = Opts {
+            store: Store::Metrics,
+            scenario: "rate".into(),
+            data: PathBuf::from("d"),
+            db: PathBuf::from("b"),
+            commit: "abc".into(),
+            runs: 3,
+            warmup: 0,
+        };
+        assert_eq!(all, Ok(expected));
+        let defaults = parse(args(&[
+            "--store",
+            "logs",
+            "--scenario",
+            "ingest",
+            "--data",
+            "d",
+            "--db",
+            "b",
+            "--commit",
+            "abc",
+        ]))
+        .unwrap();
+        assert_eq!((defaults.runs, defaults.warmup), (5, 1));
+        for store in [Store::Logs, Store::Metrics, Store::Traces] {
+            for scenario in store.scenarios() {
+                let list = [
+                    "--store",
+                    store.as_str(),
+                    "--scenario",
+                    scenario,
+                    "--data",
+                    "d",
+                    "--db",
+                    "b",
+                    "--commit",
+                    "abc",
+                ];
+                assert!(parse(args(&list)).is_ok(), "{store:?} {scenario}");
+            }
+        }
+    }
+
+    #[test]
+    fn parse_rejects_bad_arguments() {
+        let full = [
+            "--store",
+            "logs",
+            "--scenario",
+            "ingest",
+            "--data",
+            "d",
+            "--db",
+            "b",
+            "--commit",
+            "c",
+        ];
+        let without = |flag: &str| {
+            let at = full.iter().position(|a| *a == flag).unwrap();
+            let mut list = full.to_vec();
+            list.drain(at..=at + 1);
+            list
+        };
+        let with = |extra: &[&'static str]| [&full[..], extra].concat();
+        let cases: [(Vec<&str>, &str); 10] = [
+            (without("--commit"), "--commit is required"),
+            (without("--data"), "--data is required"),
+            (without("--db"), "--db is required"),
+            (
+                [&without("--store")[..], &["--store", "spans"]].concat(),
+                "--store is logs, metrics or traces",
+            ),
+            (
+                [&without("--scenario")[..], &["--scenario", "rate"]].concat(),
+                "logs has no scenario rate",
+            ),
+            (with(&["--runs", "0"]), "--runs must be at least 1"),
+            (with(&["--runs", "x"]), "--runs needs a whole number"),
+            (with(&["--warmup", "-1"]), "--warmup needs a whole number"),
+            (with(&["--nope"]), "unknown argument --nope"),
+            (with(&["--runs"]), "--runs needs a value"),
+        ];
+        for (list, message) in cases {
+            let error = parse(args(&list)).unwrap_err();
+            assert!(error.starts_with(message), "{list:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn ingest_reports_items_per_store() {
+        let dir = TempDir::new("items");
+        let data = dataset(&dir.0);
+        for (store, items) in [("logs", 5), ("metrics", 18), ("traces", 3)] {
+            let db = dir.0.join(format!("db-{store}"));
+            let report = execute(ingest_args(store, &data, &db, "2")).unwrap();
+            assert_eq!(report["items"], items, "{store}");
+            assert_eq!(report["store"], store);
+            assert_eq!(report["scenario"], "ingest");
+            assert_eq!(
+                (report["runs"].clone(), report["warmup"].clone()),
+                (2.into(), 1.into())
+            );
+            assert_eq!(report["unit"], "ns");
+            assert_eq!(report["commit"], "abc123");
+            assert!(!report["host"].as_str().unwrap().is_empty());
+            let samples = report["samples"].as_array().unwrap();
+            assert_eq!(samples.len(), 2);
+            let (median, min, max) = (
+                report["median"].as_u64().unwrap(),
+                report["min"].as_u64().unwrap(),
+                report["max"].as_u64().unwrap(),
+            );
+            assert!(min <= median && median <= max, "{min} {median} {max}");
+            assert!(report["items_per_second"].as_f64().unwrap() > 0.0);
+            for run in ["run-1", "run-2"] {
+                block_on(read_back(store, &db.join(run)));
+            }
+        }
+    }
+
+    #[test]
+    fn ingest_refuses_an_existing_run_dir() {
+        let dir = TempDir::new("existing");
+        let data = dataset(&dir.0);
+        let db = dir.0.join("db");
+        fs::create_dir_all(db.join("run-1")).unwrap();
+        fs::write(db.join("run-1/keep"), b"x").unwrap();
+        let result = execute(ingest_args("logs", &data, &db, "2"));
+        assert!(matches!(result, Err(Failure::Usage(m)) if m.contains("run-1 already exists")));
+        assert_eq!(fs::read(db.join("run-1/keep")).unwrap(), b"x");
+        assert!(!db.join("run-2").exists());
+    }
+
+    #[test]
+    fn ingest_rolls_back_its_claims() {
+        let dir = TempDir::new("rollback");
+        let data = dataset(&dir.0);
+        let db = dir.0.join("db");
+        fs::create_dir_all(db.join("run-2")).unwrap();
+        let result = execute(ingest_args("logs", &data, &db, "2"));
+        assert!(matches!(result, Err(Failure::Usage(m)) if m.contains("run-2 already exists")));
+        assert!(!db.join("run-1").exists());
+        assert!(db.join("run-2").is_dir());
+    }
+
+    #[test]
+    fn ingest_without_input_files_claims_nothing() {
+        let dir = TempDir::new("no-input");
+        fs::create_dir_all(dir.0.join("data/logs")).unwrap();
+        let db = dir.0.join("db");
+        let result = execute(ingest_args("logs", &dir.0.join("data"), &db, "1"));
+        assert!(matches!(result, Err(Failure::Io(m)) if m.contains("no .pb files")));
+        assert!(!db.exists());
+    }
+
+    #[test]
+    fn query_scenarios_are_not_implemented_yet() {
+        let result = execute(
+            [
+                "--store",
+                "logs",
+                "--scenario",
+                "text-search",
+                "--data",
+                "d",
+                "--db",
+                "b",
+                "--commit",
+                "c",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        assert!(matches!(result, Err(Failure::Usage(m)) if m == "not implemented"));
+    }
+
+    #[test]
+    fn exit_status_maps_failures() {
+        let mut stderr = Vec::new();
+        assert_eq!(exit_status(Ok(()), &mut stderr), 0);
+        assert_eq!(
+            exit_status(Err(Failure::Usage("bad".into())), &mut stderr),
+            2
+        );
+        assert_eq!(exit_status(Err(Failure::Io("disk".into())), &mut stderr), 1);
+        let printed = String::from_utf8(stderr).unwrap();
+        assert!(printed.contains("bad\nusage: tinyobserve-storage-bench"));
+        assert!(printed.contains("disk\n"));
+    }
+}

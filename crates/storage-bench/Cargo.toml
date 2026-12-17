@@ -1,0 +1,21 @@
+[package]
+name = "tinyobserve-storage-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+tinyobserve-telemetry = { workspace = true }
+tinyobserve-telemetry-otlp = { workspace = true }
+tinyobserve-telemetry-sqlite = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+prost = { workspace = true }
+
+[lints]
+workspace = true
