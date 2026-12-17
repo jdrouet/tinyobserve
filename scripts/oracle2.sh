@@ -26,7 +26,7 @@ SSH=(ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15
 # Runs with the lock and the preflight; owns the run directory and cleans it before the lock is released.
 SUPERVISOR=$(
   cat <<'EOF'
-sha=$1 mode=$2 max=$3
+sha=$1 mode=$2
 L=/run/lock/tinyobserve-oracle2.lock
 RUN= ended= bad= alive= finished= paused= pending=
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -48,10 +48,9 @@ scan() {
     case $? in 0) alive="$alive $p" ;; 2) bad=1 ;; esac
   done
 }
-cstate() { sudo -n docker inspect -f "{{.State.Status}}" "$1" </dev/null 2>/dev/null; }
 unpause() {
   [ -n "$paused" ] || return 0
-  if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(cstate "$paused")" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
+  if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(sudo -n docker inspect -f "{{.State.Status}}" "$paused" </dev/null 2>/dev/null)" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
 }
 end() {
   rc=$?
@@ -103,7 +102,6 @@ trap end EXIT
 trap "pending=143" TERM
 trap "pending=130" INT
 b=$(sudo -n docker ps -a --no-trunc --filter "name=^/?boinc\$" --format "{{.ID}} {{.State}}" </dev/null) || refuse "boinc state probe failed"
-[ "$(printf "%s\n" "$b" | grep -c .)" -le 1 ] || refuse "more than one boinc container"
 cid=${b% *} st=${b#* }
 case $st in
   running) setsid -w sudo -n docker pause "$cid" </dev/null >/dev/null 2>&1 && paused=$cid || refuse "boinc could not be paused"; st=paused ;;
@@ -139,7 +137,6 @@ case $svc in
 esac
 [ "$pst" -le 1 ] || why="process probe failed"
 [ "$count" -eq 0 ] || why="$count tinyobserve processes are running"
-awk -v a="$l1" -v m="$max" "BEGIN{exit !(a<=m)}" || why="load $l1 is above $max"
 [ -z "$why" ] || refuse "$why"
 if [ "$mode" = cold ]; then
   sudo -n sh -c "sync && echo 3 > /proc/sys/vm/drop_caches" </dev/null || refuse "cache drop refused"
@@ -206,7 +203,7 @@ BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats
 LOAD_RESULT='. as $runs | '"$COMMON"' + {scenario: $scenario, dataset_start: $dstart, env: $env[0], runs: $runs}
   + summarize + {http_probe_ms: $probe[0], network: "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"}'
 
-work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' tunnel_open='' released='' lock_status=0 run=''
+work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run=''
 
 x() { "$@" 7>&-; }
 log() { echo "oracle2: $*" >&2; }
@@ -218,7 +215,36 @@ usage() {
   echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
+  echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
   exit 2
+}
+
+# Removes the leftovers of runs killed with SIGKILL: only a directory whose owner pid is not running (#633, ADR 0050).
+# Never fails the run; a directory whose tunnel cannot be closed is kept for the next run.
+sweep() {
+  local d p err
+  for d in "${TMPDIR:-/var/tmp}"/tinyobserve-run.*; do
+    [ -f "$d/pid" ] || continue
+    IFS= read -r p <"$d/pid" || continue
+    [[ $p =~ ^[0-9]+$ ]] || continue
+    ! kill -0 "$p" 2>/dev/null || continue
+    if [ -e "$d/tunnel.sock" ]; then
+      if err=$(ssh -S "$d/tunnel.sock" -o LogLevel=ERROR -O check "$HOST" </dev/null 2>&1 >/dev/null); then
+        if ! ssh -S "$d/tunnel.sock" -O exit "$HOST" </dev/null >/dev/null 2>&1; then
+          log "the tunnel of a killed run (pid $p) could not be closed, kept: $d"
+          continue
+        fi
+      elif [[ $err != *"connect($d/tunnel.sock): Connection refused"* && $err != *"connect($d/tunnel.sock): No such file or directory"* ]]; then
+        log "could not check the tunnel of a killed run (pid $p), kept: $d"
+        continue
+      fi
+    fi
+    if rm -rf -- "$d"; then
+      log "removed the work directory and tunnel of a killed run (pid $p): $d"
+    else
+      log "could not remove the work directory of a killed run (pid $p): $d"
+    fi
+  done
 }
 
 # Accepts a k6 run only when it exited 0 and left a summary that passed.
@@ -240,7 +266,8 @@ publish() {
 }
 
 run_check() {
-  local fail=0 k a
+  local fail=0 k a mocks
+  mocks="$(type -t sleep) $(type -t ssh) $(type -t rm)"
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
   expect() { [ "$2" = "$3" ] || { echo "check failed: $1: got $2, want $3" >&2; fail=1; }; }
@@ -304,6 +331,97 @@ run_check() {
   expect "pf services" "$(parse_pf "$t/pf.txt" | jq -c .preflight.services)" '{"otelcol-contrib":"active","crowdsec":""}'
   grep -v '^pf crowdsec=' "$t/pf.txt" >"$t/pf-missing.txt"
   expect "pf without a service state" "$(parse_pf "$t/pf-missing.txt" >/dev/null 2>&1 && echo yes || echo no)" no
+  expect "late refusal, aborted" "$(final_status 3 1 aborted 0 1)" 3
+  expect "late refusal, lost session" "$(final_status 3 1 aborted 255 1)" 1
+  expect "late refusal, NOT clean" "$(final_status 3 1 "NOT clean" 0 1)" 1
+  expect "late refusal, no verdict" "$(final_status 3 1 unknown 0 1)" 1
+  expect "held command exits 3 without a refusal" "$(final_status 3 1 aborted 0 "")" 1
+  expect "refusal before the lock" "$(final_status 3 "" none 0 "")" 3
+  expect "published" "$(final_status 0 1 clean 0 "")" 0
+  expect "finished but aborted" "$(final_status 0 1 aborted 0 "")" 1
+  expect "interrupted" "$(final_status 130 1 aborted 0 "")" 130
+  tick() { SECONDS=$((SECONDS + $1)); }
+  settle_case() (
+    local timeout=$1 cost=$2 late=$3 loads
+    shift 3
+    loads=("$@")
+    rm -rf "$t/settle" && mkdir "$t/settle"
+    # shellcheck disable=SC2329
+    remote() {
+      echo >>"$t/settle/probes"
+      tick "$cost"
+      printf 'load=%s\nservice=inactive\npgrep=1\nprocesses=0\n' "${loads[0]}"
+      [ "${#loads[@]}" -eq 1 ] || loads=("${loads[@]:1}")
+    }
+    # shellcheck disable=SC2329,SC2317
+    sleep() { tick $(($1 + late)); }
+    work=$t/settle settle_timeout=$timeout settle 2>"$t/settle/err"
+  )
+  a=0
+  settle_case 300 0 0 0.9 0.3 || a=$?
+  expect "settle after one poll" "$a $(jq '.settle_wait_s | . == 10 or . == 11' "$t/settle/start.json")" "0 true"
+  a=0
+  settle_case 25 0 0 0.8 0.9 || a=$?
+  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 2[56] s' "$t/settle/err")" "3 1"
+  a=0
+  settle_case 300 0 0 "" || a=$?
+  expect "settle empty load" "$a $(grep -c 'cannot read the load' "$t/settle/err")" "1 1"
+  a=0
+  settle_case 0 0 0 0.9 || a=$?
+  expect "settle timeout 0" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  a=0
+  settle_case 5 8 0 0.9 0.3 || a=$?
+  expect "settle slow probe" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  a=0
+  settle_case 5 0 2 0.9 0.5 || a=$?
+  expect "settle oversleep" "$a $(wc -l <"$t/settle/probes")" "3 1"
+  sweep_case() (
+    local sw=$t/sweep n
+    mkdir -p "$sw"/tinyobserve-run.{dead,live,nopid,noexec,noprobe,nopidread,rmfail,stale,stuck,zlast}
+    sh -c 'exit 0' &
+    wait $!
+    echo $! >"$t/sweep.dead"
+    for n in dead noexec noprobe rmfail stale stuck zlast; do echo $! >"$sw/tinyobserve-run.$n/pid"; done
+    for n in dead noexec noprobe stale stuck; do : >"$sw/tinyobserve-run.$n/tunnel.sock"; done
+    echo $$ >"$sw/tinyobserve-run.live/pid"
+    echo $! >"$sw/tinyobserve-run.nopidread/pid"
+    chmod 000 "$sw/tinyobserve-run.nopidread/pid"
+    # shellcheck disable=SC2329,SC2317
+    ssh() {
+      echo "$*" >>"$t/sweep.ssh"
+      case $* in
+        *stuck*"-O exit"*) return 1 ;;
+        *stale*"-O check"*) echo "Control socket connect($2): Connection refused" >&2 && return 255 ;;
+        *noexec*"-O check"*) echo "/no/helper: No such file or directory" >&2 && return 255 ;;
+        *noprobe*"-O check"*) echo "command-line: bad configuration option" >&2 && return 255 ;;
+      esac
+    }
+    # shellcheck disable=SC2329,SC2317
+    rm() {
+      case $* in *rmfail*) return 1 ;; esac
+      command rm "$@"
+    }
+    TMPDIR=$sw sweep 2>"$t/sweep.err"
+    echo 0 >"$t/sweep.rc"
+  )
+  sweep_case &
+  wait $! || true
+  chmod u+r "$t/sweep/tinyobserve-run.nopidread/pid"
+  dead=$(cat "$t/sweep.dead")
+  kept() {
+    local n
+    for n; do if [ -e "$t/sweep/tinyobserve-run.$n" ]; then printf 1; else printf 0; fi; done
+  }
+  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 3"
+  expect "sweep closes its tunnel once" "$(grep -c "dead/tunnel.sock -O exit" "$t/sweep.ssh")" 1
+  expect "sweep keeps a live and a pid-less run" "$(kept live nopid)" 11
+  expect "sweep keeps a run whose tunnel stays open" "$(kept stuck) $(grep -c 'tunnel of a killed run (pid [0-9]*) could not be closed' "$t/sweep.err")" "1 1"
+  expect "sweep removes a run with a stale socket" "$(grep -c 'stale/tunnel.sock -o LogLevel=ERROR -O check' "$t/sweep.ssh") $(grep -c 'stale/tunnel.sock -O exit' "$t/sweep.ssh")" "1 0"
+  expect "sweep survives a directory it cannot remove" "$(cat "$t/sweep.rc" 2>/dev/null) $(kept rmfail) $(grep -c 'could not remove .*rmfail' "$t/sweep.err")" "0 1 1"
+  expect "sweep keeps a run whose tunnel it cannot probe" "$(kept noprobe noexec) $(grep -c 'could not check the tunnel of a killed run (pid [0-9]*), kept' "$t/sweep.err")" "11 2"
+  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$(id -u)" -eq 0 ]; then echo 00; else echo 10; fi)"
+  expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
+  expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
   case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
@@ -363,6 +481,19 @@ release() {
   log "verdict: $verdict"
 }
 
+# Prints the exit status of a run: a held run that is not clean exits 1, and a refusal at the wait
+# exits 3 only after the supervisor ended successfully with the verdict aborted (ADR 0050).
+final_status() {
+  [ -n "$2" ] || { echo "$1"; return 0; }
+  case $1:$3:$4:$5 in
+    0:clean:*) echo 0 ;;
+    0:*) echo 1 ;;
+    3:aborted:0:1) echo 3 ;;
+    3:*) echo 1 ;;
+    *) echo "$1" ;;
+  esac
+}
+
 on_exit() {
   local status=$?
   set +e
@@ -383,7 +514,7 @@ on_exit() {
   release
   if [ -n "$staged" ]; then rm -f -- "$staged"; fi
   if [ -n "$work" ]; then rm -rf -- "$work"; fi
-  if [ "$status" -eq 0 ] && [ -n "$held" ] && [ "$verdict" != clean ]; then status=1; fi
+  status=$(final_status "$status" "$held" "$verdict" "$lock_status" "$refused")
   exit "$status"
 }
 
@@ -402,7 +533,7 @@ parse_pf() {
 lock_start() {
   mkfifo "$work/lock.in"
   "${SSH[@]}" "$HOST" \
-    "sh -c '$SUPERVISOR' supervisor $sha12 $mode $MAX_LOAD" \
+    "sh -c '$SUPERVISOR' supervisor $sha12 $mode" \
     <"$work/lock.in" >"$work/lock.out" 2>"$work/lock.err" &
   lock_pid=$!
   exec 7>"$work/lock.in"
@@ -447,10 +578,15 @@ lock_start() {
   log "lock held (ssh pid $lock_pid)"
 }
 
-# Waits for the load to settle and checks again that nothing runs, right before the first measured run.
+# Waits, with the lock held, for the load to settle and checks again that nothing runs, right before the first measured run (ADR 0050).
 settle() {
-  local deadline=$((SECONDS + 300)) load service procs pg
-  while [ "$SECONDS" -lt "$deadline" ]; do
+  local begin=$SECONDS waited left load='' service procs pg
+  while :; do
+    waited=$((SECONDS - begin))
+    if [ -n "$load" ] && [ "$waited" -gt "$settle_timeout" ]; then
+      refused=1
+      die "oracle2 refused the run: load $load is above $MAX_LOAD after waiting $waited s" 3
+    fi
     remote "$STATE" >"$work/state" || die "cannot read the state of oracle2"
     load=$(kv load "$work/state")
     service=$(kv service "$work/state")
@@ -458,14 +594,20 @@ settle() {
     pg=$(kv pgrep "$work/state")
     { [ "$pg" = 1 ] && [ "$procs" = 0 ] && { [ "$service" = inactive ] || [ "$service" = failed ]; }; } ||
       die "oracle2 changed since the preflight: service=$service processes=$procs"
+    [[ $load =~ ^[0-9]+([.][0-9]+)?$ ]] || die "cannot read the load of oracle2"
     if x awk -v a="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(a <= m) }'; then
-      x jq -n --argjson l "$load" --arg s "$service" '{loadavg_at_start: $l, service_at_start: $s, processes_at_start: 0}' >"$work/start.json"
+      x jq -n --argjson l "$load" --arg s "$service" --argjson w "$waited" \
+        '{loadavg_at_start: $l, service_at_start: $s, processes_at_start: 0, settle_wait_s: $w}' >"$work/start.json"
       return 0
     fi
+    left=$((settle_timeout - (SECONDS - begin)))
+    if [ "$left" -le 0 ]; then
+      refused=1
+      die "oracle2 refused the run: load $load is above $MAX_LOAD after waiting $((SECONDS - begin)) s" 3
+    fi
     log "load $load is above $MAX_LOAD, waiting"
-    x sleep 10
+    x sleep $((left < 10 ? left : 10))
   done
-  die "oracle2 load did not settle"
 }
 
 set_common() {
@@ -621,6 +763,9 @@ done
 case $mode in cold | warm) ;; *) usage ;; esac
 case $size in small | day) ;; *) usage ;; esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
+settle_timeout=${ORACLE2_SETTLE_TIMEOUT:-300}
+[[ $settle_timeout =~ ^[0-9]{1,9}$ ]] || die "ORACLE2_SETTLE_TIMEOUT must be a whole number of seconds, at most 9 digits" 2
+settle_timeout=$((10#$settle_timeout))
 sha=$(git rev-parse --verify --quiet "$rev^{commit}") || die "commit not found locally: fetch it first" 2
 sha12=${sha:0:12}
 runner=$(git rev-parse HEAD)
@@ -634,6 +779,7 @@ elif [[ $out != /* ]]; then
 fi
 if [ -e "$out" ] || [ -L "$out" ]; then die "$out exists: delete it or pass --out" 2; fi
 
+sweep
 probe=0
 "${SSH[@]}" "$HOST" "flock -n -E 75 $LOCK true" </dev/null || probe=$?
 case $probe in
@@ -642,7 +788,8 @@ case $probe in
   *) die "cannot reach oracle2" ;;
 esac
 
-work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" tinyobserve-run.XXXXXX)
+echo $$ >"$work/pid"
 trap on_exit EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT TERM
