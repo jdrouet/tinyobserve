@@ -266,7 +266,8 @@ publish() {
 }
 
 run_check() {
-  local fail=0 k a mocks
+  local fail=0 k a mocks root=0
+  [ "$(id -u)" -ne 0 ] || root=1
   mocks="$(type -t sleep) $(type -t ssh) $(type -t rm)"
   t=$(mktemp -d)
   trap 'rm -rf "$t"' EXIT
@@ -340,11 +341,14 @@ run_check() {
   expect "published" "$(final_status 0 1 clean 0 "")" 0
   expect "finished but aborted" "$(final_status 0 1 aborted 0 "")" 1
   expect "interrupted" "$(final_status 130 1 aborted 0 "")" 130
-  tick() { SECONDS=$((SECONDS + $1)); }
+  tick() { SECONDS=$((${SECONDS:-0} + $1)); }
   settle_case() (
     local timeout=$1 cost=$2 late=$3 loads
     shift 3
     loads=("$@")
+    # Unset SECONDS so only tick moves the fixture clock; tick 0 restarts it as a plain 0.
+    unset SECONDS
+    tick 0
     rm -rf "$t/settle" && mkdir "$t/settle"
     # shellcheck disable=SC2329
     remote() {
@@ -359,10 +363,10 @@ run_check() {
   )
   a=0
   settle_case 300 0 0 0.9 0.3 || a=$?
-  expect "settle after one poll" "$a $(jq '.settle_wait_s | . == 10 or . == 11' "$t/settle/start.json")" "0 true"
+  expect "settle after one poll" "$a $(jq '.settle_wait_s == 10' "$t/settle/start.json")" "0 true"
   a=0
   settle_case 25 0 0 0.8 0.9 || a=$?
-  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 2[56] s' "$t/settle/err")" "3 1"
+  expect "settle timeout" "$a $(grep -c 'refused the run: load 0.9 is above 0.5 after waiting 25 s' "$t/settle/err")" "3 1"
   a=0
   settle_case 300 0 0 "" || a=$?
   expect "settle empty load" "$a $(grep -c 'cannot read the load' "$t/settle/err")" "1 1"
@@ -406,20 +410,19 @@ run_check() {
   )
   sweep_case &
   wait $! || true
-  chmod u+r "$t/sweep/tinyobserve-run.nopidread/pid"
   dead=$(cat "$t/sweep.dead")
   kept() {
     local n
     for n; do if [ -e "$t/sweep/tinyobserve-run.$n" ]; then printf 1; else printf 0; fi; done
   }
-  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 3"
+  expect "sweep removes dead runs" "$(kept dead stale zlast) $(grep -c "removed the work directory and tunnel of a killed run (pid $dead)" "$t/sweep.err")" "000 $((3 + root))"
   expect "sweep closes its tunnel once" "$(grep -c "dead/tunnel.sock -O exit" "$t/sweep.ssh")" 1
   expect "sweep keeps a live and a pid-less run" "$(kept live nopid)" 11
   expect "sweep keeps a run whose tunnel stays open" "$(kept stuck) $(grep -c 'tunnel of a killed run (pid [0-9]*) could not be closed' "$t/sweep.err")" "1 1"
   expect "sweep removes a run with a stale socket" "$(grep -c 'stale/tunnel.sock -o LogLevel=ERROR -O check' "$t/sweep.ssh") $(grep -c 'stale/tunnel.sock -O exit' "$t/sweep.ssh")" "1 0"
   expect "sweep survives a directory it cannot remove" "$(cat "$t/sweep.rc" 2>/dev/null) $(kept rmfail) $(grep -c 'could not remove .*rmfail' "$t/sweep.err")" "0 1 1"
   expect "sweep keeps a run whose tunnel it cannot probe" "$(kept noprobe noexec) $(grep -c 'could not check the tunnel of a killed run (pid [0-9]*), kept' "$t/sweep.err")" "11 2"
-  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$(id -u)" -eq 0 ]; then echo 00; else echo 10; fi)"
+  expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$root" = 1 ]; then echo 00; else echo 10; fi)"
   expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
   expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
   case $SUPERVISOR$WRAP in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
