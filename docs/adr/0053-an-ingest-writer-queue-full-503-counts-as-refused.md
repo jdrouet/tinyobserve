@@ -8,8 +8,6 @@ Issues #628 and #615. At 16 Batches per second on oracle2, the day-size ingest r
 2. **Only an ingest counts.** A query 503 with that body stays `unexpected`, because queries never get it.
 3. **The other storage 503s stay `unexpected`.** These are the disk-cap 503, the "write failed" 503 and the query 503 "storage is not available".
 
-The table row of ADR 0048 point 4 for `refused` becomes: 503 "too many requests in flight", or an ingest 503 "writer is not available".
-
 ## Consequences
 
 - A ramp step with writer-queue 503s counts them as refused. The step is not sustained, and `limit_reached` can be true.

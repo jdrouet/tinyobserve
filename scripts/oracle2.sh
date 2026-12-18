@@ -225,12 +225,11 @@ def bench_usage:
   {max_rss_kib: (map(.rusage.max_rss_kib) | stats(false)),
    cpu_percent: (map(.rusage | if .wall_s > 0 then (.user_s + .sys_s) * 100 / .wall_s else null end) | stats(false))};
 def load_usage:
-  . as $r
-  | {server_cpu_percent: (if $r[0].summary.scenario == "ingest"
-       then ($r | map(.server.cpu_s * 100 / .summary.duration_seconds) | stats(false)) else null end),
-     server_max_rss_kib: ($r | map(.server.max_rss_kib) | stats(false)),
-     k6_cpu_percent: ($r | map(.k6.cpu_percent) | stats(false)),
-     k6_host_cpu_percent: ($r | map(.k6_host.cpu_percent) | stats(false))};
+  {server_cpu_percent: (if .[0].summary.scenario == "ingest"
+     then (map(.server.cpu_s * 100 / .summary.duration_seconds) | stats(false)) else null end),
+   server_max_rss_kib: (map(.server.max_rss_kib) | stats(false)),
+   k6_cpu_percent: (map(.k6.cpu_percent) | stats(false)),
+   k6_host_cpu_percent: (map(.k6_host.cpu_percent) | stats(false))};
 '
 COMMON='{kind: $kind, size: $size, mode: $mode, commit: $commit, runner_commit: $runner, invocation: $inv,
   host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1}'
@@ -929,11 +928,7 @@ case $cmd in
 esac
 rev=HEAD size=day runs=5 mode='' out=''
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = --profile ]; then
-    profile=1
-    shift
-    continue
-  fi
+  case $1 in --profile) profile=1; shift; continue ;; esac
   [ "$#" -ge 2 ] || usage
   case $1 in
     --mode) mode=$2 ;;
