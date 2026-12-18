@@ -1,0 +1,361 @@
+{
+  "kind": "bench",
+  "size": "small",
+  "mode": "cold",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench metrics p95-by-service --mode cold --size small --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.77,
+      1.14,
+      0.91
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.46,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 33
+  },
+  "started_at": "2026-12-18T21:30:20Z",
+  "finished_at": "2026-12-18T21:30:58Z",
+  "store": "metrics",
+  "scenario": "p95-by-service",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        340821957
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.39,
+        "user_s": 0.07,
+        "sys_s": 0.04,
+        "max_rss_kib": 5600
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        346936785
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.4,
+        "user_s": 0.04,
+        "sys_s": 0.04,
+        "max_rss_kib": 5608
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        329777222
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.35,
+        "user_s": 0.05,
+        "sys_s": 0.03,
+        "max_rss_kib": 5772
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        340292956
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.39,
+        "user_s": 0.04,
+        "sys_s": 0.05,
+        "max_rss_kib": 5800
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        333950368
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.38,
+        "user_s": 0.06,
+        "sys_s": 0.04,
+        "max_rss_kib": 5652
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        766536422
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 1,
+        "user_s": 0.04,
+        "sys_s": 0.04,
+        "max_rss_kib": 5696
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        321951879
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.38,
+        "user_s": 0.06,
+        "sys_s": 0.06,
+        "max_rss_kib": 5684
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        333446082
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.4,
+        "user_s": 0.04,
+        "sys_s": 0.03,
+        "max_rss_kib": 5576
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        320567530
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.35,
+        "user_s": 0.04,
+        "sys_s": 0.03,
+        "max_rss_kib": 5592
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        317192484
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.37,
+        "user_s": 0.04,
+        "sys_s": 0.04,
+        "max_rss_kib": 5768
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        388383107
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.43,
+        "user_s": 0.07,
+        "sys_s": 0.06,
+        "max_rss_kib": 5660
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        324759780
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.34,
+        "user_s": 0.05,
+        "sys_s": 0.04,
+        "max_rss_kib": 5636
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        335477788
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.35,
+        "user_s": 0.05,
+        "sys_s": 0.03,
+        "max_rss_kib": 5748
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        326183514
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.34,
+        "user_s": 0.04,
+        "sys_s": 0.04,
+        "max_rss_kib": 5692
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        311460029
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.37,
+        "user_s": 0.06,
+        "sys_s": 0.05,
+        "max_rss_kib": 5696
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        333511998
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.38,
+        "user_s": 0.06,
+        "sys_s": 0.05,
+        "max_rss_kib": 5680
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        775641076
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 1.01,
+        "user_s": 0.04,
+        "sys_s": 0.04,
+        "max_rss_kib": 5652
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        346894304
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.37,
+        "user_s": 0.05,
+        "sys_s": 0.02,
+        "max_rss_kib": 5712
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        317864366
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.34,
+        "user_s": 0.04,
+        "sys_s": 0.03,
+        "max_rss_kib": 5616
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario p95-by-service --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        310019212
+      ],
+      "items": 9,
+      "rusage": {
+        "wall_s": 0.33,
+        "user_s": 0.04,
+        "sys_s": 0.03,
+        "max_rss_kib": 5692
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 333479040,
+  "min": 310019212,
+  "max": 775641076,
+  "samples": [
+    340821957,
+    346936785,
+    329777222,
+    340292956,
+    333950368,
+    766536422,
+    321951879,
+    333446082,
+    320567530,
+    317192484,
+    388383107,
+    324759780,
+    335477788,
+    326183514,
+    311460029,
+    333511998,
+    775641076,
+    346894304,
+    317864366,
+    310019212
+  ],
+  "items": 9,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5682,
+    "min": 5576,
+    "max": 5800
+  },
+  "cpu_percent": {
+    "median": 22.857142857142858,
+    "min": 7.920792079207921,
+    "max": 31.57894736842105
+  }
+}
