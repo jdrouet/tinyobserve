@@ -1,6 +1,7 @@
 # The code is split into a core and adapters, one crate per domain and per adapter
 
 Amended by ADR 0047: a dev-tool binary crate outside the release build may also call the storage adapter with Batches decoded by the OTLP adapter.
+Amended by ADR 0054: a bench target of the binary package may call both adapters, and telemetry-api answers its JSON query routes without HTTP as `Routes`, for benches only.
 
 Amended by ADR 0046: a dev-tool binary crate outside the release build may use the OTLP adapter's types.
 

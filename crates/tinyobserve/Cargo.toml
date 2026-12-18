@@ -43,9 +43,18 @@ tokio = { workspace = true, features = ["rt", "net", "time", "macros", "signal",
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 
 [dev-dependencies]
+divan = { workspace = true }
 flate2 = { workspace = true }
 prost = { workspace = true }
 rusqlite = { workspace = true }
+
+[[bench]]
+name = "ingest"
+harness = false
+
+[[bench]]
+name = "query"
+harness = false
 
 [lints]
 workspace = true

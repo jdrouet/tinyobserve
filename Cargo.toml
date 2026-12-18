@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+divan = { package = "codspeed-divan-compat", version = "6.2.0" }
 flate2 = "1.1.11"
 http = "1"
 http-body-util = "0.1.5"

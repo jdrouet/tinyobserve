@@ -1,5 +1,7 @@
 # Storage benchmarks are a dev-tool binary over the storage adapter
 
+Amended by ADR 0054: divan, which this ADR rejected, runs through codspeed-divan-compat as CodSpeed regression benchmarks in CI, where this ADR said benchmarks never run; storage timings still come only from this tool on oracle2.
+
 Issue #612. Storage changes need numbers: how long a day of Batches takes to ingest, and how long the dashboard queries take on a day of data. The measurement must run on any machine against the dataset of ADR 0046 and must not depend on HTTP, OTLP decoding or a benchmark framework.
 
 ## Decision
