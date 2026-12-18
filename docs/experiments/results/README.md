@@ -14,11 +14,13 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
+`tunnel-oracle2-upload.json` sits in `docs/experiments/results/`, outside `<sha12>/`.
+
 A round report cites a result by its path and by its `commit` field, the full 40-character SHA of the measured commit. `runner_commit` is the commit of the runner checkout, which supplies the k6 scripts and the runner itself.
 
 ## Rules
 
-- Commit only files that `scripts/oracle2.sh` wrote from a run on oracle2.
+- Commit only files that `scripts/oracle2.sh` wrote from a run on oracle2. The one exception is `tunnel-oracle2-upload.json` (#652), the output of a single run of the script stored in its own `command` field.
 - Never commit smoke or validation numbers. Pass `--out` with a path outside this directory for such runs.
 - Never edit a result by hand. Run the measurement again instead. The runner refuses to overwrite an existing result.
 - The host is recorded by its alias, `oracle2`, with its CPU model, core count, memory and kernel version. No host name is recorded.

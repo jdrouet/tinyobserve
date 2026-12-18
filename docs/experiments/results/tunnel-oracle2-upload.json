@@ -1,0 +1,88 @@
+{
+  "kind": "tunnel",
+  "direction": "upload",
+  "started_at": "2026-12-18T08:24:06Z",
+  "finished_at": "2026-12-18T08:25:15Z",
+  "runner_commit": "3fb6db510aecc0549b2d3d1cca5dd1a779d4eee5",
+  "command": "#!/usr/bin/env bash\n# Measures upload throughput of the SSH tunnel the oracle2 runner uses (#652). Prints the result JSON on stdout.\nset -euo pipefail\nunset CDPATH\n\nHOST=oracle2\nLOCK=/run/lock/tinyobserve-oracle2.lock\nTUNNEL_INGEST=24318\nTUNNEL_API=28080\nREMOTE_INGEST=34318\nREMOTE_API=38080\nBULK=67108864\nBATCH=720000\nSSH=(ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15\n  -o ServerAliveInterval=15 -o ServerAliveCountMax=4)\nURL=\"http://127.0.0.1:$TUNNEL_INGEST/\"\n\nSINK='import http.server,os,sys,threading\ndef w():\n    sys.stdin.buffer.read()\n    os._exit(0)\nthreading.Thread(target=w,daemon=True).start()\nclass H(http.server.BaseHTTPRequestHandler):\n    def do_POST(s):\n        n=int(s.headers[\"Content-Length\"]);t=0\n        while t<n:\n            b=s.rfile.read(min(1<<20,n-t))\n            if not b:break\n            t+=len(b)\n        r=str(t).encode()\n        s.send_response(200);s.send_header(\"Content-Length\",str(len(r)));s.end_headers();s.wfile.write(r)\n    def log_message(s,*a):pass\nhttp.server.HTTPServer((\"127.0.0.1\",'\"$REMOTE_INGEST\"'),H).serve_forever()'\n\nlog() { echo \"tunnel: $*\" >&2; }\ndie() { log \"$1\"; exit \"${2:-1}\"; }\n\ntmp=$(mktemp -d)\nsock=$tmp/tunnel.sock\ntunnel_open=\nsink_pid=\n\nstop_sink() {\n  [ -n \"$sink_pid\" ] || return 0\n  exec 8>&-\n  local i=0\n  while kill -0 \"$sink_pid\" 2>/dev/null && [ \"$i\" -lt 40 ]; do sleep 0.5; i=$((i + 1)); done\n  kill -0 \"$sink_pid\" 2>/dev/null && kill \"$sink_pid\" 2>/dev/null\n  SINK_RC=0\n  wait \"$sink_pid\" || SINK_RC=$?\n  sink_pid=\n}\n\ncleanup() {\n  [ -z \"$tunnel_open\" ] || ssh -S \"$sock\" -O exit \"$HOST\" </dev/null >/dev/null 2>&1 || true\n  stop_sink || true\n  rm -rf \"$tmp\"\n}\ntrap cleanup EXIT\n\nsink_status() {\n  case $1 in\n    0) ;;\n    75) die \"oracle2 is busy: another run holds the lock\" 75 ;;\n    124) die \"the sink hit its timeout\" 1 ;;\n    *) die \"the sink exited with status $1: $(cat \"$tmp/sink.err\" 2>/dev/null)\" 1 ;;\n  esac\n}\n\n# Sets REPLY_BODY, REPLY_UPLOAD and REPLY_TIME; fails unless the sink saw every byte.\npost() {\n  local file=$1 bytes=$2 out code\n  out=$(curl -sS --max-time 600 -H 'Expect:' -H 'Content-Type: application/octet-stream' \\\n    --data-binary \"@$file\" -o \"$tmp/body\" -w '%{http_code} %{size_upload} %{time_total}' \"$URL\") || return 1\n  read -r code REPLY_UPLOAD REPLY_TIME <<<\"$out\"\n  REPLY_BODY=$(cat \"$tmp/body\")\n  [ \"$code\" = 200 ] || { log \"status $code\"; return 1; }\n  [ \"$REPLY_BODY\" = \"$bytes\" ] || { log \"body $REPLY_BODY, expected $bytes\"; return 1; }\n  [ \"$REPLY_UPLOAD\" = \"$bytes\" ] || { log \"size_upload $REPLY_UPLOAD, expected $bytes\"; return 1; }\n}\n\narr() { jq -R -s 'split(\"\\n\") | map(select(. != \"\") | tonumber)'; }\ntx_bytes() { tr ':' ' ' </proc/net/dev | awk -v i=\"$iface\" '$1 == i {print $10}'; }\n\nstarted=$(date -u +%Y-%m-%dT%H:%M:%SZ)\nrunner_commit=$(git rev-parse HEAD)\nssh_version=$(ssh -V 2>&1)\nread -r wl1 wl5 wl15 _ </proc/loadavg\nworkstation_load=\"$wl1 $wl5 $wl15\"\nslow_start=$(cat /proc/sys/net/ipv4/tcp_slow_start_after_idle)\niface=$(ip -o route get 1.1.1.1 | sed 's/.* dev \\([^ ]*\\).*/\\1/')\n\nlog \"reading oracle2 facts\"\n# The remote program is single-quoted on purpose.\n# shellcheck disable=SC2016\nfacts=$(\"${SSH[@]}\" \"$HOST\" '\nread -r l1 l5 l15 rest </proc/loadavg\necho \"loadavg=$l1 $l5 $l15\"\nb=$(sudo -n docker ps -a --filter \"name=^/?boinc\\$\" --format \"{{.State}}\" </dev/null)\necho \"boinc=${b:-absent}\"\ncpu=$(grep -m1 \"^model name\" /proc/cpuinfo)\necho \"cpu=${cpu#*: }\"\necho \"nproc=$(nproc)\"\nread -r k mem u </proc/meminfo\necho \"mem_total_kib=$mem\"\necho \"kernel=$(uname -r)\"' </dev/null)\nfact() { printf '%s\\n' \"$facts\" | sed -n \"s/^$1=//p\"; }\n\nhead -c \"$BULK\" /dev/urandom >\"$tmp/bulk\"\nhead -c \"$BATCH\" /dev/urandom >\"$tmp/batch\"\nprintf x >\"$tmp/one\"\n\nlog \"opening the tunnel\"\nssh -o BatchMode=yes -o ConnectTimeout=15 -o ExitOnForwardFailure=yes -f -N -M -S \"$sock\" \\\n  -L \"127.0.0.1:$TUNNEL_INGEST:127.0.0.1:$REMOTE_INGEST\" -L \"127.0.0.1:$TUNNEL_API:127.0.0.1:$REMOTE_API\" \"$HOST\" || die \"cannot open the tunnel\"\ntunnel_open=1\n\nlog \"starting the sink\"\nmkfifo \"$tmp/in\"\n\"${SSH[@]}\" \"$HOST\" \"flock -n -E 75 $LOCK timeout 3600 python3 -c '$SINK'\" <\"$tmp/in\" >\"$tmp/sink.out\" 2>\"$tmp/sink.err\" &\nsink_pid=$!\nexec 8>\"$tmp/in\"\n\nlog \"waiting for the sink\"\nready=\ndeadline=$((SECONDS + 30))\nwhile [ \"$SECONDS\" -lt \"$deadline\" ]; do\n  if ! kill -0 \"$sink_pid\" 2>/dev/null; then\n    rc=0\n    wait \"$sink_pid\" || rc=$?\n    sink_pid=\n    sink_status \"$rc\"\n    die \"the sink ended before it was ready\"\n  fi\n  if post \"$tmp/one\" 1 2>/dev/null; then ready=1; break; fi\n  sleep 0.5\ndone\n[ -n \"$ready\" ] || die \"the sink was not ready within 30 s\"\n\nlog \"measuring\"\ntx_before=$(tx_bytes)\n: >\"$tmp/rtt\"\nfor _ in 1 2 3 4 5; do\n  post \"$tmp/one\" 1 || die \"rtt probe failed\"\n  echo \"$REPLY_TIME\" >>\"$tmp/rtt\"\ndone\n: >\"$tmp/bulk_t\"\nfor i in 1 2 3 4 5; do\n  post \"$tmp/bulk\" \"$BULK\" || die \"bulk transfer $i failed\"\n  echo \"$REPLY_TIME\" >>\"$tmp/bulk_t\"\n  log \"bulk $i: $REPLY_TIME s\"\ndone\n: >\"$tmp/batch_t\"\nfor i in 1 2 3 4 5; do\n  sleep 2\n  post \"$tmp/batch\" \"$BATCH\" || die \"batch post $i failed\"\n  echo \"$REPLY_TIME\" >>\"$tmp/batch_t\"\n  log \"batch $i: $REPLY_TIME s\"\ndone\ntx_after=$(tx_bytes)\n\nstop_sink\nsink_status \"$SINK_RC\"\nfinished=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\njq -n \\\n  --arg started \"$started\" --arg finished \"$finished\" --arg commit \"$runner_commit\" \\\n  --rawfile command \"$0\" --arg cpu \"$(fact cpu)\" --arg nproc \"$(fact nproc)\" \\\n  --arg mem \"$(fact mem_total_kib)\" --arg kernel \"$(fact kernel)\" --arg ssh_version \"$ssh_version\" \\\n  --arg wl \"$workstation_load\" --arg slow \"$slow_start\" --arg iface \"$iface\" \\\n  --argjson tx \"$((tx_after - tx_before))\" --arg ol \"$(fact loadavg)\" --arg boinc \"$(fact boinc)\" \\\n  --argjson bulk_bytes \"$BULK\" --argjson batch_bytes \"$BATCH\" \\\n  --argjson bulk_t \"$(arr <\"$tmp/bulk_t\")\" --argjson batch_t \"$(arr <\"$tmp/batch_t\")\" \\\n  --argjson rtt \"$(arr <\"$tmp/rtt\")\" '\n  def median: sort | .[(length - 1) / 2 | floor];\n  ($bulk_t | map({time_total_s: ., mb_per_s: ($bulk_bytes / . / 1000000)})) as $b\n  | {kind: \"tunnel\", direction: \"upload\", started_at: $started, finished_at: $finished,\n     runner_commit: $commit, command: $command,\n     host: {name: \"oracle2\", cpu: $cpu, nproc: ($nproc | tonumber), mem_total_kib: ($mem | tonumber), kernel: $kernel},\n     ssh_version: $ssh_version,\n     workstation: {loadavg_before: $wl, tcp_slow_start_after_idle: ($slow | tonumber), interface: $iface, tx_bytes_delta: $tx},\n     oracle2: {loadavg_before: $ol, boinc: $boinc},\n     unit: \"MB/s\",\n     bulk: {bytes: $bulk_bytes, transfers: $b, median_mb_per_s: ($b | map(.mb_per_s) | median),\n            min_mb_per_s: ($b | map(.mb_per_s) | min), max_mb_per_s: ($b | map(.mb_per_s) | max)},\n     batch: {bytes: $batch_bytes, idle_s: 2, transfers: ($batch_t | map({time_total_s: .})), median_s: ($batch_t | median)},\n     rtt: {probes: $rtt, median_s: ($rtt | median)},\n     bytes_sent_total: (5 * $bulk_bytes + 5 * $batch_bytes + 5)}'\nlog \"done\"\n",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "ssh_version": "OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.10 1 Dec 2026",
+  "workstation": {
+    "loadavg_before": "0.26 0.77 1.45",
+    "tcp_slow_start_after_idle": 1,
+    "interface": "eno1",
+    "tx_bytes_delta": 367906525
+  },
+  "oracle2": {
+    "loadavg_before": "0.30 0.12 0.11",
+    "boinc": "running"
+  },
+  "unit": "MB/s",
+  "bulk": {
+    "bytes": 67108864,
+    "transfers": [
+      {
+        "time_total_s": 10.640396,
+        "mb_per_s": 6.306989326337102
+      },
+      {
+        "time_total_s": 11.085180,
+        "mb_per_s": 6.053926413463742
+      },
+      {
+        "time_total_s": 11.066892,
+        "mb_per_s": 6.063930505511394
+      },
+      {
+        "time_total_s": 11.092269,
+        "mb_per_s": 6.050057386815989
+      },
+      {
+        "time_total_s": 11.059747,
+        "mb_per_s": 6.0678480258183125
+      }
+    ],
+    "median_mb_per_s": 6.063930505511394,
+    "min_mb_per_s": 6.050057386815989,
+    "max_mb_per_s": 6.306989326337102
+  },
+  "batch": {
+    "bytes": 720000,
+    "idle_s": 2,
+    "transfers": [
+      {
+        "time_total_s": 0.134428
+      },
+      {
+        "time_total_s": 0.087383
+      },
+      {
+        "time_total_s": 0.075555
+      },
+      {
+        "time_total_s": 0.073478
+      },
+      {
+        "time_total_s": 0.084860
+      }
+    ],
+    "median_s": 0.084860
+  },
+  "rtt": {
+    "probes": [
+      0.005595,
+      0.005247,
+      0.005302,
+      0.005114,
+      0.005288
+    ],
+    "median_s": 0.005288
+  },
+  "bytes_sent_total": 339144325
+}
