@@ -1,5 +1,7 @@
 # Load scenarios are k6 scripts run from a pinned image
 
+Amended by ADR 0053: an ingest 503 "writer is not available" counts as refused.
+
 Issue #613. The ingest rate tinyobserve sustains and the query latency under ingest need a load test over HTTP, on the dataset of ADR 0046. The storage benchmarks of ADR 0047 isolate the store and cannot show the whole path. The load test must be repeatable, must send each Batch once (ADR 0016), and must leave a result the runner (#614) can read.
 
 ## Decision
@@ -12,9 +14,9 @@ Issue #613. The ingest rate tinyobserve sustains and the query latency under ing
    | Class | Response |
    |---|---|
    | `ok` | Ingest 200 with an empty body. Query 200 with a non-empty result, or a positive `total` |
-   | `refused` | 503 "too many requests in flight" |
+   | `refused` | 503 "too many requests in flight", or an ingest 503 "writer is not available" (ADR 0053) |
    | `timeout` | 408, a k6 request timeout, or a query 503 "timed out" (#619) |
-   | `unexpected` | Everything else, including a partial-success 200 ingest, an empty or malformed 200 query, the disk-cap and storage 503s, and connection errors |
+   | `unexpected` | Everything else, including a partial-success 200 ingest, an empty or malformed 200 query, the disk-cap and "write failed" 503s, a query 503 "storage is not available", and connection errors |
 
 5. **The ramp's limit comes from analysis.** The ingest ramp always runs all its steps. The summary has the counts of each step, and a step is sustained when it has no refusal or timeout, p95 within `LATENCY_TARGET_MS`, at least 95% of its planned Batches ok, and no exhausted dataset. `highest_sustained_rate` is the last step of the leading run of sustained steps. `limit_reached` is true only when that run ended on a refusal, a timeout, the p95 target or the 95% floor.
 6. **The JSON summary is the contract with #614.** Each run writes `OUT/<scenario>.json`. A non-zero exit or a missing summary is a failed run.

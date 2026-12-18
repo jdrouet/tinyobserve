@@ -1,0 +1,673 @@
+{
+  "kind": "load",
+  "size": "day",
+  "mode": "warm",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "35f1fdaaff68a367cd43e8bd613836e398c1a584",
+  "invocation": "scripts/oracle2.sh load ingest --mode warm --commit aab4f07 --out docs/experiments/results/aab4f07c2e57/load-ingest-constant-day-warm.json",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.29,
+      0.47,
+      0.71
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.33,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-18T05:40:45Z",
+  "finished_at": "2026-12-18T05:46:26Z",
+  "scenario": "ingest",
+  "dataset_start": 1797486022,
+  "env": {
+    "STEP_SECONDS": "60",
+    "MAX_STEPS": "1",
+    "RAMP_STEP": "0",
+    "RAMP_START": "4",
+    "START": "1797486022",
+    "INGEST_URL": "http://127.0.0.1:24318",
+    "API_URL": "http://127.0.0.1:28080"
+  },
+  "runs": [
+    {
+      "command": "scripts/load.sh ingest data out-1",
+      "summary": {
+        "scenario": "ingest",
+        "passed": true,
+        "start": 1797486022,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 240,
+          "ok": 229,
+          "refused": 11,
+          "timeouts": 0,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.ingest": {
+            "requests": 60,
+            "ok": 59,
+            "refused": 1,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 473.151507,
+              "p95": 932.7737319999999,
+              "p99": 1034.8478433000002,
+              "max": 1099.963031
+            }
+          },
+          "metrics.ingest": {
+            "requests": 120,
+            "ok": 110,
+            "refused": 10,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1.8333333333333333,
+            "latency_ms": {
+              "p50": 669.620985,
+              "p95": 1199.7436222000001,
+              "p99": 1238.46036567,
+              "max": 1343.134436
+            }
+          },
+          "traces.ingest": {
+            "requests": 60,
+            "ok": 60,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1,
+            "latency_ms": {
+              "p50": 238.0641095,
+              "p95": 695.4810497499999,
+              "p99": 799.0693110499996,
+              "max": 863.479378
+            }
+          },
+          "load": {
+            "requests": 0,
+            "ok": 0,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": {
+          "latency_target_ms": 1000,
+          "steps": [
+            {
+              "rate": 4,
+              "planned": 239,
+              "ok": 229,
+              "refused": 11,
+              "timeouts": 0,
+              "p95_ms": 1111.8199496,
+              "sustained": false
+            }
+          ],
+          "highest_sustained_rate": null,
+          "limit_reached": true,
+          "dataset_exhausted": false
+        }
+      },
+      "server": {
+        "cpu_s": 13.65,
+        "max_rss_kib": 20800
+      },
+      "k6": {
+        "cpu_s": 4.633119,
+        "cpu_percent": 0.846819527709277
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 2.425534260671432
+      }
+    },
+    {
+      "command": "scripts/load.sh ingest data out-2",
+      "summary": {
+        "scenario": "ingest",
+        "passed": true,
+        "start": 1797486022,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 239,
+          "ok": 230,
+          "refused": 9,
+          "timeouts": 0,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.ingest": {
+            "requests": 60,
+            "ok": 59,
+            "refused": 1,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 444.936459,
+              "p95": 910.1972015,
+              "p99": 1017.5703999800002,
+              "max": 1043.930657
+            }
+          },
+          "metrics.ingest": {
+            "requests": 120,
+            "ok": 112,
+            "refused": 8,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1.8666666666666667,
+            "latency_ms": {
+              "p50": 631.389131,
+              "p95": 1154.9597187499999,
+              "p99": 1239.00853935,
+              "max": 1291.236402
+            }
+          },
+          "traces.ingest": {
+            "requests": 59,
+            "ok": 59,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 209.963111,
+              "p95": 674.866295,
+              "p99": 782.04657308,
+              "max": 808.311104
+            }
+          },
+          "load": {
+            "requests": 0,
+            "ok": 0,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": {
+          "latency_target_ms": 1000,
+          "steps": [
+            {
+              "rate": 4,
+              "planned": 239,
+              "ok": 230,
+              "refused": 9,
+              "timeouts": 0,
+              "p95_ms": 1077.1794961499997,
+              "sustained": false
+            }
+          ],
+          "highest_sustained_rate": null,
+          "limit_reached": true,
+          "dataset_exhausted": false
+        }
+      },
+      "server": {
+        "cpu_s": 12.64,
+        "max_rss_kib": 20828
+      },
+      "k6": {
+        "cpu_s": 4.448992,
+        "cpu_percent": 0.8665066999066071
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 1.3912499755749652
+      }
+    },
+    {
+      "command": "scripts/load.sh ingest data out-3",
+      "summary": {
+        "scenario": "ingest",
+        "passed": true,
+        "start": 1797486022,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 239,
+          "ok": 228,
+          "refused": 11,
+          "timeouts": 0,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.ingest": {
+            "requests": 60,
+            "ok": 59,
+            "refused": 1,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 456.639357,
+              "p95": 920.0545462,
+              "p99": 1008.9100190600001,
+              "max": 1028.583992
+            }
+          },
+          "metrics.ingest": {
+            "requests": 120,
+            "ok": 110,
+            "refused": 10,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1.8333333333333333,
+            "latency_ms": {
+              "p50": 658.2014205,
+              "p95": 1162.18804235,
+              "p99": 1237.07382928,
+              "max": 1273.642154
+            }
+          },
+          "traces.ingest": {
+            "requests": 59,
+            "ok": 59,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 221.750388,
+              "p95": 684.8060793,
+              "p99": 773.00361464,
+              "max": 794.627315
+            }
+          },
+          "load": {
+            "requests": 0,
+            "ok": 0,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": {
+          "latency_target_ms": 1000,
+          "steps": [
+            {
+              "rate": 4,
+              "planned": 239,
+              "ok": 228,
+              "refused": 11,
+              "timeouts": 0,
+              "p95_ms": 1093.4952652499999,
+              "sustained": false
+            }
+          ],
+          "highest_sustained_rate": null,
+          "limit_reached": true,
+          "dataset_exhausted": false
+        }
+      },
+      "server": {
+        "cpu_s": 13.96,
+        "max_rss_kib": 20836
+      },
+      "k6": {
+        "cpu_s": 4.509136,
+        "cpu_percent": 0.8831745534314295
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 1.3895167154733594
+      }
+    },
+    {
+      "command": "scripts/load.sh ingest data out-4",
+      "summary": {
+        "scenario": "ingest",
+        "passed": true,
+        "start": 1797486022,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 239,
+          "ok": 228,
+          "refused": 11,
+          "timeouts": 0,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.ingest": {
+            "requests": 60,
+            "ok": 60,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1,
+            "latency_ms": {
+              "p50": 467.9930515,
+              "p95": 879.124929,
+              "p99": 961.8514238899996,
+              "max": 1020.808607
+            }
+          },
+          "metrics.ingest": {
+            "requests": 120,
+            "ok": 109,
+            "refused": 11,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1.8166666666666667,
+            "latency_ms": {
+              "p50": 656.973999,
+              "p95": 1156.6184046,
+              "p99": 1189.36877556,
+              "max": 1248.44303
+            }
+          },
+          "traces.ingest": {
+            "requests": 59,
+            "ok": 59,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 231.298792,
+              "p95": 644.8121549999998,
+              "p99": 727.0129222800002,
+              "max": 785.073784
+            }
+          },
+          "load": {
+            "requests": 0,
+            "ok": 0,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": {
+          "latency_target_ms": 1000,
+          "steps": [
+            {
+              "rate": 4,
+              "planned": 239,
+              "ok": 228,
+              "refused": 11,
+              "timeouts": 0,
+              "p95_ms": 1079.6224418499999,
+              "sustained": false
+            }
+          ],
+          "highest_sustained_rate": null,
+          "limit_reached": true,
+          "dataset_exhausted": false
+        }
+      },
+      "server": {
+        "cpu_s": 12.89,
+        "max_rss_kib": 20908
+      },
+      "k6": {
+        "cpu_s": 4.772111,
+        "cpu_percent": 0.9335115414715587
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 2.103134082161653
+      }
+    },
+    {
+      "command": "scripts/load.sh ingest data out-5",
+      "summary": {
+        "scenario": "ingest",
+        "passed": true,
+        "start": 1797486022,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 239,
+          "ok": 231,
+          "refused": 8,
+          "timeouts": 0,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.ingest": {
+            "requests": 60,
+            "ok": 60,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1,
+            "latency_ms": {
+              "p50": 456.0771065,
+              "p95": 948.2821819,
+              "p99": 1014.12345105,
+              "max": 1022.286281
+            }
+          },
+          "metrics.ingest": {
+            "requests": 120,
+            "ok": 112,
+            "refused": 8,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 1.8666666666666667,
+            "latency_ms": {
+              "p50": 624.8849785,
+              "p95": 1189.5437258,
+              "p99": 1256.71460072,
+              "max": 1268.161443
+            }
+          },
+          "traces.ingest": {
+            "requests": 59,
+            "ok": 59,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": 0.9833333333333333,
+            "latency_ms": {
+              "p50": 210.993258,
+              "p95": 713.3956048999999,
+              "p99": 794.2199321800001,
+              "max": 822.446722
+            }
+          },
+          "load": {
+            "requests": 0,
+            "ok": 0,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": {
+          "latency_target_ms": 1000,
+          "steps": [
+            {
+              "rate": 4,
+              "planned": 239,
+              "ok": 231,
+              "refused": 8,
+              "timeouts": 0,
+              "p95_ms": 1119.10061,
+              "sustained": false
+            }
+          ],
+          "highest_sustained_rate": null,
+          "limit_reached": true,
+          "dataset_exhausted": false
+        }
+      },
+      "server": {
+        "cpu_s": 12.18,
+        "max_rss_kib": 20760
+      },
+      "k6": {
+        "cpu_s": 4.547724,
+        "cpu_percent": 0.8853223796913477
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 2.2223959656769807
+      }
+    }
+  ],
+  "endpoints": {
+    "logs.ingest": {
+      "p50": {
+        "median": 456.639357,
+        "min": 444.936459,
+        "max": 473.151507
+      },
+      "p95": {
+        "median": 920.0545462,
+        "min": 879.124929,
+        "max": 948.2821819
+      },
+      "p99": {
+        "median": 1014.12345105,
+        "min": 961.8514238899996,
+        "max": 1034.8478433000002
+      },
+      "throughput_per_second": {
+        "median": 0.9833333333333333,
+        "min": 0.9833333333333333,
+        "max": 1
+      }
+    },
+    "metrics.ingest": {
+      "p50": {
+        "median": 656.973999,
+        "min": 624.8849785,
+        "max": 669.620985
+      },
+      "p95": {
+        "median": 1162.18804235,
+        "min": 1154.9597187499999,
+        "max": 1199.7436222000001
+      },
+      "p99": {
+        "median": 1238.46036567,
+        "min": 1189.36877556,
+        "max": 1256.71460072
+      },
+      "throughput_per_second": {
+        "median": 1.8333333333333333,
+        "min": 1.8166666666666667,
+        "max": 1.8666666666666667
+      }
+    },
+    "traces.ingest": {
+      "p50": {
+        "median": 221.750388,
+        "min": 209.963111,
+        "max": 238.0641095
+      },
+      "p95": {
+        "median": 684.8060793,
+        "min": 644.8121549999998,
+        "max": 713.3956048999999
+      },
+      "p99": {
+        "median": 782.04657308,
+        "min": 727.0129222800002,
+        "max": 799.0693110499996
+      },
+      "throughput_per_second": {
+        "median": 0.9833333333333333,
+        "min": 0.9833333333333333,
+        "max": 1
+      }
+    }
+  },
+  "highest_sustained_rate": {
+    "median": null,
+    "min": null,
+    "max": null
+  },
+  "dropped_iterations": {
+    "median": 0,
+    "min": 0,
+    "max": 0
+  },
+  "server_cpu_percent": {
+    "median": 21.483333333333334,
+    "min": 20.3,
+    "max": 23.266666666666666
+  },
+  "server_max_rss_kib": {
+    "median": 20828,
+    "min": 20760,
+    "max": 20908
+  },
+  "k6_cpu_percent": {
+    "median": 0.8831745534314295,
+    "min": 0.846819527709277,
+    "max": 0.9335115414715587
+  },
+  "k6_host_cpu_percent": {
+    "median": 2.103134082161653,
+    "min": 1.3895167154733594,
+    "max": 2.425534260671432
+  },
+  "http_probe_ms": {
+    "median": 5.229,
+    "min": 4.921,
+    "max": 50.164
+  },
+  "network": "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"
+}

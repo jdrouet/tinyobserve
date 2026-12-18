@@ -162,7 +162,7 @@ function scenarios() {
 export const options = {
   scenarios: scenarios(),
   thresholds: live ? thresholds() : {},
-  setupTimeout: '30m',
+  setupTimeout: '2h',
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max', 'count'],
 };
 
@@ -181,6 +181,7 @@ function classify(res, kind, key) {
     }
   }
   if (res.status === 503 && body.includes('too many requests in flight')) return 'refused';
+  if (res.status === 503 && kind === 'ingest' && body.includes('writer is not available')) return 'refused';
   if (res.status === 503 && kind === 'query' && body.includes('timed out')) return 'timeout';
   return res.status === 408 ? 'timeout' : 'unexpected';
 }
@@ -331,7 +332,8 @@ async function check() {
     [synthetic(408, ''), 'ingest', null, 'timeout'],
     [synthetic(0, null, 1050), 'ingest', null, 'timeout'],
     [synthetic(503, 'disk is above its cap'), 'ingest', null, 'unexpected'],
-    [synthetic(503, 'writer is not available'), 'ingest', null, 'unexpected'],
+    [synthetic(503, 'writer is not available'), 'ingest', null, 'refused'],
+    [synthetic(503, 'writer is not available'), 'query', 'logs', 'unexpected'],
     [synthetic(503, 'write failed'), 'query', 'logs', 'unexpected'],
     [synthetic(503, 'storage is not available'), 'query', 'logs', 'unexpected'],
     [synthetic(0, null, 1212), 'ingest', null, 'unexpected'],
@@ -365,6 +367,9 @@ async function check() {
 
   if ((await guard('check', () => { throw new Error('expected'); })) !== false) {
     throw new Error('an exception in an iteration must be counted unexpected');
+  }
+  for (const [metrics, expected] of [[{ dropped_iterations: { values: { count: 3 } } }, 3], [{}, 0]]) {
+    if (summaryOf({ metrics }, 'query').dropped_iterations !== expected) throw new Error('summary mismatch: dropped_iterations');
   }
   console.log('check passed');
 }
@@ -411,11 +416,10 @@ function ingestSummary(data) {
   };
 }
 
-export function handleSummary(data) {
-  if (!live) return {};
-  const seconds = SCENARIO === 'ingest' ? MAX_STEPS * STEP_SECONDS : DURATION_SECONDS;
+function summaryOf(data, scenario) {
+  const seconds = scenario === 'ingest' ? MAX_STEPS * STEP_SECONDS : DURATION_SECONDS;
   const endpoints = {};
-  for (const endpoint of endpointsByScenario[SCENARIO]) endpoints[endpoint] = endpointSummary(data, endpoint, seconds);
+  for (const endpoint of endpointsByScenario[scenario]) endpoints[endpoint] = endpointSummary(data, endpoint, seconds);
   const without = (name, field) => count(data, name) - endpoints.load[field];
   const totals = {
     ok: without('ok', 'ok'),
@@ -423,16 +427,22 @@ export function handleSummary(data) {
     timeouts: without('timeouts', 'timeouts'),
     errors: without('unexpected', 'errors'),
   };
-  const summary = {
-    scenario: SCENARIO,
+  return {
+    scenario,
     passed: count(data, 'unexpected') === 0,
     start: START,
     files: { logs: files.logs.length, metrics: files.metrics.length, traces: files.traces.length },
     duration_seconds: seconds,
     totals: { requests: totals.ok + totals.refused + totals.timeouts + totals.errors, ...totals },
     endpoints,
-    ingest: SCENARIO === 'ingest' ? ingestSummary(data) : null,
+    dropped_iterations: count(data, 'dropped_iterations'),
+    ingest: scenario === 'ingest' ? ingestSummary(data) : null,
   };
+}
+
+export function handleSummary(data) {
+  if (!live) return {};
+  const summary = summaryOf(data, SCENARIO);
   const out = `/out/${SCENARIO}.json`;
   return { [out]: JSON.stringify(summary, null, 2), stdout: `${SCENARIO} ${summary.passed ? 'passed' : 'FAILED'} -> ${out}\n` };
 }

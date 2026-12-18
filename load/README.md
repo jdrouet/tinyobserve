@@ -74,9 +74,9 @@ Every response is classified. Only `unexpected` fails a run. Refusals and timeou
 | Class | Response |
 |---|---|
 | `ok` | Ingest: 200 with an empty body. Query: 200 with a JSON body whose result field is non-empty (`logs`, `groups`, `metrics`, `traces`, `spans`) or whose `total` is a positive integer |
-| `refused` | 503 with "too many requests in flight" |
+| `refused` | 503 with "too many requests in flight", or an ingest 503 with "writer is not available" (the writer queue is full, ADR 0053) |
 | `timeout` | 408, a k6 request timeout (status 0, code 1050), or a query 503 with "timed out", the search deadline of #619 |
-| `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and storage 503s, and connection errors |
+| `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and "write failed" 503s, a query 503 "storage is not available", and connection errors |
 
 A 503 "timed out" on an ingest is `unexpected`. An exception while an iteration runs is also counted `unexpected`.
 
@@ -92,6 +92,7 @@ files                { logs, metrics, traces }: files found in DATA
 duration_seconds     DURATION_SECONDS, or MAX_STEPS * STEP_SECONDS for ingest
 totals               { requests, ok, refused, timeouts, errors }, without `load`
 endpoints            one entry per endpoint, see below
+dropped_iterations   arrivals k6 could not start, for the run; 0 for query
 ingest               null, or the ramp result for the ingest scenario
 ```
 
@@ -135,7 +136,7 @@ dataset_exhausted         true when any step ran out of Batches
 ## Known limits
 
 - The servers' 10 s header read timeout can close an idle keep-alive connection between the mixed ingest posts, which are 15 s apart by default. A rare reset then counts as `unexpected`.
-- At high rates the k6 client on the workstation can be the limit instead of tinyobserve.
+- At high rates the k6 client on the workstation can be the limit instead of tinyobserve. The runner records `dropped_iterations` and the k6 container's CPU to tell the two apart, with the workstation CPU as context.
 - The `day` dataset can run out before tinyobserve refuses anything. Then `dataset_exhausted` is true and no limit was found.
 
 ## Local smoke check

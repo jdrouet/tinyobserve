@@ -1,5 +1,7 @@
 # The runner waits for the oracle2 load to settle instead of refusing at once
 
+Note: preflight.settle_wait_s is the time from the start of the first probe to the start of the probe that read the accepted load.
+
 Issue #632. The 1-minute load average on a 2 vCPU host decays slowly, so a run started a minute or two after the previous one was refused by the preflight (ADR 0049). A round of baselines then needed a manual retry after each run.
 
 ## Decision

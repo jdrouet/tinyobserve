@@ -1,0 +1,211 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "cold",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "invocation": "scripts/oracle2.sh bench logs severity-counts --mode cold --commit aab4f07 --size day --runs 20",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.66,
+      0.54,
+      0.40
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.37,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-17T21:46:45Z",
+  "finished_at": "2026-12-17T21:48:37Z",
+  "store": "logs",
+  "scenario": "severity-counts",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4513941431
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4447659027
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4238277304
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4220726572
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4218078373
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4223809675
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4335395972
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4344687920
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4239797910
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4051743154
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4283440534
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4502473697
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4161066207
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4411357284
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4224751276
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4102319491
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4102339359
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4201907670
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4352339246
+      ],
+      "items": 15628
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4385980456
+      ],
+      "items": 15628
+    }
+  ],
+  "unit": "ns",
+  "median": 4239037607,
+  "min": 4051743154,
+  "max": 4513941431,
+  "samples": [
+    4513941431,
+    4447659027,
+    4238277304,
+    4220726572,
+    4218078373,
+    4223809675,
+    4335395972,
+    4344687920,
+    4239797910,
+    4051743154,
+    4283440534,
+    4502473697,
+    4161066207,
+    4411357284,
+    4224751276,
+    4102319491,
+    4102339359,
+    4201907670,
+    4352339246,
+    4385980456
+  ],
+  "items": 15628,
+  "items_per_second": null
+}

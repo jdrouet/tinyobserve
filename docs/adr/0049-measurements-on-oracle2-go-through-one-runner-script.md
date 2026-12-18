@@ -2,6 +2,8 @@
 
 Amended by ADR 0050: the preflight records the load and no longer refuses on it; the runner waits for the load to settle once, with the lock held, and refuses only if it stays above the limit; a run removes the local leftovers of a killed run.
 
+Amended by ADR 0052: results also record resource use, bench store file sizes, the workstation CPU and k6's dropped iterations; the constant-rate confirmation run is committed as `docs/experiments/results/<sha12>/load-ingest-constant-day-warm.json`; `bench --profile` runs perf under the lock and publishes a profile instead of a result.
+
 Issue #614. The storage benchmarks (ADR 0047) and the load scenarios (ADR 0048) give numbers only when they run the same way each time: the same build, the same dataset, a known cache state and an idle host. Run by hand, the steps drift, two runs can overlap, and oracle2 can be left with a stray process. One script owns the procedure and writes a result file with what a later reader needs to compare two runs.
 
 ## Decision
