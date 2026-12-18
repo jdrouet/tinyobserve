@@ -104,17 +104,22 @@ const endpointsByScenario = {
   mixed: [...INGEST, ...QUERIES.map((q) => q[0]), 'load'],
 };
 
+const REASONS = ['in_flight', 'writer_unavailable', 'other'];
+const reasonKey = (scope, r) => `refused{${scope},reason:${r}}`;
+
 const stepsOf = () => Array.from({ length: MAX_STEPS }, (_, i) => i);
 
-function thresholds() {
+function thresholds(scenario) {
   const out = { unexpected: [{ threshold: 'count==0', abortOnFail: true }] };
-  for (const endpoint of endpointsByScenario[SCENARIO]) {
+  for (const endpoint of endpointsByScenario[scenario]) {
     for (const metric of ['ok', 'refused', 'timeouts', 'unexpected']) out[`${metric}{endpoint:${endpoint}}`] = ['count>=0'];
+    for (const r of REASONS) out[reasonKey(`endpoint:${endpoint}`, r)] = ['count>=0'];
     out[`latency{endpoint:${endpoint}}`] = ['max>=0'];
   }
-  if (SCENARIO === 'ingest') {
+  if (scenario === 'ingest') {
     for (const step of stepsOf()) {
       for (const metric of ['ok', 'refused', 'timeouts', 'exhausted']) out[`${metric}{step:${step}}`] = ['count>=0'];
+      for (const r of REASONS) out[reasonKey(`step:${step}`, r)] = ['count>=0'];
       out[`latency{step:${step}}`] = ['max>=0'];
     }
   }
@@ -161,7 +166,7 @@ function scenarios() {
 
 export const options = {
   scenarios: scenarios(),
-  thresholds: live ? thresholds() : {},
+  thresholds: live ? thresholds(SCENARIO) : {},
   setupTimeout: '2h',
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max', 'count'],
 };
@@ -186,14 +191,27 @@ function classify(res, kind, key) {
   return res.status === 408 ? 'timeout' : 'unexpected';
 }
 
+function reason(res) {
+  const body = String(res.body);
+  if (body.includes('too many requests in flight')) return 'in_flight';
+  return body.includes('writer is not available') ? 'writer_unavailable' : 'other';
+}
+
+function tagsOf(verdict, res, endpoint, step) {
+  const tags = step === undefined ? { endpoint } : { endpoint, step: String(step) };
+  return verdict === 'refused' ? { ...tags, reason: reason(res) } : tags;
+}
+
+const describe = (res) => `status ${res.status} code ${res.error_code} body ${JSON.stringify(String(res.body ?? '').slice(0, 200))}`;
+
 function record(res, endpoint, kind, key, step) {
   const verdict = classify(res, kind, key);
-  const tags = step === undefined ? { endpoint } : { endpoint, step: String(step) };
+  const tags = tagsOf(verdict, res, endpoint, step);
   const counter = { ok, refused, timeout: timeouts, unexpected }[verdict];
   counter.add(1, tags);
   if (verdict === 'ok' && endpoint !== 'load') latency.add(res.timings.duration, tags);
   if (verdict === 'unexpected') {
-    console.error(`${endpoint}: status ${res.status} code ${res.error_code} body ${String(res.body).slice(0, 200)}`);
+    console.error(`${endpoint}: ${describe(res)}`);
   }
   return verdict;
 }
@@ -221,7 +239,7 @@ async function read([signal, index]) {
 async function post(entry, endpoint, step) {
   const params = { headers: { 'Content-Type': 'application/x-protobuf', Authorization: `Bearer ${INGEST_TOKEN}` } };
   const res = http.post(`${INGEST_URL}/v1/${entry[0]}`, await read(entry), params);
-  return record(res, endpoint, 'ingest', null, step);
+  return [record(res, endpoint, 'ingest', null, step), res];
 }
 
 function query(path, body) {
@@ -230,9 +248,9 @@ function query(path, body) {
 }
 
 // A refused or timed out response is fatal in setup: the store would be partly loaded.
-function must(verdict, what) {
+function must(verdict, what, res) {
   if (verdict === 'ok') return;
-  const error = new Error(`${what}: ${verdict}`);
+  const error = new Error(`${what}: ${verdict}, ${describe(res)}`);
   error.counted = verdict === 'unexpected';
   throw error;
 }
@@ -246,17 +264,20 @@ async function prepare() {
     // Duplicates answer 200 (ADR 0016), so a non-empty store would hide what is being measured.
     const now = Math.floor(Date.now() / 1000);
     const res = query('/api/logs/counts', { start_unix_nano: ns(now - 30 * 86400), end_unix_nano: ns(now + 86400) });
-    if (res.status !== 200 || JSON.parse(res.body).total !== 0) {
-      throw new Error(`the store must be empty before the ${SCENARIO} scenario (status ${res.status})`);
-    }
+    let total = null;
+    try { total = JSON.parse(res.body).total; } catch (e) { /* not JSON: reported below */ }
+    if (res.status !== 200 || total !== 0) throw new Error(`the store must be empty before the ${SCENARIO} scenario (${describe(res)})`);
     if (SCENARIO === 'ingest') return data;
   }
   if (storedLimit <= 0) {
     throw new Error('the dataset is too small for the mixed ingest');
   }
-  for (const entry of merged.slice(0, storedLimit)) must(await post(entry, 'load'), `load ${entry[0]}`);
+  for (const entry of merged.slice(0, storedLimit)) {
+    const [verdict, res] = await post(entry, 'load');
+    must(verdict, `load ${entry[0]}`, res);
+  }
   const res = query('/api/traces/search', { start_unix_nano: ns(START), end_unix_nano: ns(START + 60) });
-  must(record(res, 'load', 'query', 'traces'), 'first trace');
+  must(record(res, 'load', 'query', 'traces'), 'first trace', res);
   data.traceId = JSON.parse(res.body).traces[0].trace_id;
   return data;
 }
@@ -266,9 +287,12 @@ export async function setup() {
     await check();
     return {};
   }
-  let data;
-  if (!(await guard('load', async () => { data = await prepare(); }))) throw new Error('setup failed');
-  return data;
+  try {
+    return await prepare();
+  } catch (e) {
+    if (!e.counted) unexpected.add(1, { endpoint: 'load' });
+    throw new Error(`setup failed: ${e.message}`);
+  }
 }
 
 export function idle() {}
@@ -371,10 +395,51 @@ async function check() {
   for (const [metrics, expected] of [[{ dropped_iterations: { values: { count: 3 } } }, 3], [{}, 0]]) {
     if (summaryOf({ metrics }, 'query').dropped_iterations !== expected) throw new Error('summary mismatch: dropped_iterations');
   }
+  const writerDown = synthetic(503, '\x08\x0e\x12\x17writer is not available');
+  const reasonRows = [
+    [synthetic(503, '\x08\x0e\x12\x1btoo many requests in flight'), 'in_flight'],
+    [synthetic(503, '{"error":"too many requests in flight"}'), 'in_flight'],
+    [writerDown, 'writer_unavailable'],
+    [synthetic(503, 'queue full'), 'other'],
+  ];
+  const badReasons = reasonRows.filter(([res, want]) => reason(res) !== want);
+  if (badReasons.length > 0) throw new Error(`reason mismatch: ${JSON.stringify(badReasons)}`);
+
+  const refusedTags = tagsOf('refused', writerDown, 'logs.ingest', 1);
+  if (JSON.stringify(refusedTags) !== JSON.stringify({ endpoint: 'logs.ingest', step: '1', reason: 'writer_unavailable' })) {
+    throw new Error(`tags mismatch: refused ${JSON.stringify(refusedTags)}`);
+  }
+  if ('reason' in tagsOf('ok', synthetic(200, ''), 'logs.ingest', 1)) throw new Error('tags mismatch: ok carries a reason');
+
+  const keys = Object.keys(thresholds('ingest'));
+  for (const key of ['refused{step:1,reason:writer_unavailable}', 'refused{endpoint:logs.ingest,reason:in_flight}', 'refused{endpoint:load,reason:other}']) {
+    if (!keys.includes(key)) throw new Error(`threshold keys mismatch: missing ${key}`);
+  }
+
+  const counts = { 'refused{step:1,reason:in_flight}': 1, 'refused{step:1,reason:writer_unavailable}': 3, 'refused{endpoint:logs.ingest,reason:other}': 2 };
+  const metrics = {};
+  for (const key of keys.filter((k) => k.includes('reason:'))) metrics[key] = { values: { count: counts[key] || 0 } };
+  const summary = summaryOf({ metrics }, 'ingest');
+  const gotStep = JSON.stringify(summary.ingest.steps[1].refused_by_reason);
+  const gotEndpoint = JSON.stringify(summary.endpoints['logs.ingest'].refused_by_reason);
+  if (gotStep !== '{"in_flight":1,"writer_unavailable":3,"other":0}') throw new Error(`summary mismatch: step refused_by_reason ${gotStep}`);
+  if (gotEndpoint !== '{"in_flight":0,"writer_unavailable":0,"other":2}') throw new Error(`summary mismatch: endpoint refused_by_reason ${gotEndpoint}`);
+
+  let setupMessage = '';
+  try {
+    must('refused', 'load logs', writerDown);
+  } catch (e) {
+    setupMessage = e.message;
+  }
+  if (!setupMessage.includes('status 503') || !setupMessage.includes('writer is not available')) {
+    throw new Error(`setup message mismatch: ${JSON.stringify(setupMessage)}`);
+  }
   console.log('check passed');
 }
 
 const count = (data, key) => (data.metrics[key] ? data.metrics[key].values.count : 0);
+
+const byReason = (data, scope) => Object.fromEntries(REASONS.map((r) => [r, count(data, reasonKey(scope, r))]));
 
 function endpointSummary(data, endpoint, seconds) {
   const tag = `{endpoint:${endpoint}}`;
@@ -384,6 +449,7 @@ function endpointSummary(data, endpoint, seconds) {
   return {
     requests: counts.ok + counts.refused + counts.timeouts + counts.errors,
     ...counts,
+    refused_by_reason: byReason(data, `endpoint:${endpoint}`),
     throughput_per_second: timed ? counts.ok / seconds : null,
     latency_ms: timed && counts.ok > 0 ? { p50: values.med, p95: values['p(95)'], p99: values['p(99)'], max: values.max } : null,
   };
@@ -401,6 +467,7 @@ function ingestSummary(data) {
       planned: rate * STEP_SECONDS - (i === 0 ? 1 : 0),
       ok: okCount,
       refused: count(data, `refused${tag}`),
+      refused_by_reason: byReason(data, `step:${i}`),
       timeouts: count(data, `timeouts${tag}`),
       p95_ms: okCount > 0 ? values['p(95)'] : null,
       exhausted: count(data, `exhausted${tag}`),
