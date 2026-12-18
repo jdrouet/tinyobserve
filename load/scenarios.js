@@ -162,7 +162,7 @@ function scenarios() {
 export const options = {
   scenarios: scenarios(),
   thresholds: live ? thresholds() : {},
-  setupTimeout: '30m',
+  setupTimeout: '2h',
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max', 'count'],
 };
 
