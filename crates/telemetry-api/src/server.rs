@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,6 +61,101 @@ struct State<S> {
     dashboards: Receiver<Vec<Dashboard>>,
 }
 
+impl<S> State<S> {
+    fn new(
+        config: Config,
+        search: Search<S>,
+        assets: Option<Assets>,
+        dashboards: Receiver<Vec<Dashboard>>,
+    ) -> Self {
+        Self {
+            config,
+            search,
+            permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            asset_csp: asset_csp(assets.map_or("", |a| a.script_hashes)),
+            assets,
+            dashboards,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    SearchLogs,
+    CountLogs,
+    QueryMetrics,
+    MetricNames,
+    MetricTags,
+    SearchTraces,
+    GetTrace,
+}
+
+impl Route {
+    fn from_path(path: &str) -> Option<Self> {
+        Some(match path {
+            "/api/logs/search" => Self::SearchLogs,
+            "/api/logs/counts" => Self::CountLogs,
+            "/api/metrics/query" => Self::QueryMetrics,
+            "/api/metrics/names" => Self::MetricNames,
+            "/api/metrics/tags" => Self::MetricTags,
+            "/api/traces/search" => Self::SearchTraces,
+            "/api/traces/get" => Self::GetTrace,
+            _ => return None,
+        })
+    }
+
+    async fn answer<S: LogStore + MetricStore + TraceStore>(
+        self,
+        state: &State<S>,
+        body: &[u8],
+    ) -> Reply {
+        match self {
+            Self::SearchLogs => search_logs(state, body).await,
+            Self::CountLogs => count_logs(state, body).await,
+            Self::QueryMetrics => query_metrics(state, body).await,
+            Self::MetricNames => list_metric_names(state, body).await,
+            Self::MetricTags => get_metric_tags(state, body).await,
+            Self::SearchTraces => search_traces(state, body).await,
+            Self::GetTrace => get_trace(state, body).await,
+        }
+    }
+}
+
+/// The query API's JSON routes without HTTP: no method, token or content-type check, body limit,
+/// permit or headers.
+/// Only benchmarks call it; never serve it.
+pub struct Routes<S>(State<S>);
+
+impl<S: LogStore + MetricStore + TraceStore> Routes<S> {
+    #[must_use]
+    pub fn new(search: Search<S>, search_timeout_secs: u64) -> Self {
+        let config = Config {
+            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            tokens: Vec::new(),
+            read_timeout_secs: 1,
+            search_timeout_secs,
+        };
+        Self(State::new(
+            config,
+            search,
+            None,
+            tokio::sync::watch::channel(Vec::new()).1,
+        ))
+    }
+
+    /// The status and body that `path` answers for a JSON `body`; an unknown path is 404.
+    /// Needs a Tokio runtime with the time driver enabled.
+    pub async fn post(&self, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let reply = match Route::from_path(path) {
+            Some(route) => route.answer(&self.0, body).await,
+            None => error(StatusCode::NOT_FOUND, "unknown path"),
+        };
+        let status = reply.status().as_u16();
+        let Ok(collected) = reply.into_body().collect().await;
+        (status, collected.to_bytes().to_vec())
+    }
+}
+
 pub async fn serve<S: LogStore + MetricStore + TraceStore + 'static, L: Alerts>(
     config: Config,
     search: Search<S>,
@@ -100,14 +196,7 @@ pub async fn run<S: LogStore + MetricStore + TraceStore + 'static, L: Alerts>(
     dashboards: Receiver<Vec<Dashboard>>,
 ) -> std::io::Result<()> {
     let read_timeout = Duration::from_secs(config.read_timeout_secs);
-    let state = Arc::new(State {
-        config,
-        search,
-        permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
-        asset_csp: asset_csp(assets.map_or("", |a| a.script_hashes)),
-        assets,
-        dashboards,
-    });
+    let state = Arc::new(State::new(config, search, assets, dashboards));
     let alerts = Arc::new(alerts);
     loop {
         let (stream, _) = accept_with_backoff(|| listener.accept()).await;
@@ -139,26 +228,25 @@ async fn handle<S: LogStore + MetricStore + TraceStore, L: Alerts>(
     request: Request<Incoming>,
 ) -> Reply {
     let path = request.uri().path();
-    let mut reply = match path {
-        "/api/logs/search" => search(state, request).await,
-        "/api/logs/counts" => counts(state, request).await,
-        "/api/metrics/query" => metrics_query(state, request).await,
-        "/api/metrics/names" => metrics_names(state, request).await,
-        "/api/metrics/tags" => metrics_tags(state, request).await,
-        "/api/traces/search" => traces_search(state, request).await,
-        "/api/traces/get" => traces_get(state, request).await,
-        "/api/alerts" => alert_states(state, alerts, request).await,
-        "/api/dashboards" => dashboard_definitions(state, request).await,
-        "/api/session" => session(state, request).await,
-        "/mcp" => mcp::handle(state, alerts, request).await,
-        _ => {
-            if request.method() == Method::GET
-                && let Some((body, content_type)) = state.assets.and_then(|a| (a.lookup)(path))
-            {
-                return asset_reply(body, content_type, &state.asset_csp);
+    let mut reply = match Route::from_path(path) {
+        Some(route) => match read_request(state, request).await {
+            Ok((body, _permit)) => route.answer(state, &body).await,
+            Err(reply) => reply,
+        },
+        None => match path {
+            "/api/alerts" => alert_states(state, alerts, request).await,
+            "/api/dashboards" => dashboard_definitions(state, request).await,
+            "/api/session" => session(state, request).await,
+            "/mcp" => mcp::handle(state, alerts, request).await,
+            _ => {
+                if request.method() == Method::GET
+                    && let Some((body, content_type)) = state.assets.and_then(|a| (a.lookup)(path))
+                {
+                    return asset_reply(body, content_type, &state.asset_csp);
+                }
+                return error(StatusCode::NOT_FOUND, "unknown path");
             }
-            return error(StatusCode::NOT_FOUND, "unknown path");
-        }
+        },
     };
     reply
         .headers_mut()
@@ -315,14 +403,6 @@ async fn answer<T>(
     }
 }
 
-async fn search<S: LogStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    search_logs(state, &body).await
-}
-
 async fn search_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
     let (query, limit, after) = match parse_request(body) {
         Ok(parsed) => parsed,
@@ -336,14 +416,6 @@ async fn search_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
         |page| encode_page(page, MAX_RESPONSE_BYTES),
     )
     .await
-}
-
-async fn counts<S: LogStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    count_logs(state, &body).await
 }
 
 async fn count_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
@@ -361,14 +433,6 @@ async fn count_logs<S: LogStore>(state: &State<S>, body: &[u8]) -> Reply {
     .await
 }
 
-async fn metrics_query<S: MetricStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    query_metrics(state, &body).await
-}
-
 async fn query_metrics<S: MetricStore>(state: &State<S>, body: &[u8]) -> Reply {
     let query = match parse_metrics_request(body) {
         Ok(query) => query,
@@ -382,14 +446,6 @@ async fn query_metrics<S: MetricStore>(state: &State<S>, body: &[u8]) -> Reply {
         encode_metrics,
     )
     .await
-}
-
-async fn metrics_names<S: MetricStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    list_metric_names(state, &body).await
 }
 
 async fn list_metric_names<S: MetricStore>(state: &State<S>, body: &[u8]) -> Reply {
@@ -407,14 +463,6 @@ async fn list_metric_names<S: MetricStore>(state: &State<S>, body: &[u8]) -> Rep
     .await
 }
 
-async fn metrics_tags<S: MetricStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    get_metric_tags(state, &body).await
-}
-
 async fn get_metric_tags<S: MetricStore>(state: &State<S>, body: &[u8]) -> Reply {
     let (name, start, end) = match parse_tags_request(body) {
         Ok(parsed) => parsed,
@@ -430,14 +478,6 @@ async fn get_metric_tags<S: MetricStore>(state: &State<S>, body: &[u8]) -> Reply
     .await
 }
 
-async fn traces_search<S: TraceStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    search_traces(state, &body).await
-}
-
 async fn search_traces<S: TraceStore>(state: &State<S>, body: &[u8]) -> Reply {
     let (query, limit, after) = match parse_traces_request(body) {
         Ok(parsed) => parsed,
@@ -451,14 +491,6 @@ async fn search_traces<S: TraceStore>(state: &State<S>, body: &[u8]) -> Reply {
         |page| encode_trace_page(page, MAX_RESPONSE_BYTES),
     )
     .await
-}
-
-async fn traces_get<S: TraceStore>(state: &State<S>, request: Request<Incoming>) -> Reply {
-    let (body, _permit) = match read_request(state, request).await {
-        Ok(read) => read,
-        Err(reply) => return reply,
-    };
-    get_trace(state, &body).await
 }
 
 async fn get_trace<S: TraceStore>(state: &State<S>, body: &[u8]) -> Reply {

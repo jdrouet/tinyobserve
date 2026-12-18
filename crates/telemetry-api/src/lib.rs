@@ -28,7 +28,7 @@ pub(crate) enum BadRequest {
     #[error("trace_id must be 32 hex characters")]
     TraceId,
 }
-pub use server::{run, serve};
+pub use server::{Routes, run, serve};
 
 /// An asset's body and content type.
 pub type Asset = (&'static [u8], &'static str);

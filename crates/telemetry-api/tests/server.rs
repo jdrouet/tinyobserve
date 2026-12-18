@@ -16,7 +16,7 @@ use tinyobserve_telemetry::{
     TagValue, TimeRange, TimeseriesPanel, Trace, TracePage, TraceQuery, TraceRoot, TraceStore,
     TraceSummary,
 };
-use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, run};
+use tinyobserve_telemetry_api::{Alerts, AlertsError, Assets, Config, MAX_BODY_BYTES, Routes, run};
 
 const AUTH: (&str, &str) = ("authorization", "Bearer secret");
 const JSON: (&str, &str) = ("content-type", "application/json");
@@ -2071,4 +2071,34 @@ fn mcp_tools_report_the_route_error_positions() {
             "{tool}"
         );
     }
+}
+
+#[test]
+fn routes_answer_like_the_listener() {
+    let routes = Routes::new(Search::new(Fake), LONG_TIMEOUT_SECS);
+    let post = |path: &str, body: &str| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(routes.post(path, body.as_bytes()))
+    };
+    assert_eq!(post("/api/nope", VALID).0, 404);
+
+    let over_http = search(start(LONG_TIMEOUT_SECS, LONG_TIMEOUT_SECS), VALID);
+    assert_eq!(
+        post("/api/logs/search", VALID),
+        (over_http.status, over_http.body)
+    );
+
+    let (status, body) = post(METRICS, &metrics_body("m", 100));
+    assert_eq!(status, 200);
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("timestamps_unix_nano")
+    );
+    let (status, body) = post(TRACE, &trace_body("aa"));
+    assert_eq!(status, 200);
+    assert!(String::from_utf8(body).unwrap().contains("spans"));
 }
