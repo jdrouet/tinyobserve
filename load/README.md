@@ -74,9 +74,9 @@ Every response is classified. Only `unexpected` fails a run. Refusals and timeou
 | Class | Response |
 |---|---|
 | `ok` | Ingest: 200 with an empty body. Query: 200 with a JSON body whose result field is non-empty (`logs`, `groups`, `metrics`, `traces`, `spans`) or whose `total` is a positive integer |
-| `refused` | 503 with "too many requests in flight" |
+| `refused` | 503 with "too many requests in flight", or an ingest 503 with "writer is not available" (the writer queue is full, ADR 0053) |
 | `timeout` | 408, a k6 request timeout (status 0, code 1050), or a query 503 with "timed out", the search deadline of #619 |
-| `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and storage 503s, and connection errors |
+| `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and "write failed" 503s, a query 503 "writer is not available", and connection errors |
 
 A 503 "timed out" on an ingest is `unexpected`. An exception while an iteration runs is also counted `unexpected`.
 

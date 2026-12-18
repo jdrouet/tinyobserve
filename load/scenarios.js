@@ -181,6 +181,7 @@ function classify(res, kind, key) {
     }
   }
   if (res.status === 503 && body.includes('too many requests in flight')) return 'refused';
+  if (res.status === 503 && kind === 'ingest' && body.includes('writer is not available')) return 'refused';
   if (res.status === 503 && kind === 'query' && body.includes('timed out')) return 'timeout';
   return res.status === 408 ? 'timeout' : 'unexpected';
 }
@@ -331,7 +332,8 @@ async function check() {
     [synthetic(408, ''), 'ingest', null, 'timeout'],
     [synthetic(0, null, 1050), 'ingest', null, 'timeout'],
     [synthetic(503, 'disk is above its cap'), 'ingest', null, 'unexpected'],
-    [synthetic(503, 'writer is not available'), 'ingest', null, 'unexpected'],
+    [synthetic(503, 'writer is not available'), 'ingest', null, 'refused'],
+    [synthetic(503, 'writer is not available'), 'query', 'logs', 'unexpected'],
     [synthetic(503, 'write failed'), 'query', 'logs', 'unexpected'],
     [synthetic(503, 'storage is not available'), 'query', 'logs', 'unexpected'],
     [synthetic(0, null, 1212), 'ingest', null, 'unexpected'],
