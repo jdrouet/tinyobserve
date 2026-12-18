@@ -99,7 +99,7 @@ ingest               null, or the ramp result for the ingest scenario
 `endpoints` has the ingest endpoints `logs.ingest`, `metrics.ingest` and `traces.ingest` (ingest and mixed), the seven query endpoints (query and mixed), and `load` (all three). Each entry holds:
 
 ```
-requests, ok, refused, timeouts, errors
+requests, ok, refused, refused_by_reason, timeouts, errors
 throughput_per_second   ok responses divided by duration_seconds; null for load
 latency_ms              { p50, p95, p99, max } of the ok responses; null for load, or when ok is 0
 ```
@@ -110,13 +110,15 @@ Setup is not in `duration_seconds`. `load` has counts only. `errors` counts the 
 
 ```
 latency_target_ms         LATENCY_TARGET_MS
-steps                     per step: { rate, planned, ok, refused, timeouts, p95_ms, sustained }
+steps                     per step: { rate, planned, ok, refused, refused_by_reason, timeouts, p95_ms, sustained }
 highest_sustained_rate    Batches per second, or null
 limit_reached             boolean
 dataset_exhausted         true when any step ran out of Batches
 ```
 
 `p95_ms` is null for a step with no ok response.
+
+`refused_by_reason` is `{in_flight, writer_unavailable, other}`, in each endpoint entry and each step. `in_flight` counts a 503 with "too many requests in flight". `writer_unavailable` counts the ingest 503 with "writer is not available" (ADR 0053). `other` counts any other refused response, and is always 0 until another response is classified refused (ADR 0048, ADR 0053). The three sum to `refused`.
 
 ## Exit codes
 
@@ -131,7 +133,7 @@ dataset_exhausted         true when any step ran out of Batches
 
 ## Self-check
 
-`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It prints `check passed`, and exits 255 on a mismatch.
+`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, and that a failed setup post puts its status and body in the error message. It prints `check passed`, and exits 255 on a mismatch.
 
 ## Known limits
 

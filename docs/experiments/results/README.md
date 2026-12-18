@@ -123,7 +123,7 @@ A bench run fails when the tool prints anything other than one result line with 
 | `scenario` | `ingest`, `query` or `mixed` |
 | `dataset_start` | The start passed to the generator |
 | `env` | The scenario settings that were set, plus `START`, `INGEST_URL` and `API_URL`. Tokens are never written. |
-| `runs` | `{command, summary, server, k6, k6_host}` for each run, with the full k6 summary of `load/README.md` |
+| `runs` | `{command, summary, server, k6, k6_host}` for each run, with the full k6 summary of `load/README.md`. Results published before #653 have no `refused_by_reason` in it. |
 | `runs[].server` | `{cpu_s, max_rss_kib}` of tinyobserve on oracle2: the CPU seconds (user plus system) over the k6 window, and its peak RSS since it started. The window runs from just before k6 starts to just after it exits, so it includes the k6 container start and its setup. |
 | `runs[].k6` | `{cpu_s, cpu_percent}` of the k6 container alone, from its own cgroup: the CPU seconds, and `cpu_s * 100 / (wall seconds * nproc)` over the same window, the share of all workstation CPUs, 0 to 100. Read this one to tell whether k6 was the limit (#628). |
 | `runs[].k6_host` | `{nproc, cpu_percent}` of the whole workstation over the same window: the busy share of all its CPUs, 0 to 100, with iowait counted as idle. It is context only, because other work on the workstation inflates it. |
