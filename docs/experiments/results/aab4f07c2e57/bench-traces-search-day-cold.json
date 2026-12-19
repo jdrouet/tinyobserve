@@ -1,0 +1,361 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "cold",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench traces search --mode cold --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.89,
+      0.98,
+      0.72
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.45,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 53
+  },
+  "started_at": "2026-12-19T07:15:27Z",
+  "finished_at": "2026-12-19T07:17:40Z",
+  "store": "traces",
+  "scenario": "search",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4516658015
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 4.64,
+        "user_s": 0.1,
+        "sys_s": 0.18,
+        "max_rss_kib": 7456
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4950300796
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.11,
+        "user_s": 0.09,
+        "sys_s": 0.18,
+        "max_rss_kib": 7484
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4715652942
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 4.84,
+        "user_s": 0.09,
+        "sys_s": 0.17,
+        "max_rss_kib": 7580
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5030216692
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.19,
+        "user_s": 0.11,
+        "sys_s": 0.19,
+        "max_rss_kib": 7580
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4968217852
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.12,
+        "user_s": 0.1,
+        "sys_s": 0.2,
+        "max_rss_kib": 7552
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5010824716
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.17,
+        "user_s": 0.1,
+        "sys_s": 0.17,
+        "max_rss_kib": 7384
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5142919421
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.31,
+        "user_s": 0.09,
+        "sys_s": 0.17,
+        "max_rss_kib": 7440
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5026403478
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.19,
+        "user_s": 0.1,
+        "sys_s": 0.21,
+        "max_rss_kib": 7584
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5022973298
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.19,
+        "user_s": 0.1,
+        "sys_s": 0.17,
+        "max_rss_kib": 7704
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5080462907
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.24,
+        "user_s": 0.11,
+        "sys_s": 0.2,
+        "max_rss_kib": 7584
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4970148704
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.09,
+        "user_s": 0.09,
+        "sys_s": 0.18,
+        "max_rss_kib": 7584
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4659687838
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 4.82,
+        "user_s": 0.09,
+        "sys_s": 0.18,
+        "max_rss_kib": 7472
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4937765060
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.1,
+        "user_s": 0.09,
+        "sys_s": 0.14,
+        "max_rss_kib": 7620
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4799877558
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 4.98,
+        "user_s": 0.11,
+        "sys_s": 0.21,
+        "max_rss_kib": 7588
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4972745428
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.09,
+        "user_s": 0.1,
+        "sys_s": 0.19,
+        "max_rss_kib": 7656
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4984544198
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.15,
+        "user_s": 0.11,
+        "sys_s": 0.17,
+        "max_rss_kib": 7520
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4970054794
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.13,
+        "user_s": 0.1,
+        "sys_s": 0.2,
+        "max_rss_kib": 7584
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        4974397674
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.14,
+        "user_s": 0.11,
+        "sys_s": 0.2,
+        "max_rss_kib": 7584
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5018854665
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.18,
+        "user_s": 0.11,
+        "sys_s": 0.19,
+        "max_rss_kib": 7592
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        5024456405
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 5.19,
+        "user_s": 0.12,
+        "sys_s": 0.19,
+        "max_rss_kib": 7532
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 4973571551,
+  "min": 4516658015,
+  "max": 5142919421,
+  "samples": [
+    4516658015,
+    4950300796,
+    4715652942,
+    5030216692,
+    4968217852,
+    5010824716,
+    5142919421,
+    5026403478,
+    5022973298,
+    5080462907,
+    4970148704,
+    4659687838,
+    4937765060,
+    4799877558,
+    4972745428,
+    4984544198,
+    4970054794,
+    4974397674,
+    5018854665,
+    5024456405
+  ],
+  "items": 20,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 7582,
+    "min": 7384,
+    "max": 7704
+  },
+  "cpu_percent": {
+    "median": 5.738896396652168,
+    "min": 4.509803921568627,
+    "max": 6.425702811244979
+  }
+}

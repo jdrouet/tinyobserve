@@ -1,0 +1,114 @@
+{
+  "kind": "bench",
+  "size": "small",
+  "mode": "warm",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench metrics names --mode warm --size small --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      3.39,
+      2.22,
+      1.65
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.46,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 188
+  },
+  "started_at": "2026-12-18T21:53:00Z",
+  "finished_at": "2026-12-18T21:53:01Z",
+  "store": "metrics",
+  "scenario": "names",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario names --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 20",
+      "samples": [
+        5761099,
+        5701105,
+        5594353,
+        64104080,
+        5746230,
+        5580557,
+        5775865,
+        5549138,
+        5522097,
+        5445061,
+        5394495,
+        57844771,
+        5958843,
+        5655439,
+        5428129,
+        5455620,
+        5410114,
+        5508150,
+        5495898,
+        5336516
+      ],
+      "items": 199,
+      "rusage": {
+        "wall_s": 0.24,
+        "user_s": 0.16,
+        "sys_s": 0.08,
+        "max_rss_kib": 5000
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 5564847,
+  "min": 5336516,
+  "max": 64104080,
+  "samples": [
+    5761099,
+    5701105,
+    5594353,
+    64104080,
+    5746230,
+    5580557,
+    5775865,
+    5549138,
+    5522097,
+    5445061,
+    5394495,
+    57844771,
+    5958843,
+    5655439,
+    5428129,
+    5455620,
+    5410114,
+    5508150,
+    5495898,
+    5336516
+  ],
+  "items": 199,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5000,
+    "min": 5000,
+    "max": 5000
+  },
+  "cpu_percent": {
+    "median": 100,
+    "min": 100,
+    "max": 100
+  }
+}

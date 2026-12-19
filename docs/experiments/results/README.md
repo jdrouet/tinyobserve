@@ -12,6 +12,7 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
 - `<size>` is `small` or `day`. `<mode>` is `cold` or `warm`.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
+- A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
 `tunnel-oracle2-upload.json` sits in `docs/experiments/results/`, outside `<sha12>/`.

@@ -1,0 +1,361 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "cold",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench traces lookup --mode cold --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.84,
+      0.75,
+      0.71
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.46,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 63
+  },
+  "started_at": "2026-12-19T07:33:32Z",
+  "finished_at": "2026-12-19T07:34:04Z",
+  "store": "traces",
+  "scenario": "lookup",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13352068
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.01,
+        "sys_s": 0.09,
+        "max_rss_kib": 5080
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12419345
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.02,
+        "sys_s": 0.12,
+        "max_rss_kib": 4992
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12138182
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.02,
+        "sys_s": 0.12,
+        "max_rss_kib": 5120
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12076015
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.02,
+        "sys_s": 0.11,
+        "max_rss_kib": 5088
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12564168
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.02,
+        "sys_s": 0.12,
+        "max_rss_kib": 5084
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13101034
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.02,
+        "sys_s": 0.09,
+        "max_rss_kib": 4956
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12671251
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.02,
+        "sys_s": 0.12,
+        "max_rss_kib": 4860
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        55479005
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.01,
+        "sys_s": 0.08,
+        "max_rss_kib": 5088
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12413804
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.01,
+        "sys_s": 0.09,
+        "max_rss_kib": 5084
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12554540
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.03,
+        "sys_s": 0.11,
+        "max_rss_kib": 4992
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13594158
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.02,
+        "sys_s": 0.08,
+        "max_rss_kib": 5088
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12834811
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.03,
+        "sys_s": 0.11,
+        "max_rss_kib": 4864
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12696198
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.03,
+        "sys_s": 0.12,
+        "max_rss_kib": 5120
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13535295
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.01,
+        "sys_s": 0.09,
+        "max_rss_kib": 4992
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13065678
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.01,
+        "sys_s": 0.09,
+        "max_rss_kib": 4860
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        58691822
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.01,
+        "sys_s": 0.08,
+        "max_rss_kib": 4852
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13306974
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.03,
+        "sys_s": 0.1,
+        "max_rss_kib": 5084
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        14445227
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.19,
+        "user_s": 0.02,
+        "sys_s": 0.13,
+        "max_rss_kib": 5080
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        13247300
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.18,
+        "user_s": 0.01,
+        "sys_s": 0.06,
+        "max_rss_kib": 5084
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        12683544
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.01,
+        "sys_s": 0.05,
+        "max_rss_kib": 5084
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 12950244,
+  "min": 12076015,
+  "max": 58691822,
+  "samples": [
+    13352068,
+    12419345,
+    12138182,
+    12076015,
+    12564168,
+    13101034,
+    12671251,
+    55479005,
+    12413804,
+    12554540,
+    13594158,
+    12834811,
+    12696198,
+    13535295,
+    13065678,
+    58691822,
+    13306974,
+    14445227,
+    13247300,
+    12683544
+  ],
+  "items": 2,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5082,
+    "min": 4852,
+    "max": 5120
+  },
+  "cpu_percent": {
+    "median": 66.66666666666667,
+    "min": 35.294117647058826,
+    "max": 83.33333333333334
+  }
+}

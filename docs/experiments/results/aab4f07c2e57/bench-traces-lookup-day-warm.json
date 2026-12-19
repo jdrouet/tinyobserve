@@ -1,0 +1,114 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench traces lookup --mode warm --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.84,
+      0.63,
+      0.64
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.44,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 52
+  },
+  "started_at": "2026-12-19T07:40:56Z",
+  "finished_at": "2026-12-19T07:40:56Z",
+  "store": "traces",
+  "scenario": "lookup",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 20",
+      "samples": [
+        924498,
+        848446,
+        815202,
+        835090,
+        923557,
+        826734,
+        818830,
+        799242,
+        790976,
+        853054,
+        909501,
+        807929,
+        805855,
+        808248,
+        781028,
+        776339,
+        787239,
+        806145,
+        801807,
+        857623
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.1,
+        "user_s": 0.02,
+        "sys_s": 0.02,
+        "max_rss_kib": 5080
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 811725,
+  "min": 776339,
+  "max": 924498,
+  "samples": [
+    924498,
+    848446,
+    815202,
+    835090,
+    923557,
+    826734,
+    818830,
+    799242,
+    790976,
+    853054,
+    909501,
+    807929,
+    805855,
+    808248,
+    781028,
+    776339,
+    787239,
+    806145,
+    801807,
+    857623
+  ],
+  "items": 2,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5080,
+    "min": 5080,
+    "max": 5080
+  },
+  "cpu_percent": {
+    "median": 40,
+    "min": 40,
+    "max": 40
+  }
+}
