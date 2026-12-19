@@ -23,16 +23,9 @@ KNOBS='"RAMP_START","RAMP_STEP","STEP_SECONDS","MAX_STEPS","LATENCY_TARGET_MS","
 SSH=(ssh -T -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=15
   -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 
-# Runs with the lock and the preflight; owns the run directory and cleans it before the lock is released.
-SUPERVISOR=$(
+# Finds the processes of the run by registered pid and by working directory, never by name (ADR 0049).
+SCAN=$(
   cat <<'EOF'
-sha=$1 mode=$2
-L=/run/lock/tinyobserve-oracle2.lock
-RUN= ended= bad= alive= finished= paused= pending=
-PP="^(sudo -n )?(timeout [0-9]+ )?perf (record|script) "
-now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-note() { echo "$(now) $sha $1" >"$L"; }
-refuse() { echo "refused $1"; note refused; exit 3; }
 owned() {
   c=$(readlink "/proc/$1/cwd" 2>/dev/null) && { [ "$c" = "$RUN" ]; return; }
   [ -e "/proc/$1" ] || return 1
@@ -41,14 +34,26 @@ owned() {
 }
 scan() {
   alive=
-  extra=$(pgrep -f "^\./tinyobserve"); s=$?
-  [ "$s" -le 1 ] || bad=1
+  extra=$(find /proc -mindepth 2 -maxdepth 2 -name cwd -lname "$RUN" 2>/dev/null | sed "s|^/proc/||; s|/cwd\$||")
   pidlist=$(cat "$RUN/pids") || bad=1
   for p in $pidlist $extra; do
     owned "$p"
     case $? in 0) alive="$alive $p" ;; 2) bad=1 ;; esac
   done
 }
+EOF
+)
+
+# Runs with the lock and the preflight; owns the run directory and cleans it before the lock is released.
+SUPERVISOR=$SCAN$'\n'$(
+  cat <<'EOF'
+sha=$1 mode=$2
+L=/run/lock/tinyobserve-oracle2.lock
+RUN= ended= bad= alive= finished= paused= pending=
+PP="^(sudo -n )?(timeout [0-9]+ )?perf (record|script) "
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+note() { echo "$(now) $sha $1" >"$L"; }
+refuse() { echo "refused $1"; note refused; exit 3; }
 unpause() {
   [ -n "$paused" ] || return 0
   if sudo -n docker unpause "$paused" </dev/null >/dev/null 2>&1 || [ "$(sudo -n docker inspect -f "{{.State.Status}}" "$paused" </dev/null 2>/dev/null)" = running ]; then paused=; else bad=1; echo "boinc could not be resumed"; fi
@@ -166,6 +171,9 @@ EOF
 WRAP='cd "$1" || exit 1; shift; exec 8>admit; flock 8 || exit 1; [ -e open ] || { echo "run closed" >&2; exit 1; }; echo $$ >>pids || exit 1; flock -u 8; exec 8>&-; exec "$@"'
 
 STOP='p=$(cat server.pid); d=$(pwd -P); mine() { [ "$(readlink "/proc/$p/cwd" 2>/dev/null)" = "$d" ]; }; mine && kill -TERM "$p" 2>/dev/null; i=0; while mine && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done; if mine; then echo "tinyobserve ignored TERM, killing it" >&2; kill -KILL "$p"; sleep 1; fi; ! mine'
+
+# Prints each tool of its arguments that oracle2 cannot run; perf is run through sudo.
+TOOLS='for t; do case $t in perf) sudo -n perf --version ;; /*) test -x "$t" ;; *) command -v "$t" ;; esac >/dev/null 2>&1 </dev/null || echo "$t"; done'
 
 TIME='/usr/bin/time -o rusage -f "%e %U %S %M"'
 
@@ -333,6 +341,14 @@ publish() {
   if rm -f -- "$staged"; then staged=; fi
 }
 
+# Links both profile files or neither; the first link is ours, so removing it undoes a failed second.
+publish_profile() {
+  publish "$work/profile.folded" "$1.folded" || return 1
+  publish "$work/profile.txt" "$1.txt" && return 0
+  rm -f -- "$1.folded" || log "could not remove $1.folded: it is half-published"
+  return 1
+}
+
 run_check() {
   local fail=0 k a mocks root=0
   [ "$(id -u)" -ne 0 ] || root=1
@@ -395,6 +411,19 @@ run_check() {
   expect "publish" "$(publish "$t/q1.json" "$t/new.json" && echo yes || echo no)" yes
   expect "publish never replaces" "$(publish "$t/q2.json" "$t/new.json" 2>/dev/null && echo yes || echo no)" no
   expect "publish keeps the first" "$(cmp -s "$t/q1.json" "$t/new.json" && echo yes || echo no)" yes
+  pp_case() (
+    local b
+    work=$t/pp
+    mkdir -p "$work"
+    echo f >"$work/profile.folded"
+    echo t >"$work/profile.txt"
+    ex() { if [ -e "$work/$1" ]; then printf 1; else printf 0; fi; }
+    a=$(publish_profile "$work/a" >/dev/null 2>&1 && echo yes || echo no)
+    : >"$work/b.txt"
+    b=$(publish_profile "$work/b" >/dev/null 2>&1 && echo yes || echo no)
+    echo "$a $(ex a.folded)$(ex a.txt) $b $(ex b.folded)"
+  )
+  expect "publish_profile gives both files or neither" "$(pp_case)" "yes 11 no 0"
   printf 'pf loadavg=0.1 0.2 0.3\npf boinc=paused\npf service=inactive\npf otelcol_contrib=active\npf crowdsec=\npf processes=0\npf cpu=X Y\npf nproc=2\npf mem_total_kib=8\npf kernel=6.1\n' >"$t/pf.txt"
   expect "pf boinc" "$(parse_pf "$t/pf.txt" | jq -c .preflight.boinc)" '"paused"'
   expect "pf services" "$(parse_pf "$t/pf.txt" | jq -c .preflight.services)" '{"otelcol-contrib":"active","crowdsec":""}'
@@ -550,8 +579,42 @@ bench;main;<impl X for Y>::run;[unknown] 1'
   expect "sweep keeps a run whose tunnel it cannot probe" "$(kept noprobe noexec) $(grep -c 'could not check the tunnel of a killed run (pid [0-9]*), kept' "$t/sweep.err")" "11 2"
   expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$root" = 1 ]; then echo 00; else echo 10; fi)"
   expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
+  expect "tools lists a missing tool" "$(sh -c "$TOOLS" tools /nonexistent/time sh)" /nonexistent/time
+  scan_case() {
+    local sv=$t/scan o out
+    mkdir -p "$sv"
+    : >"$sv/pids"
+    sv=$(cd "$sv" && pwd -P)
+    (cd "$sv" && exec sleep 600) &
+    o=$!
+    i=0
+    while [ "$(readlink "/proc/$o/cwd")" != "$sv" ] && [ "$i" -lt 50 ]; do
+      command sleep 0.1
+      i=$((i + 1))
+    done
+    out=$(sh -c "$SCAN"$'\nRUN=$1; scan; echo $alive $bad' scan "$sv" 2>&1) || out="scan failed: $out"
+    kill "$o" 2>/dev/null
+    wait "$o" 2>/dev/null || true
+    echo "$out $o"
+  }
+  out=$(scan_case)
+  expect "scan finds an unregistered process by its cwd" "${out% *}" "${out##* }"
+  fake=$t/fake
+  mkdir -p "$fake" "$t/ft"
+  printf 'echo "$*" >>"$FAKE_LOG"\ncase $* in *" tools "*) printf "%%s\\n" "$FAKE_MISSING" ;; esac\nexit 0\n' >"$fake/ssh"
+  printf 'echo docker >>"$FAKE_LOG"\nexit 1\n' >"$fake/docker"
+  chmod +x "$fake/ssh" "$fake/docker"
+  missing_case() {
+    a=0
+    : >"$t/fake.log"
+    PATH=$fake:$PATH TMPDIR=$t/ft FAKE_LOG=$t/fake.log FAKE_MISSING=$1 "$repo/scripts/oracle2.sh" bench logs ingest --mode warm --size small --out "$t/fx" "${@:2}" >"$t/fake.out" 2>&1 || a=$?
+  }
+  missing_case /usr/bin/time
+  expect "a missing time fails before the build" "$a $(grep -c 'cannot run /usr/bin/time' "$t/fake.out") $(grep -c docker "$t/fake.log")" "1 1 0"
+  missing_case perf --profile
+  expect "a missing perf fails before the build" "$a $(grep -c 'cannot run perf' "$t/fake.out") $(grep -c 'tools perf setpriv' "$t/fake.log") $(grep -c docker "$t/fake.log")" "1 1 1 0"
   expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
-  case $SUPERVISOR$WRAP$PROC$FOLD in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
+  case $SUPERVISOR$WRAP$PROC$FOLD$TOOLS in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
   exit 0
@@ -569,6 +632,13 @@ remote() {
   wait "$child" || st=$?
   child=
   return "$st"
+}
+# Fails before the build, the lock and the copy when oracle2 lacks a tool the bench needs.
+require_tools() {
+  local list=/usr/bin/time miss
+  [ -z "$profile" ] || list="perf setpriv"
+  miss=$(remote "sh -c '$TOOLS' tools $list") || die "cannot reach oracle2"
+  [ -z "$miss" ] || die "oracle2 cannot run ${miss//$'\n'/ }: install it there (perf also needs passwordless sudo); nothing was locked or copied"
 }
 wrapped() { remote "sh -c '$WRAP' wrap $run $1"; }
 drop() { wrapped "$DROP" || die "cache drop failed"; }
@@ -973,6 +1043,7 @@ case $probe in
   75) die "oracle2 is busy: a run holds the lock since $("${SSH[@]}" "$HOST" "cat $LOCK" </dev/null 2>/dev/null || echo unknown); measurements on oracle2 never overlap. Wait for it to finish." 3 ;;
   *) die "cannot reach oracle2" ;;
 esac
+[ "$cmd" != bench ] || require_tools
 
 work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" tinyobserve-run.XXXXXX)
 echo $$ >"$work/pid"
@@ -1020,8 +1091,7 @@ if [ "$cmd" = bench ]; then run_bench; else run_load; fi
 release finish
 if [ "$verdict" != clean ]; then die "oracle2 was not reported clean (verdict: $verdict): no result published"; fi
 if [ -n "$profile" ]; then
-  publish "$work/profile.folded" "$out.folded" || die "cannot publish: $out.folded appeared meanwhile"
-  publish "$work/profile.txt" "$out.txt" || die "cannot publish: $out.txt appeared meanwhile"
+  publish_profile "$out" || die "cannot publish: $out.folded or $out.txt appeared meanwhile; neither is published"
   echo "$out.folded"
   echo "$out.txt"
 else

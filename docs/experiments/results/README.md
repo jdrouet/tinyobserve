@@ -29,7 +29,7 @@ A round report cites a result by its path and by its `commit` field, the full 40
 
 ## Running the runner
 
-Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The measured commit must exist in the local checkout.
+Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The runner checks for the ones the bench needs (`/usr/bin/time`, or `perf` and `setpriv` with `--profile`) before it builds, takes the lock or copies anything, and exits 1 naming the missing one. The measured commit must exist in the local checkout.
 
 ```
 scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]
@@ -44,7 +44,7 @@ On success, stdout ends with the path of the result (a `--profile` run prints th
 | Exit | Meaning |
 |---|---|
 | 0 | The result was published and oracle2 was reported clean. |
-| 1 | A build, a run, the lock connection or the publish failed, or oracle2 was not reported clean. No result is published. |
+| 1 | A build, a run, the lock connection or the publish failed, oracle2 was not reported clean, or oracle2 lacks a tool the bench needs. No result is published. |
 | 2 | Usage error, a commit that is not in the local checkout, a `load/` or `scripts/load.sh` with uncommitted changes, or an output file that already exists. |
 | 3 | oracle2 is busy, the preflight refused the run, or the load stayed above 0.5 for the whole wait. No result is published. A busy run changes nothing on oracle2; after a refusal the supervisor cleaned oracle2 and resumed boinc if the run paused it. A refusal at the wait exits 3 only when the supervisor session ended successfully with the verdict `aborted`; otherwise the exit is 1. |
 
@@ -54,7 +54,7 @@ The runner builds the commit in Docker on the workstation from a clean export, s
 
 ## Profiles
 
-`bench --profile` runs the bench under `perf record` (`cpu-clock`, 99 Hz, dwarf call graphs) with the same lock, settle wait and cleanup, and publishes two files instead of a result: `<stem>.folded` and `<stem>.txt`. `--out` sets the stem, and the runner exits 2 if either file exists. The default stem is `<sha12>/<name>-<size>-<mode>-profile`.
+`bench --profile` runs the bench under `perf record` (`cpu-clock`, 99 Hz, dwarf call graphs) with the same lock, settle wait and cleanup, and publishes two files instead of a result: `<stem>.folded` and `<stem>.txt`. `--out` sets the stem, and the runner exits 2 if either file exists. If either file appears during the run, neither is published. The default stem is `<sha12>/<name>-<size>-<mode>-profile`.
 
 - `.folded` has one line per distinct stack, `comm;root;...;leaf count`, the input of any flame graph tool. A `;` in a frame name is written `:`.
 - `.txt` starts with `#` lines (invocation, commits, the perf command, the sample count) and lists `self% total% function` for each function at or above 0.5%, largest total first. Self is the share of samples whose leaf is the function. Total is the share of samples that have it anywhere in the stack, counted once per sample.
@@ -142,6 +142,6 @@ A load run fails when k6 exits non-zero, leaves no summary, or leaves a summary 
 
 ## When oracle2 is not clean
 
-After every run, a supervisor on oracle2 stops the run's processes, deletes its run directory and checks that no `tinyobserve` process or run directory remains. It reports `clean`, `aborted` (the run did not finish) or `NOT clean`. The runner publishes a result only on `clean`. On `NOT clean` it exits 1 and publishes nothing. The next run is refused until the leftover process or directory is gone, so inspect oracle2 over ssh and stop it.
+After every run, a supervisor on oracle2 stops the run's processes: every registered process and every process whose working directory is the run directory, deletes its run directory and checks that no `tinyobserve` process or run directory remains. It reports `clean`, `aborted` (the run did not finish) or `NOT clean`. The runner publishes a result only on `clean`. On `NOT clean` it exits 1 and publishes nothing. The next run is refused until the leftover process or directory is gone, so inspect oracle2 over ssh and stop it.
 
 If the workstation is killed with SIGKILL, oracle2 is still cleaned, but the local work directory (under `TMPDIR`, or `/var/tmp`) and an SSH tunnel master remain on the workstation. The next run removes them and logs it, or keeps them for the next run if the tunnel cannot be closed or checked. A reused pid keeps them until that process ends, a run killed before it wrote its pid leaves a directory the sweep skips, and a directory under another `TMPDIR` is not seen.
