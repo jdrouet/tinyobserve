@@ -46,9 +46,9 @@ On success, stdout ends with the path of the result (a `--profile` run prints th
 | 0 | The result was published and oracle2 was reported clean. |
 | 1 | A build, a run, the lock connection or the publish failed, or oracle2 was not reported clean. No result is published. |
 | 2 | Usage error, a commit that is not in the local checkout, a `load/` or `scripts/load.sh` with uncommitted changes, or an output file that already exists. |
-| 3 | oracle2 is busy, the preflight refused the run, or the load stayed above 0.5 for the whole wait. No result is published. A busy run changes nothing on oracle2; after a refusal the supervisor cleaned oracle2 and resumed boinc if the run paused it. A refusal at the wait exits 3 only when the supervisor session ended successfully with the verdict `aborted`; otherwise the exit is 1. |
+| 3 | oracle2 is busy, the preflight refused the run, or the load stayed above 0.5 or the steal above 10% for the whole wait. No result is published. A busy run changes nothing on oracle2; after a refusal the supervisor cleaned oracle2 and resumed boinc if the run paused it. A refusal at the wait exits 3 only when the supervisor session ended successfully with the verdict `aborted`; otherwise the exit is 1. |
 
-The preflight refuses a run while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. It records the 1-minute load average but does not refuse on it. Right before the first measured run, with the lock held, the runner waits for the load to drop to 0.5 or below, so back-to-back runs need no manual retry. It probes about every 10 seconds and gives up after 300 seconds, or after the number of whole seconds in `ORACLE2_SETTLE_TIMEOUT`; `0` probes once and does not wait. If the load is still above 0.5, the run is refused with the load and the time waited in the message; the exit status follows the table above. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
+The preflight refuses a run while the `tinyobserve` service is neither `inactive` nor `failed`, or while any `tinyobserve` process runs. It records the 1-minute load average but does not refuse on it. Right before the first measured run, with the lock held, the runner waits for the load to drop to 0.5 or below, so back-to-back runs need no manual retry. It also waits for the CPU steal to drop to 10% or below, measured over 5 seconds at each probe (ADR 0054). It probes about every 15 seconds and gives up after 300 seconds, or after the number of whole seconds in `ORACLE2_SETTLE_TIMEOUT`; `0` probes once and does not wait. If the load is still above 0.5 or the steal above 10%, the run is refused with both values and the time waited in the message; the exit status follows the table above. Measurements on oracle2 never overlap: a second invocation exits 3 while one is running.
 
 The runner builds the commit in Docker on the workstation from a clean export, so uncommitted changes in the working tree do not affect a result. For `load`, the k6 scripts come from the runner checkout, so one instrument compares commits.
 
@@ -96,8 +96,9 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `runner_commit` | HEAD of the runner checkout |
 | `invocation` | The command line of the runner |
 | `host` | `name` (`oracle2`), `cpu`, `nproc`, `mem_total_kib`, `kernel` |
-| `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start`, `processes_at_start` and `settle_wait_s` (seconds waited for the load) from the check right before the first measured run |
+| `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `max_steal_percent`, `service`, `processes`, then `loadavg_at_start`, `steal_percent_at_start`, `service_at_start`, `processes_at_start` and `settle_wait_s` (seconds waited for the load and the steal) from the check right before the first measured run |
 | `started_at`, `finished_at` | UTC, around the measured runs |
+| `steal_percent` | Share of oracle2's CPU time taken by the hypervisor between `started_at` and `finished_at`, in percent of all CPU time (ADR 0054). It is the CPU-steal counterpart of the load average recorded in `preflight`. Results published before #657 do not have it |
 | `runs` | One entry per invocation of the tool |
 
 ## Bench fields
