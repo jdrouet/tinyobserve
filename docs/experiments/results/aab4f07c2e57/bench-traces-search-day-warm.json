@@ -1,0 +1,114 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "aab4f07c2e575404878ddf9a6039cb5bab7d52ac",
+  "runner_commit": "739a1dca2d0e682a3021456321f14f1fa196692b",
+  "invocation": "scripts/oracle2.sh bench traces search --mode warm --runs 20 --commit aab4f07",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      1.17,
+      0.94,
+      0.76
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.43,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 53
+  },
+  "started_at": "2026-12-19T07:24:35Z",
+  "finished_at": "2026-12-19T07:26:30Z",
+  "store": "traces",
+  "scenario": "search",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit aab4f07c2e575404878ddf9a6039cb5bab7d52ac --db db/run-1 --runs 20",
+      "samples": [
+        5275917893,
+        5414568122,
+        5523917125,
+        5544338630,
+        5557246619,
+        5559133209,
+        5551335657,
+        5272352630,
+        5519998504,
+        5541233486,
+        5242102393,
+        5368711620,
+        5544600385,
+        5399727607,
+        5543281199,
+        5127292637,
+        5524614295,
+        5521412027,
+        5332383074,
+        5061382178
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 112.72,
+        "user_s": 1.57,
+        "sys_s": 2.63,
+        "max_rss_kib": 7456
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 5520705265,
+  "min": 5061382178,
+  "max": 5559133209,
+  "samples": [
+    5275917893,
+    5414568122,
+    5523917125,
+    5544338630,
+    5557246619,
+    5559133209,
+    5551335657,
+    5272352630,
+    5519998504,
+    5541233486,
+    5242102393,
+    5368711620,
+    5544600385,
+    5399727607,
+    5543281199,
+    5127292637,
+    5524614295,
+    5521412027,
+    5332383074,
+    5061382178
+  ],
+  "items": 20,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 7456,
+    "min": 7456,
+    "max": 7456
+  },
+  "cpu_percent": {
+    "median": 3.7260468417317245,
+    "min": 3.7260468417317245,
+    "max": 3.7260468417317245
+  }
+}
