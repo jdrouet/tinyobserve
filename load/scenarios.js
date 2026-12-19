@@ -202,7 +202,9 @@ function tagsOf(verdict, res, endpoint, step) {
   return verdict === 'refused' ? { ...tags, reason: reason(res) } : tags;
 }
 
-const describe = (res) => `status ${res.status} code ${res.error_code} body ${JSON.stringify(String(res.body ?? '').slice(0, 200))}`;
+const describe = (res) =>
+  `status ${res.status} code ${res.error_code}${res.error ? ` error ${JSON.stringify(res.error)}` : ''} body ${JSON.stringify(String(res.body ?? '').slice(0, 200))}`;
+const unexpectedLine = (res, endpoint, step) => `${endpoint}${step === undefined ? '' : ` step ${step}`}: ${describe(res)}`;
 
 function record(res, endpoint, kind, key, step) {
   const verdict = classify(res, kind, key);
@@ -211,7 +213,7 @@ function record(res, endpoint, kind, key, step) {
   counter.add(1, tags);
   if (verdict === 'ok' && endpoint !== 'load') latency.add(res.timings.duration, tags);
   if (verdict === 'unexpected') {
-    console.error(`${endpoint}: ${describe(res)}`);
+    console.error(unexpectedLine(res, endpoint, step));
   }
   return verdict;
 }
@@ -368,6 +370,9 @@ async function check() {
     [logs('{"total":"3"}'), 'query', 'total', 'unexpected'],
     [logs('{}'), 'query', 'total', 'unexpected'],
   ];
+  const eof = { status: 0, body: null, error_code: 1000, error: 'EOF' };
+  if (unexpectedLine(eof, 'logs.ingest', 7) !== 'logs.ingest step 7: status 0 code 1000 error "EOF" body ""') throw new Error('unexpected line without the step or the error');
+  if (unexpectedLine(eof, 'metrics.rate') !== 'metrics.rate: status 0 code 1000 error "EOF" body ""') throw new Error('unexpected line without a step');
   const wrong = rows.filter(([res, kind, key, want]) => classify(res, kind, key) !== want);
   if (wrong.length > 0) throw new Error(`classify mismatch: ${JSON.stringify(wrong)}`);
 

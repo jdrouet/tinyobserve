@@ -138,7 +138,7 @@ A bench run fails when the tool prints anything other than one result line with 
 | `http_probe_ms` | See above, as `median`, `min` and `max` |
 | `network` | A note that every latency includes the tunnel |
 
-A load run fails when k6 exits non-zero, leaves no summary, or leaves a summary with `passed` false.
+A load run fails when k6 exits non-zero, leaves no summary, or leaves a summary with `passed` false. When it does, before cleanup the runner copies tinyobserve's output of that run (stdout and stderr) from oracle2 to `${TMPDIR:-/var/tmp}/tinyobserve-abort-<sha12>-<name>-run<N>.<random>.log` and prints the path. The file ends with a line saying whether tinyobserve was still running at the abort. The copy is never under this directory and never published.
 
 ## When oracle2 is not clean
 

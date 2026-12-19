@@ -69,7 +69,7 @@ The query windows end at the last file of the dataset. `traces.lookup` reads the
 
 ## Responses
 
-Every response is classified. Only `unexpected` fails a run. Refusals and timeouts are counted, and they end the sustained run of the ramp.
+Every response is classified. Only `unexpected` fails a run. Refusals and timeouts are counted, and they end the sustained run of the ramp. Each unexpected response is logged on stderr with its endpoint, its step (ingest ramp), its status, k6's error code and message, and the first 200 characters of the body.
 
 | Class | Response |
 |---|---|
@@ -133,7 +133,7 @@ dataset_exhausted         true when any step ran out of Batches
 
 ## Self-check
 
-`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, and that a failed setup post puts its status and body in the error message. It prints `check passed`, and exits 255 on a mismatch.
+`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, and that a failed setup post puts its status and body in the error message, and that the line logged for an unexpected response names the endpoint, the step, and k6's error code and message. It prints `check passed`, and exits 255 on a mismatch.
 
 ## Known limits
 

@@ -289,6 +289,25 @@ sweep() {
 
 # Accepts a k6 run only when it exited 0 and left a summary that passed.
 k6_accepted() { [ "$1" -eq 0 ] && [ -f "$2" ] && x jq -se 'length == 1 and .[0].passed == true' "$2" >/dev/null 2>&1; }
+# Copies tinyobserve's stderr of run N off oracle2 before the run directory goes; a failed copy never changes the exit status.
+keep_server_log() {
+  local f
+  f=$(mktemp -p "${TMPDIR:-/var/tmp}" "tinyobserve-abort-$sha12-$name-run$1.XXXXXX.log") || { log "cannot keep tinyobserve's stderr of run $1"; return 0; }
+  if remote "cd $run && { if kill -0 \$(cat server.pid 2>/dev/null) 2>/dev/null; then s='was still running'; else s='had exited'; fi; cat tinyobserve.log; r=\$?; echo \"# tinyobserve \$s at the abort\"; exit \$r; }" >"$f"; then
+    log "kept tinyobserve's stderr of run $1: $f"
+  elif [ -s "$f" ]; then
+    log "could not copy all of tinyobserve's stderr of run $1, kept what arrived: $f"
+  else
+    rm -f -- "$f"
+    log "could not copy tinyobserve's stderr of run $1: nothing arrived"
+  fi
+}
+# Accepts run N of k6 or keeps the server's stderr and dies.
+accept_k6_run() {
+  k6_accepted "$2" "$work/out-$1/$scenario.json" && return 0
+  keep_server_log "$1"
+  die "run $1 failed: k6 exited $2"
+}
 # Accepts one JSON line that holds the commit and exactly N numeric samples.
 bench_line_ok() {
   [ "$(x wc -l <"$1")" -eq 1 ] &&
@@ -389,7 +408,46 @@ run_check() {
   expect "bench line with a NaN sample" "$(bench_line_ok "$t/b-nan.json" c 1 && echo yes || echo no)" no
   expect "bench line with an infinite sample" "$(bench_line_ok "$t/b-inf.json" c 1 && echo yes || echo no)" no
   expect "k6 failed summary" "$(k6_accepted 0 "$t/failed.json" && echo yes || echo no)" no
-  mkdir "$t/dest"
+  mkdir "$t/ev" "$t/dest"
+  expect "abort keeps the server log" "$(
+    remote() { echo line1; }
+    sha12=abc name=load-ingest run=/r scenario=ingest work=$t/k6w
+    rc=0
+    (TMPDIR=$t/ev accept_k6_run 1 99) 2>"$t/ev.err" || rc=$?
+    echo "$rc $(head -n 1 "$t"/ev/tinyobserve-abort-abc-load-ingest-run1.*.log) $(grep -c "kept tinyobserve's stderr of run 1: $t/ev/tinyobserve-abort-" "$t/ev.err")"
+  )" "1 line1 1"
+  expect "abort log of a dead server" "$(
+    remote() { sh -c "$1"; }
+    sha12=abc name=load-ingest run=$t/run scenario=ingest work=$t/k6w
+    rm -rf "$run" "$t"/ev/* && mkdir "$run" && echo line1 >"$run/tinyobserve.log" && echo none >"$run/server.pid"
+    (TMPDIR=$t/ev keep_server_log 1) 2>"$t/ev.err"
+    f=$(ls "$t"/ev/tinyobserve-abort-abc-load-ingest-run1.*.log)
+    echo "$(head -n 1 "$f") $(tail -n 1 "$f") $(grep -c "kept tinyobserve's stderr of run 1: $f" "$t/ev.err")"
+  )" "line1 # tinyobserve had exited at the abort 1"
+  expect "abort log without a server log" "$(
+    remote() { sh -c "$1"; }
+    sha12=abc name=load-ingest run=$t/run scenario=ingest work=$t/k6w
+    rm -rf "$run" "$t"/ev/* && mkdir "$run"
+    (TMPDIR=$t/ev keep_server_log 1) 2>"$t/ev.err"
+    grep -c "kept what arrived" "$t/ev.err"
+  )" 1
+  expect "abort log when nothing arrives" "$(
+    remote() { return 1; }
+    sha12=abc name=load-ingest run=$t/run scenario=ingest work=$t/k6w
+    rm -f "$t"/ev/*
+    (TMPDIR=$t/ev keep_server_log 1) 2>"$t/ev.err"
+    echo "$(grep -c "could not copy tinyobserve's stderr of run 1: nothing arrived" "$t/ev.err") $(find "$t/ev" -type f | wc -l)"
+  )" "1 0"
+  expect "an accepted run keeps nothing" "$(
+    remote() { echo line1; }
+    sha12=abc name=load-ingest run=/r scenario=ingest work=$t/k6w
+    mkdir -p "$work/out-2"
+    cp "$t/q1.json" "$work/out-2/ingest.json"
+    rm -f "$t"/ev/*
+    rc=0
+    TMPDIR=$t/ev accept_k6_run 2 0 || rc=$?
+    echo "$rc $(find "$t/ev" -type f | wc -l)"
+  )" "0 0"
   expect "publish over a directory" "$(publish "$t/q1.json" "$t/dest" 2>/dev/null && echo yes || echo no)" no
   expect "publish leaves the directory empty" "$(ls -A "$t/dest")" ''
   expect "publish" "$(publish "$t/q1.json" "$t/new.json" && echo yes || echo no)" yes
@@ -886,7 +944,7 @@ run_load() {
     k6_status=0
     wait "$k6_pid" || k6_status=$?
     k6_pid=
-    k6_accepted "$k6_status" "$work/out-$i/$scenario.json" || die "run $i failed: k6 exited $k6_status"
+    accept_k6_run "$i" "$k6_status"
     sample_server b "$i"
     server=$(server_usage "$work/proc-a-$i" "$work/proc-b-$i") || die "cannot compute the server usage of run $i"
     k6host=$(host_cpu "$work/cpu-a-$i" "$work/cpu-b-$i" "$(nproc)") || die "cannot compute the workstation CPU of run $i"
