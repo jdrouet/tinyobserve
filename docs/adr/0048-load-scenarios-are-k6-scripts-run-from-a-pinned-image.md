@@ -1,6 +1,7 @@
 # Load scenarios are k6 scripts run from a pinned image
 
 Amended by ADR 0053: an ingest 503 "writer is not available" counts as refused.
+Amended by ADR 0054: the scenarios also run in a local Compose stack capped to a Raspberry Pi 4B.
 
 Issue #613. The ingest rate tinyobserve sustains and the query latency under ingest need a load test over HTTP, on the dataset of ADR 0046. The storage benchmarks of ADR 0047 isolate the store and cannot show the whole path. The load test must be repeatable, must send each Batch once (ADR 0016), and must leave a result the runner (#614) can read.
 

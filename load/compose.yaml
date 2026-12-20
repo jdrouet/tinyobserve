@@ -1,0 +1,59 @@
+name: tinyobserve-load
+
+# Run through scripts/load-stack.sh, which sets START and empties the store (ADR 0054).
+services:
+  tinyobserve:
+    build: ..
+    # A Raspberry Pi 4B has 4 Cortex-A72 cores at 1.5 GHz, about 1.2 modern x86 cores.
+    # ponytail: a CFS quota throttles in bursts, unlike 4 slow cores; tail latency reads high.
+    cpus: ${TINYOBSERVE_CPUS:-1.2}
+    mem_limit: ${TINYOBSERVE_MEMORY:-4g}
+    memswap_limit: ${TINYOBSERVE_MEMORY:-4g}
+    volumes:
+      - ./config.toml:/etc/tinyobserve/config.toml:ro
+      - store:/var/lib/tinyobserve
+
+  dataset:
+    build:
+      context: ..
+      target: dataset-gen
+    # The store and data volumes are emptied before each run, so --out is empty.
+    command: sh -c 'exec tinyobserve-dataset-gen --out /data --size "$$SIZE" --start "$$START"'
+    environment:
+      SIZE: ${SIZE:-day}
+      START: ${START:?run the stack through scripts/load-stack.sh}
+    volumes:
+      - data:/data
+
+  k6:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    init: true
+    user: ${LOAD_USER:?run the stack through scripts/load-stack.sh}
+    depends_on:
+      tinyobserve:
+        condition: service_started
+      dataset:
+        condition: service_completed_successfully
+    command: run /load/scenarios.js
+    environment:
+      SCENARIO: ${SCENARIO:?}
+      START: ${START}
+      INGEST_TOKEN: load-ingest-token
+      API_TOKEN: load-api-token
+      INGEST_URL: http://tinyobserve:4318
+      API_URL: http://tinyobserve:8080
+      RAMP_START: ${RAMP_START:-}
+      RAMP_STEP: ${RAMP_STEP:-}
+      STEP_SECONDS: ${STEP_SECONDS:-}
+      MAX_STEPS: ${MAX_STEPS:-}
+      LATENCY_TARGET_MS: ${LATENCY_TARGET_MS:-}
+      DURATION_SECONDS: ${DURATION_SECONDS:-}
+      INGEST_PER_MINUTE: ${INGEST_PER_MINUTE:-}
+    volumes:
+      - .:/load:ro
+      - data:/data:ro
+      - ${OUT:?}:/out
+
+volumes:
+  store:
+  data:
