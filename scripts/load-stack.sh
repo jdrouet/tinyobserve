@@ -14,6 +14,10 @@ run_seconds() { echo $((3 * 3600 + 10#$1)); }
 # After the copy: the setup timeout, the run, then 15 min for teardown and the backstop.
 post_seconds() { echo $((2 * 3600 + 10#$1 + 900)); }
 
+utc_day() { # UNIX_TIME: its UTC date, with GNU date (-d @N) or BSD date (-r N)
+  date -u -d "@$1" +%F 2>/dev/null || date -u -r "$1" +%F
+}
+
 per_day() { # SIZE SIGNAL: files in one day of the dataset
   case "$1/$2" in
     day/metrics) echo 2880 ;;
@@ -46,7 +50,7 @@ parts() { # START: the partition files of a snapshot starting at START
   local s k d
   for s in "${SIGNALS[@]}"; do
     for k in 0 1 2 3 4 5; do
-      d=$(date -u -d "@$(($1 + k * 86400))" +%F) || return 1
+      d=$(utc_day "$(($1 + k * 86400))") || return 1
       echo "$s/$d.sqlite"
     done
   done
@@ -90,7 +94,7 @@ fresh() { # META COMMIT SIZE NOW RUN
 inventory() { # START: the partitions of 6 days of data, 7 dates unless START is a midnight
   local s o
   for s in "${SIGNALS[@]}"; do
-    for o in 0 86400 172800 259200 345600 432000 518399; do date -u -d "@$(($1 + o))" +%F; done | sort -u | sed "s|^|$s/|; s|\$|.sqlite|"
+    for o in 0 86400 172800 259200 345600 432000 518399; do utc_day "$(($1 + o))"; done | sort -u | sed "s|^|$s/|; s|\$|.sqlite|"
   done
 }
 
@@ -133,11 +137,11 @@ check() {
   expect stale "DAYS=5" "$(edit 's/^DAYS=.*/DAYS=5/' "$meta")" $((built + 60))
   expect stale "two DAYS lines" "$(edit 's/^DAYS=6$/DAYS=6\nDAYS=6/' "$meta")" $((built + 60))
   expect stale "FILES metrics short by a day" "$(edit 's/^FILES metrics .*/FILES metrics 14400/' "$meta")" $((built + 60))
-  d=$(date -u -d "@$start" +%F)
+  d=$(utc_day "$start")
   expect stale "PART traces missing" "$(grep -Fvx "PART traces/$d.sqlite" <<<"$meta")" $((built + 60))
   expect stale "PART present, file absent" "$(grep -Fvx "traces/$d.sqlite" <<<"$meta")" $((built + 60))
-  d=$(date -u -d "@$((start + 518399))" +%F)
-  [ "$d" != "$(date -u -d "@$((start + 432000))" +%F)" ] || { echo "check failed: fixture lacks a seventh date" >&2; failed=1; }
+  d=$(utc_day "$((start + 518399))")
+  [ "$d" != "$(utc_day "$((start + 432000))")" ] || { echo "check failed: fixture lacks a seventh date" >&2; failed=1; }
   expect stale "seventh PART present, file absent" "$(grep -Fvx "traces/$d.sqlite" <<<"$meta")" $((built + 60))
   expect stale "seventh file present, PART absent" "$(grep -Fvx "PART traces/$d.sqlite" <<<"$meta")" $((built + 60))
   expect stale "file on disk outside the inventory" "$meta
@@ -163,6 +167,8 @@ traces/1999-01-01.sqlite" $((built + 60))
   ! outlives $((now + 3601)) "$start" "$(post_seconds 60)" || { echo "check failed: deadline refused after 1 h and 1 s" >&2; failed=1; }
 
   built=$((m + 3600))
+  equal "utc_day, midnight" "$(utc_day "$m")" 2026-12-17
+  equal "utc_day, last second of the day before" "$(utc_day $((m - 1)))" 2026-12-16
   equal "start, early in the day" "$(snapshot_start "$built" "$run")" $((built - 604800))
   built=$((m + 86400 - REUSE_SECONDS - run - 1))
   equal "start, last second before the midnight window" "$(snapshot_start "$built" "$run")" $((built - 604800))
@@ -204,8 +210,8 @@ if [ "${FULL_STORE:-}" = 1 ]; then
   duration_ok "$DURATION_SECONDS" || usage
   export DURATION_SECONDS
   case "${SIZE:-day}" in small | day) ;; *) usage ;; esac
-  date -u -d @0 +%F >/dev/null 2>&1 || {
-    echo "FULL_STORE needs GNU date (date -u -d @SECONDS)" >&2
+  [ "$(utc_day 0 2>/dev/null)" = 1970-01-01 ] || {
+    echo "FULL_STORE needs a date that prints a Unix time's date (GNU -d @N or BSD -r N)" >&2
     exit 1
   }
 fi
