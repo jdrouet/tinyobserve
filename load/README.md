@@ -6,6 +6,28 @@ k6 scripts that load a running tinyobserve with the dataset of `tinyobserve-data
 
 Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writes the results described in [docs/experiments/results/README.md](../docs/experiments/results/README.md). tinyobserve runs on oracle2 and k6 runs off the VM, on the workstation, so every latency includes the network and the runner records the round trip. A local run on the `small` dataset is a smoke check that the scenarios work, and its numbers are not results.
 
+## Compose stack
+
+`scripts/load-stack.sh` runs a scenario on any machine with Docker, against tinyobserve capped to a Raspberry Pi 4B (ADR 0054). Each run starts with an empty store and a fresh dataset, and the script exits with k6's exit code.
+
+```
+scripts/load-stack.sh ingest|query|mixed OUT
+```
+
+The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Three more names apply:
+
+| Name | Default | Meaning |
+|---|---|---|
+| `SIZE` | `day` | Dataset size, `day` or `small` |
+| `TINYOBSERVE_CPUS` | `1.2` | CPU cap for tinyobserve |
+| `TINYOBSERVE_MEMORY` | `4g` | Memory cap for tinyobserve, with no swap |
+
+A smoke run of the ramp on `small`:
+
+```sh
+SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stack.sh ingest /tmp/out
+```
+
 ## Usage
 
 ```

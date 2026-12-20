@@ -1,0 +1,11 @@
+# Throwaway tokens: the load stack is local and never exposed.
+[ingest]
+listen = "0.0.0.0:4318"
+tokens = ["load-ingest-token"]
+
+[api]
+listen = "0.0.0.0:8080"
+tokens = ["load-api-token"]
+
+[storage]
+data_dir = "/var/lib/tinyobserve"
