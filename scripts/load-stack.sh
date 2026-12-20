@@ -216,7 +216,7 @@ if [ "${FULL_STORE:-}" = 1 ]; then
   }
 fi
 mkdir -p -- "$2"
-OUT="$(cd -P -- "$2" && pwd -P)"
+OUT="$(cd -P -- "$2/" && pwd -P)" # "/" keeps OUT=- from meaning OLDPWD
 rm -f -- "$OUT/$1.json"
 cd -P -- "$(dirname -- "$0")/.."
 
