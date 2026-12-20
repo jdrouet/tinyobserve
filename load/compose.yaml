@@ -1,6 +1,7 @@
 name: tinyobserve-load
 
-# Run through scripts/load-stack.sh, which sets START and empties the store (ADR 0054).
+# Run through scripts/load-stack.sh, which sets START and starts from an empty store,
+# or a copy of the snapshot (ADR 0055).
 services:
   tinyobserve:
     build: ..
@@ -24,6 +25,21 @@ services:
       START: ${START:?run the stack through scripts/load-stack.sh}
     volumes:
       - data:/data
+
+  snapshot:
+    build:
+      context: ..
+      target: dataset-gen
+    command: sh /load-snapshot.sh
+    environment:
+      SIZE: ${SIZE:-day}
+      SNAPSHOT_START: ${SNAPSHOT_START:-}
+      SNAPSHOT_BUILT: ${SNAPSHOT_BUILT:-}
+      COMMIT: ${COMMIT:-}
+    volumes:
+      - ../scripts/load-snapshot.sh:/load-snapshot.sh:ro
+      - snapshot:/snapshot
+      - store:/var/lib/tinyobserve
 
   k6:
     image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
@@ -49,6 +65,7 @@ services:
       LATENCY_TARGET_MS: ${LATENCY_TARGET_MS:-}
       DURATION_SECONDS: ${DURATION_SECONDS:-}
       INGEST_PER_MINUTE: ${INGEST_PER_MINUTE:-}
+      SNAPSHOT_DAYS: ${SNAPSHOT_DAYS:-0}
     volumes:
       - .:/load:ro
       - data:/data:ro
@@ -57,3 +74,6 @@ services:
 volumes:
   store:
   data:
+  snapshot:
+    name: tinyobserve-load-snapshot
+    external: true

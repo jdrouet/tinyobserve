@@ -25,12 +25,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cargo build -p tinyobserve --release --locked \
  && cp target/release/tinyobserve /tinyobserve
 
-# Dev tool for the load stack (ADR 0054). The release image never includes it.
+# Dev tools for the load stack (ADR 0054, ADR 0055). The release image never includes them.
 FROM builder AS dataset-gen
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build -p tinyobserve-dataset-gen --release --locked \
- && cp target/release/tinyobserve-dataset-gen /usr/local/bin/
+    cargo build -p tinyobserve-dataset-gen -p tinyobserve-storage-bench --release --locked \
+ && cp target/release/tinyobserve-dataset-gen target/release/tinyobserve-storage-bench /usr/local/bin/
 
 # CI builds the binaries first and drops them in prebuilt/<arch>/.
 FROM scratch AS prebuilt

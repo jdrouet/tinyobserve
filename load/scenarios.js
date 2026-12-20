@@ -29,6 +29,7 @@ const live = SCENARIO !== 'check';
 const START = live ? Number(need('START')) : 0;
 const INGEST_TOKEN = live ? need('INGEST_TOKEN') : undefined;
 const API_TOKEN = live ? need('API_TOKEN') : undefined;
+const SNAPSHOT_DAYS = live ? num('SNAPSHOT_DAYS', 0) : 0;
 
 const SIGNALS = ['metrics', 'logs', 'traces'];
 const INGEST = ['logs.ingest', 'metrics.ingest', 'traces.ingest'];
@@ -418,6 +419,10 @@ async function check() {
   for (const [metrics, expected] of [[{ dropped_iterations: { values: { count: 3 } } }, 3], [{}, 0]]) {
     if (summaryOf({ metrics }, 'query').dropped_iterations !== expected) throw new Error('summary mismatch: dropped_iterations');
   }
+  for (const [days, full, reported] of [[0, false, null], [6, true, 6]]) {
+    const got = summaryOf({ metrics: {} }, 'query', days);
+    if (got.full_store !== full || got.snapshot_days !== reported) throw new Error('summary mismatch: full_store');
+  }
   const writerDown = synthetic(503, '\x08\x0e\x12\x17writer is not available');
   const reasonRows = [
     [synthetic(503, '\x08\x0e\x12\x1btoo many requests in flight'), 'in_flight'],
@@ -552,7 +557,7 @@ function ingestSummary(data) {
   };
 }
 
-function summaryOf(data, scenario) {
+function summaryOf(data, scenario, days = SNAPSHOT_DAYS) {
   const seconds = scenario === 'ingest' ? MAX_STEPS * STEP_SECONDS : DURATION_SECONDS;
   const endpoints = {};
   for (const endpoint of endpointsByScenario[scenario]) endpoints[endpoint] = endpointSummary(data, endpoint, seconds);
@@ -567,6 +572,8 @@ function summaryOf(data, scenario) {
     scenario,
     passed: count(data, 'unexpected') === 0,
     start: START,
+    full_store: days > 0,
+    snapshot_days: days > 0 ? days : null,
     files: { logs: files.logs.length, metrics: files.metrics.length, traces: files.traces.length },
     duration_seconds: seconds,
     totals: { requests: totals.ok + totals.refused + totals.timeouts + totals.errors, ...totals },
