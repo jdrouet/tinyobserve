@@ -760,10 +760,12 @@ mod tests {
         generate(&dir.0, 1, DEFAULT_START);
         let mut duration: BTreeMap<String, BTreeSet<Vec<u8>>> = BTreeMap::new();
         let mut resource_sizes: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut on_host_3 = BTreeSet::new();
         for (_, request) in requests(&dir.0) {
             for rm in &request.resource_metrics {
                 let resource = rm.resource.as_ref().unwrap();
                 let service = text(&resource.attributes, "service.name");
+                let host_3 = text(&resource.attributes, "host.name") == "host-3";
                 resource_sizes
                     .entry(service.clone())
                     .or_default()
@@ -777,6 +779,9 @@ mod tests {
                             h.data_points.iter().map(|p| {
                                 let mut key = resource.encode_to_vec();
                                 key.extend(p.attributes.iter().flat_map(Message::encode_to_vec));
+                                if host_3 {
+                                    on_host_3.insert(key.clone());
+                                }
                                 key
                             }),
                         );
@@ -802,6 +807,8 @@ mod tests {
                 ("traefik", 568),
             ]
         );
+        // The load suite's week metrics query filters on host-3 to stay under the Point read cap.
+        assert_eq!(on_host_3.len(), 40);
         for (service, sizes) in &resource_sizes {
             let expected = match service.as_str() {
                 "traefik" => 18..=18,
