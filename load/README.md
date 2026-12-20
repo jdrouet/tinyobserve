@@ -85,6 +85,15 @@ No scenario posts a file twice, because a repeat would be deduplicated.
 - `traces.search`
 - `traces.lookup`
 
+In `query` only, each iteration then runs four week-long variants. Each covers the 7 days that end where its base endpoint's window ends, with no clamp at `START`, so on a store that holds less than a week the missing days are empty. The endpoint names are:
+
+- `logs.text-search.week`
+- `logs.severity-counts.week`
+- `metrics.app-p95-by-service.week`
+- `traces.search.week`
+
+`metrics.app-p95-by-service.week` is p95 of `http.server.request.duration` by `service.name`, filtered on `host.name` `host-3`, at a 1 h step. The filter keeps the 40 app Series: a week of them, plus a baseline day, is at most 921,600 Points, under the store's 2,000,000-Point read cap, which the unfiltered metric (608 Series) would exceed. A metric query is capped at 1000 steps, and 1 h is the step the UI picks for 7 days.
+
 The query windows end at the last file of the dataset. `traces.lookup` reads the Trace that setup found.
 
 **mixed** posts steady ingest at `INGEST_PER_MINUTE` Batches per minute and runs the query virtual user at the same time, both for `DURATION_SECONDS`. The default of 4 per minute is oracle1's rate of 5760 Batches per day. The ingest posts the unstored tail of the dataset, the last `ceil(INGEST_PER_MINUTE * DURATION_SECONDS / 60)` Batches in time order, and setup loads the rest. Setup fails when the dataset is smaller than that tail.
@@ -118,7 +127,7 @@ dropped_iterations   arrivals k6 could not start, for the run; 0 for query
 ingest               null, or the ramp result for the ingest scenario
 ```
 
-`endpoints` has the ingest endpoints `logs.ingest`, `metrics.ingest` and `traces.ingest` (ingest and mixed), the seven query endpoints (query and mixed), and `load` (all three). Each entry holds:
+`endpoints` has the ingest endpoints `logs.ingest`, `metrics.ingest` and `traces.ingest` (ingest and mixed), the seven query endpoints (query and mixed), the four `.week` endpoints (query only), and `load` (all three). Each entry holds:
 
 ```
 requests, ok, refused, refused_by_reason, timeouts, errors
@@ -155,7 +164,7 @@ dataset_exhausted         true when any step ran out of Batches
 
 ## Self-check
 
-`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, and that a failed setup post puts its status and body in the error message. It prints `check passed`, and exits 255 on a mismatch.
+`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, that a failed setup post puts its status and body in the error message, and the exact request of every query endpoint, path, result key and window, for query and mixed, on a fixed START and set of ends. It prints `check passed`, and exits 255 on a mismatch.
 
 ## Known limits
 

@@ -69,39 +69,62 @@ const stored = { metrics: 0, logs: 0, traces: 0 };
 for (const [signal] of merged.slice(0, Math.max(0, storedLimit))) stored[signal]++;
 
 const ns = (seconds) => `${seconds}000000000`;
-const endMetrics = START + 30 * stored.metrics;
-const endLogs = START + 60 * stored.logs;
-const endTraces = START + 60 * stored.traces;
-const metricsStart = Math.max(START, endMetrics - 21600);
-const metricsBody = (name, aggregation, by) => ({
-  name,
-  start_unix_nano: ns(metricsStart),
-  end_unix_nano: ns(endMetrics),
-  step_nanos: 60e9,
-  aggregation,
-  by,
-});
-const logsWindow = { start_unix_nano: ns(START), end_unix_nano: ns(endLogs) };
+const ENDS = { start: START, logs: START + 60 * stored.logs, metrics: START + 30 * stored.metrics, traces: START + 60 * stored.traces };
+const WEEK = 7 * 86400;
 
-const QUERIES = [
-  ['logs.text-search', '/api/logs/search', 'logs', () => ({ ...logsWindow, text: 'accepted' })],
-  ['logs.severity-counts', '/api/logs/counts', 'total', () => logsWindow],
-  ['metrics.p95-by-service', '/api/metrics/query', 'groups', () => metricsBody('http.server.request.duration', 'p95', ['service.name'])],
-  ['metrics.rate', '/api/metrics/query', 'groups', () => metricsBody('traefik_00', 'rate', [])],
-  ['metrics.names', '/api/metrics/names', 'metrics', () => ({ start_unix_nano: ns(START), end_unix_nano: ns(endMetrics) })],
-  [
-    'traces.search',
-    '/api/traces/search',
-    'traces',
-    () => ({ start_unix_nano: ns(Math.max(START, endTraces - 900)), end_unix_nano: ns(endTraces) }),
-  ],
-  ['traces.lookup', '/api/traces/get', 'spans', (traceId) => ({ trace_id: traceId })],
-];
+// The mixed scenario keeps the seven base queries; query adds a week-long variant of four.
+function queriesOf(scenario, t = ENDS) {
+  const metricsBody = (name, aggregation, by) => ({
+    name,
+    start_unix_nano: ns(Math.max(t.start, t.metrics - 21600)),
+    end_unix_nano: ns(t.metrics),
+    step_nanos: 60e9,
+    aggregation,
+    by,
+  });
+  const logsWindow = { start_unix_nano: ns(t.start), end_unix_nano: ns(t.logs) };
+  const week = (end) => ({ start_unix_nano: ns(end - WEEK), end_unix_nano: ns(end) });
+  const base = [
+    ['logs.text-search', '/api/logs/search', 'logs', () => ({ ...logsWindow, text: 'accepted' })],
+    ['logs.severity-counts', '/api/logs/counts', 'total', () => logsWindow],
+    ['metrics.p95-by-service', '/api/metrics/query', 'groups', () => metricsBody('http.server.request.duration', 'p95', ['service.name'])],
+    ['metrics.rate', '/api/metrics/query', 'groups', () => metricsBody('traefik_00', 'rate', [])],
+    ['metrics.names', '/api/metrics/names', 'metrics', () => ({ start_unix_nano: ns(t.start), end_unix_nano: ns(t.metrics) })],
+    [
+      'traces.search',
+      '/api/traces/search',
+      'traces',
+      () => ({ start_unix_nano: ns(Math.max(t.start, t.traces - 900)), end_unix_nano: ns(t.traces) }),
+    ],
+    ['traces.lookup', '/api/traces/get', 'spans', (traceId) => ({ trace_id: traceId })],
+  ];
+  if (scenario === 'mixed') return base;
+  return [
+    ...base,
+    ['logs.text-search.week', '/api/logs/search', 'logs', () => ({ ...week(t.logs), text: 'accepted' })],
+    ['logs.severity-counts.week', '/api/logs/counts', 'total', () => week(t.logs)],
+    // host-3 keeps the 40 app Series, so a week of Points stays under the 2M read cap; 60 s steps would exceed 1000 steps.
+    [
+      'metrics.app-p95-by-service.week',
+      '/api/metrics/query',
+      'groups',
+      () => ({
+        name: 'http.server.request.duration',
+        ...week(t.metrics),
+        step_nanos: 3600e9,
+        aggregation: 'p95',
+        attributes: { 'host.name': 'host-3' },
+        by: ['service.name'],
+      }),
+    ],
+    ['traces.search.week', '/api/traces/search', 'traces', () => week(t.traces)],
+  ];
+}
 
 const endpointsByScenario = {
   ingest: [...INGEST, 'load'],
-  query: [...QUERIES.map((q) => q[0]), 'load'],
-  mixed: [...INGEST, ...QUERIES.map((q) => q[0]), 'load'],
+  query: [...queriesOf('query').map((q) => q[0]), 'load'],
+  mixed: [...INGEST, ...queriesOf('mixed').map((q) => q[0]), 'load'],
 };
 
 const REASONS = ['in_flight', 'writer_unavailable', 'other'];
@@ -313,7 +336,7 @@ export async function ingest() {
 
 export async function queries(data) {
   await guard('queries', async () => {
-    for (const [endpoint, path, key, body] of QUERIES) {
+    for (const [endpoint, path, key, body] of queriesOf(SCENARIO)) {
       record(query(path, body(data.traceId)), endpoint, 'query', key);
     }
   });
@@ -433,6 +456,52 @@ async function check() {
   }
   if (!setupMessage.includes('status 503') || !setupMessage.includes('writer is not available')) {
     throw new Error(`setup message mismatch: ${JSON.stringify(setupMessage)}`);
+  }
+  const t = { start: 1000000, logs: 1003600, metrics: 1030000, traces: 1001800 };
+  const logsW = { start_unix_nano: '1000000000000000', end_unix_nano: '1003600000000000' };
+  const logsWeek = { start_unix_nano: '398800000000000', end_unix_nano: '1003600000000000' };
+  const metricsOf = (name, aggregation, by) => ({ name, start_unix_nano: '1008400000000000', end_unix_nano: '1030000000000000', step_nanos: 60e9, aggregation, by });
+  const EXPECTED = [
+    ['logs.text-search', '/api/logs/search', 'logs', { ...logsW, text: 'accepted' }],
+    ['logs.severity-counts', '/api/logs/counts', 'total', logsW],
+    ['metrics.p95-by-service', '/api/metrics/query', 'groups', metricsOf('http.server.request.duration', 'p95', ['service.name'])],
+    ['metrics.rate', '/api/metrics/query', 'groups', metricsOf('traefik_00', 'rate', [])],
+    ['metrics.names', '/api/metrics/names', 'metrics', { start_unix_nano: '1000000000000000', end_unix_nano: '1030000000000000' }],
+    ['traces.search', '/api/traces/search', 'traces', { start_unix_nano: '1000900000000000', end_unix_nano: '1001800000000000' }],
+    ['traces.lookup', '/api/traces/get', 'spans', { trace_id: 'trace-1' }],
+    ['logs.text-search.week', '/api/logs/search', 'logs', { ...logsWeek, text: 'accepted' }],
+    ['logs.severity-counts.week', '/api/logs/counts', 'total', logsWeek],
+    [
+      'metrics.app-p95-by-service.week',
+      '/api/metrics/query',
+      'groups',
+      {
+        name: 'http.server.request.duration',
+        start_unix_nano: '425200000000000',
+        end_unix_nano: '1030000000000000',
+        step_nanos: 3600e9,
+        aggregation: 'p95',
+        attributes: { 'host.name': 'host-3' },
+        by: ['service.name'],
+      },
+    ],
+    ['traces.search.week', '/api/traces/search', 'traces', { start_unix_nano: '397000000000000', end_unix_nano: '1001800000000000' }],
+  ];
+  const requestsOf = (scenario, ends) => JSON.stringify(queriesOf(scenario, ends).map(([e, p, k, b]) => [e, p, k, b('trace-1')]));
+  for (const [scenario, want] of [['query', EXPECTED], ['mixed', EXPECTED.slice(0, 7)]]) {
+    const got = requestsOf(scenario, t);
+    if (got !== JSON.stringify(want)) throw new Error(`queries mismatch: ${scenario} ${got} want ${JSON.stringify(want)}`);
+  }
+  const names = EXPECTED.map((r) => r[0]);
+  for (const [scenario, want] of [['query', [...names, 'load']], ['mixed', [...INGEST, ...names.slice(0, 7), 'load']]]) {
+    if (JSON.stringify(endpointsByScenario[scenario]) !== JSON.stringify(want)) {
+      throw new Error(`endpoints mismatch: ${scenario} ${JSON.stringify(endpointsByScenario[scenario])}`);
+    }
+  }
+  // Metrics and traces end soon after START, so the 6 h and 15 min windows clamp to START.
+  const clamped = JSON.parse(requestsOf('query', { start: 1000000, logs: 1000600, metrics: 1000600, traces: 1000600 }));
+  for (const i of [2, 3, 5]) {
+    if (clamped[i][3].start_unix_nano !== '1000000000000000') throw new Error(`clamp mismatch: ${clamped[i][0]} ${clamped[i][3].start_unix_nano}`);
   }
   console.log('check passed');
 }
