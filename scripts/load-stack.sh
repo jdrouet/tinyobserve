@@ -64,7 +64,7 @@ number() { # TEXT KEY: the value of the single numeric KEY= line, in base 10
 }
 
 # META is the marker, a line "---", then the partition files found in the snapshot volume.
-# Returns 0 when fresh, 1 when stale, 2 when the partition dates cannot be computed.
+# Returns 0 when fresh, 1 when stale, 2 when the inventory cannot be computed or compared.
 fresh() { # META COMMIT SIZE NOW RUN
   local meta=$1 commit=$2 size=$3 now=$4 run=$5 marker listing built start s per line required in_marker on_disk
   marker=$(printf '%s\n' "$meta" | sed '/^---$/,$d')
@@ -79,8 +79,8 @@ fresh() { # META COMMIT SIZE NOW RUN
     only "$marker" "FILES $s " "FILES $s $((6 * per))" || return 1
   done
   required=$(parts "$start") || return 2
-  in_marker=$(sed -n 's/^PART //p' <<<"$marker" | LC_ALL=C sort)
-  on_disk=$(LC_ALL=C sort <<<"$listing")
+  in_marker=$(sed -n 's/^PART //p' <<<"$marker" | LC_ALL=C sort) || return 2
+  on_disk=$(LC_ALL=C sort <<<"$listing") || return 2
   [ "$in_marker" = "$on_disk" ] || return 1
   while read -r line; do
     grep -Fxq -- "$line" <<<"$in_marker" || return 1
@@ -254,10 +254,11 @@ if [ "$FULL" = 1 ]; then
       exit 1
     }
   else
-    echo "cannot compute the snapshot's partition dates" >&2
+    echo "cannot compute or compare the snapshot inventory" >&2
     exit 1
   fi
-  compose run --rm -T snapshot sh -ec '[ -z "$(ls -A /var/lib/tinyobserve)" ] || { echo "the data directory is not empty" >&2; exit 1; }
+  compose run --rm -T snapshot sh -ec 'listing=$(ls -A /var/lib/tinyobserve)
+[ -z "$listing" ] || { echo "the data directory is not empty" >&2; exit 1; }
 cp -a /snapshot/store/. /var/lib/tinyobserve/
 chown -R 10001:10001 /var/lib/tinyobserve'
   if ! outlives "$(date +%s)" "$(number "$meta" START)" "$(post_seconds "$DURATION_SECONDS")"; then
