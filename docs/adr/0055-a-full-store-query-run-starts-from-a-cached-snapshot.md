@@ -20,7 +20,7 @@ Issue #670. The query scenario of ADR 0054 runs on an empty store, with one day 
 7. **A backstop.** After k6 ends, every `PART` file must still be in the store. A missing one fails the run with exit 1, whatever k6 returned.
 8. **The duration is bounded.** `REUSE + RUN` must fit in one day, so `DURATION_SECONDS` is at most 54000. A longer one exits 2, because the snapshot would end after the run does.
 9. **The summary says so.** The JSON summary has `full_store` and `snapshot_days` (6, or null on an empty store).
-10. **GNU date.** The runner computes partition dates with `date -u -d @SECONDS` and exits 1 before changing anything when that fails.
+10. **Portable date.** The runner computes partition dates with GNU `date -u -d @SECONDS` or BSD `date -u -r SECONDS`, and exits 1 before changing anything when that fails.
 
 ## Consequences
 

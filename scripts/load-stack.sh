@@ -216,7 +216,7 @@ if [ "${FULL_STORE:-}" = 1 ]; then
   }
 fi
 mkdir -p -- "$2"
-OUT="$(realpath -- "$2")"
+OUT="$(cd -P -- "$2" && pwd -P)"
 rm -f -- "$OUT/$1.json"
 cd -P -- "$(dirname -- "$0")/.."
 

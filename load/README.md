@@ -31,7 +31,7 @@ SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stac
 
 ### Full store
 
-`FULL_STORE=1 scripts/load-stack.sh query OUT` runs the query scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055). It applies to `query` only, with `SIZE` `small` or `day`, `DURATION_SECONDS` at most 54000, and GNU `date`. Anything else exits 2, except a missing GNU `date`, which exits 1.
+`FULL_STORE=1 scripts/load-stack.sh query OUT` runs the query scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055). It applies to `query` only, with `SIZE` `small` or `day`, `DURATION_SECONDS` at most 54000, and a `date` that converts a Unix time, either GNU (`-d @N`) or BSD (`-r N`). Anything else exits 2, except an unusable `date`, which exits 1.
 
 - **Build.** The first run builds the snapshot into the volume `tinyobserve-load-snapshot`: 6 days of the dataset, each with its own start and seed, ingested through the storage adapter by uncapped benches, one per Signal.
 - **Reuse.** A later run reuses the snapshot when it is for the same commit and `SIZE`, less than 6 h old, and complete. Its oldest day file must also outlive the run: Retention deletes it at the first UTC midnight after the build plus 6 h plus the run time, so a longer `DURATION_SECONDS` than the one it was built for can force a rebuild. Otherwise the run rebuilds.
