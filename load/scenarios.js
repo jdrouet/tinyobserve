@@ -70,6 +70,7 @@ const stored = { metrics: 0, logs: 0, traces: 0 };
 for (const [signal] of merged.slice(0, Math.max(0, storedLimit))) stored[signal]++;
 
 const ns = (seconds) => `${seconds}000000000`;
+const dayCheck = (start) => ['/api/logs/counts', { start_unix_nano: ns(start), end_unix_nano: `${start + 86399}999999999` }];
 const ENDS = { start: START, logs: START + 60 * stored.logs, metrics: START + 30 * stored.metrics, traces: START + 60 * stored.traces };
 const WEEK = 7 * 86400;
 
@@ -285,12 +286,12 @@ async function prepare() {
   }
   const data = {};
   if (SCENARIO !== 'query') {
-    // Duplicates answer 200 (ADR 0016), so a non-empty store would hide what is being measured.
-    const now = Math.floor(Date.now() / 1000);
-    const res = query('/api/logs/counts', { start_unix_nano: ns(now - 30 * 86400), end_unix_nano: ns(now + 86400) });
+    // Duplicates answer 200 (ADR 0016), so logs on the scenario's day would hide what is measured.
+    // Older days are a full store (ADR 0056).
+    const res = query(...dayCheck(START));
     let total = null;
     try { total = JSON.parse(res.body).total; } catch (e) { /* not JSON: reported below */ }
-    if (res.status !== 200 || total !== 0) throw new Error(`the store must be empty before the ${SCENARIO} scenario (${describe(res)})`);
+    if (res.status !== 200 || total !== 0) throw new Error(`the store must hold no log on the scenario's day before the ${SCENARIO} scenario (${describe(res)})`);
     if (SCENARIO === 'ingest') return data;
   }
   if (storedLimit <= 0) {
@@ -419,10 +420,14 @@ async function check() {
   for (const [metrics, expected] of [[{ dropped_iterations: { values: { count: 3 } } }, 3], [{}, 0]]) {
     if (summaryOf({ metrics }, 'query').dropped_iterations !== expected) throw new Error('summary mismatch: dropped_iterations');
   }
-  for (const [days, full, reported] of [[0, false, null], [6, true, 6]]) {
-    const got = summaryOf({ metrics: {} }, 'query', days);
-    if (got.full_store !== full || got.snapshot_days !== reported) throw new Error('summary mismatch: full_store');
+  for (const scenario of ['query', 'ingest', 'mixed']) {
+    for (const [days, full, reported] of [[0, false, null], [6, true, 6]]) {
+      const got = summaryOf({ metrics: {} }, scenario, days);
+      if (got.full_store !== full || got.snapshot_days !== reported) throw new Error(`summary mismatch: full_store ${scenario}`);
+    }
   }
+  const wantDay = JSON.stringify(['/api/logs/counts', { start_unix_nano: '1000000000000000', end_unix_nano: '1086399999999999' }]);
+  if (JSON.stringify(dayCheck(1000000)) !== wantDay) throw new Error(`scenario day mismatch: ${JSON.stringify(dayCheck(1000000))}`);
   const writerDown = synthetic(503, '\x08\x0e\x12\x17writer is not available');
   const reasonRows = [
     [synthetic(503, '\x08\x0e\x12\x1btoo many requests in flight'), 'in_flight'],
