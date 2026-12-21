@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Runs a load scenario in Compose against tinyobserve capped to a Raspberry Pi 4B (ADR 0054).
-# Every run starts from a fresh dataset and exits with k6's exit code. The store is empty, or with
-# FULL_STORE=1 a copy of a cached week snapshot (ADR 0055, ADR 0056, ADR 0057). "suite OUT" runs the
-# four standard runs and writes OUT/index.json.
+# Runs a load scenario in Compose against tinyobserve capped to a Raspberry Pi 4B (ADR 0054), on a fresh
+# dataset and an empty store, or with FULL_STORE=1 a cached snapshot (ADR 0055, 0056, 0057). "suite OUT" runs the
+# four standard runs into OUT/index.json, "compare BASE CANDIDATE" prints two suite outputs side by side.
 set -euo pipefail
 unset CDPATH
 
@@ -161,7 +160,7 @@ run_suite() { # OUT
 }
 
 check() {
-  local failed=0 m=1797465600 run built start now meta i d length r config good td modes calls ok f
+  local failed=0 m=1797465600 run built start now meta i d length r config good td modes calls ok f ct crc cout label idx
   run=$(run_seconds 60)
   expect() { # WANT NAME META NOW [RUN] [COMMIT] [SIZE]
     local got=stale
@@ -331,6 +330,133 @@ metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a l
   suite_case "invalid summary" "${ok/mixed-full=ok/mixed-full=dup}" 1 "ingest-empty.json 0" "ingest-full.json 0" "query-full.json 0" "- 0"
   rm -rf "$td"
 
+  ct=$(mktemp -d)
+  run_compare() { # BASE CANDIDATE: sets cout and crc, stderr to $ct/err
+    crc=0
+    cout=$(bash "$0" compare "$1" "$2" 2>"$ct/err") || crc=$?
+  }
+  unreadable() { # LABEL BASE CANDIDATE: exit 1, nothing on stdout, a message on stderr
+    run_compare "$2" "$3"
+    equal "compare $1, exit" "$crc" 1
+    equal "compare $1, stdout" "$cout" ""
+    equal "compare $1, stderr" "$([ -s "$ct/err" ] && echo message || echo none)" message
+  }
+  mkdir "$ct/base" "$ct/cand" "$ct/other"
+  printf '%s\n' '{"commit":"b","size":"small","tinyobserve_cpus":"1.2","tinyobserve_memory":"4g","snapshot_days":6,"host":{"cpu_model":"M","cpus":8},"docker":{"cpus":4,"memory_bytes":1},"runs":[{"name":"ingest-empty","file":"ingest-empty.json","exit_code":0},{"name":"ingest-full","file":"ingest-full.json","exit_code":99},{"name":"query-full","file":null,"exit_code":1},{"name":"mixed-full","file":null,"exit_code":1}]}' >"$ct/base/index.json"
+  printf '%s\n' '{"commit":"c","size":"small","tinyobserve_cpus":"2","tinyobserve_memory":"4g","snapshot_days":6,"host":{"cpu_model":"M","cpus":8},"docker":{"cpus":8,"memory_bytes":1},"dirty":true,"runs":[{"name":"query-full","file":"query-full.json","exit_code":0},{"name":"query-empty","file":"query-empty.json","exit_code":0},{"name":"ingest-full","file":"ingest-full.json","exit_code":99},{"name":"ingest-empty","file":"ingest-empty.json","exit_code":0}]}' >"$ct/cand/index.json"
+  printf '%s\n' '{"endpoints":{"logs.ingest":{"latency_ms":{"p50":3,"p95":20},"throughput_per_second":0},"metrics.ingest":{"latency_ms":null,"throughput_per_second":1000},"traces.ingest":{"latency_ms":{"p50":5,"p95":6},"throughput_per_second":1},"load":{"latency_ms":null,"throughput_per_second":null}},"ingest":{"highest_sustained_rate":4}}' >"$ct/base/ingest-empty.json"
+  printf '%s\n' '{"endpoints":{"metrics.ingest":{"latency_ms":{"p50":1,"p95":"slow"},"throughput_per_second":999.9},"logs.ingest":{"latency_ms":{"p50":4,"p95":15.456},"throughput_per_second":3},"metrics.rate":{"throughput_per_second":2},"load":{}},"ingest":{"highest_sustained_rate":null}}' >"$ct/cand/ingest-empty.json"
+  printf '%s\n' '{"endpoints":{"logs.ingest":{"latency_ms":{"p50":10,"p95":10},"throughput_per_second":2},"metrics.ingest":{"latency_ms":{"p50":1,"p95":2},"throughput_per_second":1}},"ingest":{"highest_sustained_rate":6}}' >"$ct/base/ingest-full.json"
+  printf '%s\n' '{"endpoints":{"logs.ingest":{"latency_ms":"unknown","throughput_per_second":"fast"},"metrics.ingest":{"latency_ms":null,"throughput_per_second":1}},"ingest":{"highest_sustained_rate":8}}' >"$ct/cand/ingest-full.json"
+  printf '%s\n' '{"endpoints":{"traces.lookup":{"latency_ms":{"p50":100,"p95":200},"throughput_per_second":0.5},"load":{},"traces.search":"broken"},"ingest":"none"}' >"$ct/cand/query-full.json"
+  printf '%s\n' '{"endpoints":[],"ingest":null}' >"$ct/cand/query-empty.json"
+  printf '%s\n' '{"commit":"d","size":"day","tinyobserve_cpus":"1.2","tinyobserve_memory":"2g","snapshot_days":null,"host":"x","docker":{"cpus":4,"memory_bytes":1},"runs":[]}' >"$ct/other/index.json"
+
+  run_compare "$ct/base" "$ct/cand"
+  equal "compare, exit" "$crc" 0
+  equal "compare, output" "$(tr -s ' ' <<<"$cout")" 'warning: not comparable: tinyobserve_cpus "1.2" vs "2"
+base b, candidate c
+
+== ingest-empty (base exit 0, candidate exit 0) ==
+endpoint metric base candidate change
+logs.ingest p50 ms 3.00 4.00 +33.3%
+logs.ingest p95 ms 20.00 15.46 -22.7%
+logs.ingest throughput/s 0.00 3.00 -
+metrics.ingest p50 ms - 1.00 -
+metrics.ingest p95 ms - - -
+metrics.ingest throughput/s 1000.00 999.90 +0.0%
+traces.ingest p50 ms 5.00 - -
+traces.ingest p95 ms 6.00 - -
+traces.ingest throughput/s 1.00 - -
+metrics.rate p50 ms - - -
+metrics.rate p95 ms - - -
+metrics.rate throughput/s - 2.00 -
+highest_sustained_rate batches/s 4.00 - -
+
+== ingest-full (base exit 99, candidate exit 99) ==
+endpoint metric base candidate change
+logs.ingest p50 ms 10.00 - -
+logs.ingest p95 ms 10.00 - -
+logs.ingest throughput/s 2.00 - -
+metrics.ingest p50 ms 1.00 - -
+metrics.ingest p95 ms 2.00 - -
+metrics.ingest throughput/s 1.00 1.00 +0.0%
+highest_sustained_rate batches/s 6.00 8.00 +33.3%
+
+== query-full (base exit 1, candidate exit 0) ==
+endpoint metric base candidate change
+traces.lookup p50 ms - 100.00 -
+traces.lookup p95 ms - 200.00 -
+traces.lookup throughput/s - 0.50 -
+traces.search p50 ms - - -
+traces.search p95 ms - - -
+traces.search throughput/s - - -
+
+== mixed-full (base exit 1, candidate exit -) ==
+endpoint metric base candidate change
+
+== query-empty (base exit -, candidate exit 0) ==
+endpoint metric base candidate change'
+  run_compare "$ct/base" "$ct/other"
+  equal "compare, other caps, days and host" "$(sed -n 1,6p <<<"$cout")" 'warning: not comparable: size "small" vs "day"
+warning: not comparable: tinyobserve_memory "4g" vs "2g"
+warning: not comparable: snapshot_days 6 vs null
+warning: not comparable: host.cpu_model "M" vs null
+warning: not comparable: host.cpus 8 vs null
+base b, candidate d'
+  equal "compare, other, exit" "$crc" 0
+  run_compare "$ct/base" "$ct/base"
+  equal "compare, same run, first line" "$(sed -n 1p <<<"$cout")" "base b, candidate b"
+
+  unreadable "no directory" "$ct/nope" "$ct/cand"
+  mkdir "$ct/empty"
+  unreadable "no index" "$ct/empty" "$ct/cand"
+  for label in bad-json two-objects runs-not-array run-not-object name-not-string file-not-string file-with-slash file-with-newline; do
+    case "$label" in
+      bad-json) idx='{' ;;
+      two-objects) idx='{"runs":[]}{"runs":[]}' ;;
+      runs-not-array) idx='{"runs":{}}' ;;
+      run-not-object) idx='{"runs":[1]}' ;;
+      name-not-string) idx='{"runs":[{"name":1,"file":null}]}' ;;
+      file-not-string) idx='{"runs":[{"name":"a","file":1}]}' ;;
+      file-with-slash) idx='{"runs":[{"name":"a","file":"../cand/ingest-empty.json"}]}' ;;
+      file-with-newline) idx='{"runs":[{"name":"a","file":"x.json\n"}]}' ;;
+    esac
+    mkdir "$ct/$label"
+    printf '{}\n' >"$ct/$label/x.json"
+    printf '%s\n' "$idx" >"$ct/$label/index.json"
+    unreadable "$label" "$ct/$label" "$ct/cand"
+  done
+  cp -R "$ct/cand" "$ct/dup"
+  printf '{}{}\n' >"$ct/dup/ingest-empty.json"
+  unreadable "invalid summary" "$ct/base" "$ct/dup"
+  cp -R "$ct/base" "$ct/gone"
+  rm "$ct/gone/ingest-empty.json"
+  unreadable "missing summary" "$ct/gone" "$ct/cand"
+
+  mkdir "$ct/edge-b" "$ct/edge-c"
+  printf '%s\n' '{"commit":5,"runs":[{"name":"r","file":"r.json","exit_code":-0}]}' >"$ct/edge-b/index.json"
+  printf '%s\n' '{"commit":"c","runs":[{"name":"r","file":"r.json","exit_code":"x"}]}' >"$ct/edge-c/index.json"
+  printf '%s\n' '{"endpoints":{"z":{"latency_ms":{"p50":1e-400,"p95":1234567890123456},"throughput_per_second":1e-310},"y":{"latency_ms":{"p50":1.005,"p95":null},"throughput_per_second":null},"w":{"latency_ms":{"p50":1e400,"p95":null},"throughput_per_second":null}},"ingest":{"highest_sustained_rate":3}}' >"$ct/edge-b/r.json"
+  printf '%s\n' '{"endpoints":{"z":{"latency_ms":{"p50":1,"p95":1234567890123456},"throughput_per_second":1},"y":{"latency_ms":{"p50":1.005,"p95":null},"throughput_per_second":null},"w":{"latency_ms":{"p50":1,"p95":null},"throughput_per_second":null}},"ingest":null}' >"$ct/edge-c/r.json"
+  run_compare "$ct/edge-b" "$ct/edge-c"
+  equal "compare, edge values, exit" "$crc" 0
+  equal "compare, edge values" "$(tr -s ' ' <<<"$cout")" 'base -, candidate c
+
+== r (base exit 0, candidate exit -) ==
+endpoint metric base candidate change
+z p50 ms 0.00 1.00 -
+z p95 ms 1234567890123456 1234567890123456 +0.0%
+z throughput/s 0.00 1.00 -
+y p50 ms 1.00 1.00 +0.0%
+y p95 ms - - -
+y throughput/s - - -
+w p50 ms - 1.00 -
+w p95 ms - - -
+w throughput/s - - -
+highest_sustained_rate batches/s 3.00 - -'
+  rm -rf "$ct"
+
   [ "$failed" = 0 ] || exit 1
   echo "check passed"
 }
@@ -338,8 +464,83 @@ metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a l
 usage() {
   echo "usage: scripts/load-stack.sh ingest|query|mixed OUT" >&2
   echo "       scripts/load-stack.sh suite OUT" >&2
+  echo "       scripts/load-stack.sh compare BASE CANDIDATE" >&2
   echo "       scripts/load-stack.sh check" >&2
   exit 2
+}
+
+side() { # DIR: prints {index, summaries: {file: summary}}; returns 1 on unreadable input
+  local files f all
+  [ -d "$1" ] || { echo "compare: $1 is not a directory" >&2; return 1; }
+  jq -se 'length == 1 and (.[0] | type == "object") and (.[0].runs | type == "array") and
+    (.[0].runs | all(type == "object" and (.name | type == "string") and
+      (.file == null or (.file | type == "string" and test("^[A-Za-z0-9._-]+\\.json\\z")))))' -- "$1/index.json" >/dev/null 2>&1 ||
+    { echo "compare: $1/index.json is missing or not a suite index" >&2; return 1; }
+  files=$(jq -r '.runs[].file | strings' -- "$1/index.json") || return 1
+  all=$(jq -c '{index: ., summaries: {}}' -- "$1/index.json") || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    jq -se 'length == 1 and (.[0] | type == "object")' -- "$1/$f" >/dev/null 2>&1 ||
+      { echo "compare: $1/$f is missing or not a JSON summary" >&2; return 1; }
+    all=$(jq -c --arg f "$f" --slurpfile s "$1/$f" '.summaries[$f] = $s[0]' <<<"$all") || return 1
+  done <<<"$files"
+  printf '%s\n' "$all"
+}
+
+# Numbers only: a missing or non-number value is "-", and a zero base has no change.
+compare() { # BASE CANDIDATE
+  local b c
+  command -v jq >/dev/null || { echo "compare needs jq" >&2; exit 1; }
+  b=$(side "$1") || exit 1
+  c=$(side "$2") || exit 1
+  printf '%s\n%s\n' "$b" "$c" | jq -nr '
+    # jq 1.6 reads 1e400 as the largest double, not infinity, so that counts as not finite too.
+    def num: if type == "number" then (. + 0 | if isinfinite or isnan or (if . < 0 then -. else . end) >= 1.7976931348623157e308 then null else . end) else null end;
+    def obj: if type == "object" then . else {} end;
+    def lpad($w): tostring | ((" " * ([$w - length, 0] | max)) // "") + .;
+    def rpad($w): tostring | . + ((" " * ([$w - length, 0] | max)) // "");
+    def fixed($d):
+      if (if . < 0 then -. else . end) >= 1e15 then tostring else
+      pow(10; $d) as $p
+      | (. * $p | round | if . == 0 then 0 else . end) as $n
+      | (if $n < 0 then -$n else $n end) as $a
+      | (if $n < 0 then "-" else "" end) + ($a / $p | floor | tostring) + "." + ($a % $p + $p | tostring | .[1:]) end;
+    def cell: if type == "number" then fixed(2) else "-" end;
+    def change($b; $c):
+      if ($b | type) == "number" and ($c | type) == "number" and $b != 0
+      then (($c - $b) / $b * 100) as $p
+        | if $p | isinfinite or isnan then "-"
+          else ($p | fixed(1)) as $s | (if $s | startswith("-") then $s else "+" + $s end) + "%" end
+      else "-" end;
+    def row($n; $m; $b; $c):
+      [($n | rpad(32)), ($m | rpad(12)), ($b | cell | lpad(10)), ($c | cell | lpad(10)), (change($b; $c) | lpad(8))] | join("  ");
+    def dedupe: reduce .[] as $k ([]; if index($k) != null then . else . + [$k] end);
+    def run($x; $n): ($x.index.runs | map(select(.name == $n)) | .[0]) // {};
+    def summary($x; $r): if ($r.file | type) == "string" then $x.summaries[$r.file] else {} end | obj;
+    def code: if type == "number" then (. + 0 | if . == 0 then 0 else . end | tostring) else "-" end;
+    def meta($i): [["size", $i.size], ["tinyobserve_cpus", $i.tinyobserve_cpus], ["tinyobserve_memory", $i.tinyobserve_memory],
+      ["snapshot_days", $i.snapshot_days], ["host.cpu_model", ($i.host | obj | .cpu_model)], ["host.cpus", ($i.host | obj | .cpus)]];
+    def commit: if type == "string" then . else "-" end;
+    def lat($e; $k): $e | obj | .latency_ms | obj | .[$k] | num;
+    def thr($e): $e | obj | .throughput_per_second | num;
+    input as $b | input as $c
+    | (range(0; 6) as $i | meta($b.index)[$i] as $x | meta($c.index)[$i] as $y | select($x[1] != $y[1])
+        | "warning: not comparable: \($x[0]) \($x[1] | tojson) vs \($y[1] | tojson)"),
+      "base \($b.index.commit | commit), candidate \($c.index.commit | commit)",
+      ((([$b.index.runs[].name] + [$c.index.runs[].name]) | dedupe[]) as $n
+        | run($b; $n) as $rb | run($c; $n) as $rc | summary($b; $rb) as $sb | summary($c; $rc) as $sc
+        | ($sb.endpoints | obj) as $eb | ($sc.endpoints | obj) as $ec
+        | "",
+          "== \($n) (base exit \($rb.exit_code | code), candidate exit \($rc.exit_code | code)) ==",
+          ([("endpoint" | rpad(32)), ("metric" | rpad(12)), ("base" | lpad(10)), ("candidate" | lpad(10)), ("change" | lpad(8))] | join("  ")),
+          (([$eb | keys_unsorted[]] + [$ec | keys_unsorted[]] | dedupe[] | select(. != "load")) as $k
+            | row($k; "p50 ms"; lat($eb[$k]; "p50"); lat($ec[$k]; "p50")),
+              row($k; "p95 ms"; lat($eb[$k]; "p95"); lat($ec[$k]; "p95")),
+              row($k; "throughput/s"; thr($eb[$k]); thr($ec[$k]))),
+          (if ($sb.ingest | type) == "object" or ($sc.ingest | type) == "object"
+           then row("highest_sustained_rate"; "batches/s"; ($sb.ingest | obj | .highest_sustained_rate | num); ($sc.ingest | obj | .highest_sustained_rate | num))
+           else empty end))' || exit 1
+  exit 0
 }
 
 suite() { # OUT
@@ -371,6 +572,7 @@ if [ "$#" -eq 1 ] && [ "$1" = check ]; then
   exit 0
 fi
 if [ "$#" -eq 2 ] && [ "$1" = suite ]; then suite "$2"; fi
+if [ "$#" -eq 3 ] && [ "$1" = compare ]; then compare "$2" "$3"; fi
 [ "$#" -eq 2 ] || usage
 case "$1" in ingest | query | mixed) ;; *) usage ;; esac
 FULL=0
