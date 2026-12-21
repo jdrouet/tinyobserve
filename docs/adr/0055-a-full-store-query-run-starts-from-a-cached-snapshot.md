@@ -1,6 +1,7 @@
 # A full-store query run starts from a cached snapshot
 
 Amended by ADR 0056: with `FULL_STORE=1` an ingest or mixed run also starts from the snapshot, only when it ends before the scenario's day.
+Amended by ADR 0057: the load stack keeps logs and traces for 8 days, and the snapshot starts 7 days before the build, so it never overlaps the scenario's day.
 
 Issue #670. The query scenario of ADR 0054 runs on an empty store, with one day loaded in setup. A deployment holds a week of Batches, so query latency on a day of data understates it. Loading a week for every run takes too long, so the week is built once and reused.
 

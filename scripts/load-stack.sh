@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Runs a load scenario in Compose against tinyobserve capped to a Raspberry Pi 4B (ADR 0054).
 # Every run starts from a fresh dataset and exits with k6's exit code. The store is empty, or with
-# FULL_STORE=1 a copy of a cached week snapshot (ADR 0055, ADR 0056).
+# FULL_STORE=1 a copy of a cached week snapshot (ADR 0055, ADR 0056, ADR 0057).
 set -euo pipefail
 unset CDPATH
 
 SIGNALS=(metrics logs traces)
 REUSE_SECONDS=21600
+# Logs and traces Retention in the load stack (ADR 0057).
+RETENTION_DAYS=8
 VOLUME=tinyobserve-load-snapshot
 
 # k6's run after setup, with the defaults of load/scenarios.js passed in.
@@ -35,39 +37,29 @@ per_day() { # SIZE SIGNAL: files in one day of the dataset
   esac
 }
 
-# The oldest day starts 7 days before the last UTC midnight at or before BUILT + REUSE + RUN,
-# clamped to BUILT, so Retention (7 days) keeps it until the next midnight. The days overlap the
-# scenario's day by at most REUSE + RUN (9 h 1 min with the default duration), a query run only.
-snapshot_start() { # BUILT RUN
-  local midnight=$((($1 + REUSE_SECONDS + $2) / 86400 * 86400))
-  echo $(((midnight > $1 ? midnight : $1) - 604800))
+# The 6 days end at least a day before BUILT, so before any later START, and Retention keeps the oldest
+# until after BUILT + 1 day. A whole minute keeps the first metrics Point, 1 s after START, on START's day.
+snapshot_start() { # BUILT
+  echo $((($1 - 604800) / 60 * 60))
 }
 
-# Conservative on nominal days, for both sizes: ingest and mixed refuse logs on the scenario's day (ADR 0056).
-ends_by() { # SNAPSHOT_START RUN_START: the snapshot's 6 days end at or before RUN_START
-  (($1 + 518400 <= $2))
+# A reused snapshot must outlive the run, so REUSE + RUN fits in one day.
+duration_ok() { # LENGTH
+  (($(run_seconds "$1") + REUSE_SECONDS <= 86400))
 }
 
-# A cached snapshot that reaches the scenario's day is rebuilt when a new placement would not reach it.
-choose() { # RC SCENARIO CACHED_START PLANNED_START RUN_START: reuse, build or refuse
-  local rc=$1
-  if [ "$2" != query ] && [ "$rc" = 0 ] && ! ends_by "$3" "$5"; then rc=1; fi
-  if [ "$rc" = 0 ]; then echo reuse
-  elif [ "$2" = query ] || ends_by "$4" "$5"; then echo build
-  else echo refuse; fi
-}
-
-# The snapshot must end before the run does, so REUSE + RUN fits in one day. Ingest and mixed need
-# a second to spare, or every placement clamps.
-duration_ok() { # LENGTH [SCENARIO]
-  local spare=0
-  [ "${2:-query}" = query ] || spare=1
-  (($(run_seconds "$1") + REUSE_SECONDS + spare <= 86400))
-}
-
-# Retention deletes the partition of START's day once the UTC day number passes it by 7.
+# Retention deletes the partition of START's day once the UTC day number passes it by RETENTION_DAYS.
 outlives() { # NOW START POST: the oldest day file is still there at NOW + POST
-  (($1 + $3 < ($2 / 86400 + 8) * 86400))
+  (($1 + $3 < ($2 / 86400 + RETENTION_DAYS + 1) * 86400))
+}
+
+# Only the [telemetry] table counts: comments and blanks dropped, one active line per key.
+retention_ok() { # CONFIG: logs and traces keep RETENTION_DAYS, metrics keep the default
+  local t
+  t=$(awk '/^[ \t]*\[/ { on = ($0 ~ /^[ \t]*\[telemetry\][ \t]*(#.*)?$/); next }
+    on { sub(/#.*/, ""); gsub(/[ \t]/, ""); if ($0 != "") print }' <<<"$1")
+  only "$t" logs_retention_days "logs_retention_days=$RETENTION_DAYS" &&
+    only "$t" traces_retention_days "traces_retention_days=$RETENTION_DAYS" && ! grep -Eq '^["'\'']?metrics_retention_days["'\'']?=' <<<"$t"
 }
 
 parts() { # START: the partition files of a snapshot starting at START
@@ -100,7 +92,7 @@ fresh() { # META COMMIT SIZE NOW RUN
   only "$marker" COMMIT= "COMMIT=$commit" && only "$marker" SIZE= "SIZE=$size" || return 1
   only "$marker" DAYS= DAYS=6 || return 1
   built=$(number "$marker" BUILT) && start=$(number "$marker" START) || return 1
-  ((built <= now && now - built < REUSE_SECONDS)) || return 1
+  ((built <= now && now - built < REUSE_SECONDS && start == $(snapshot_start "$built"))) || return 1
   outlives "$now" "$start" "$run" || return 1
   for s in "${SIGNALS[@]}"; do
     per=$(per_day "$size" "$s") || return 1
@@ -136,7 +128,7 @@ meta_of() { # BUILT START SIZE: a valid marker and the matching partition listin
 }
 
 check() {
-  local failed=0 m=1797465600 run built start now meta i d length r planned
+  local failed=0 m=1797465600 run built start now meta i d length r config good
   run=$(run_seconds 60)
   expect() { # WANT NAME META NOW [RUN] [COMMIT] [SIZE]
     local got=stale
@@ -172,11 +164,7 @@ check() {
 traces/1999-01-01.sqlite" $((built + 60))
   duration_ok 54000 || { echo "check failed: 54000 s duration rejected" >&2; failed=1; }
   ! duration_ok 54001 || { echo "check failed: 54001 s duration accepted" >&2; failed=1; }
-  declare -F run_length ends_by choose >/dev/null || { echo "check failed: run_length, ends_by or choose is missing" >&2; failed=1; }
-  duration_ok 53999 ingest || { echo "check failed: 53999 s ingest duration rejected" >&2; failed=1; }
-  ! duration_ok 54000 ingest || { echo "check failed: 54000 s ingest duration accepted" >&2; failed=1; }
-  ! duration_ok 54000 mixed || { echo "check failed: 54000 s mixed duration accepted" >&2; failed=1; }
-  duration_ok 54000 query || { echo "check failed: 54000 s query duration rejected" >&2; failed=1; }
+  declare -F run_length retention_ok >/dev/null || { echo "check failed: run_length or retention_ok is missing" >&2; failed=1; }
   equal "run_length, query" "$(run_length query 60 10 30)" 60
   equal "run_length, mixed" "$(run_length mixed 300 10 30)" 300
   equal "run_length, ingest ignores DURATION_SECONDS" "$(run_length ingest x 10 30)" 300
@@ -185,72 +173,79 @@ traces/1999-01-01.sqlite" $((built + 60))
   ! run_length ingest 60 10 x >/dev/null || { echo "check failed: run_length accepted a non-numeric step length" >&2; failed=1; }
   ! run_length mixed 1e3 10 30 >/dev/null || { echo "check failed: run_length accepted 1e3 s" >&2; failed=1; }
 
-  start=$((m - 8 * 86400)) # Retention deletes its partition at M
+  start=$((m - 9 * 86400)) # Retention deletes its partition at M
   now=$((m - run))
-  meta=$(meta_of $((now - 60)) "$start" day)
-  expect stale "retention guard at the limit" "$meta" "$now"
-  meta=$(meta_of $((now - 61)) "$start" day)
-  expect fresh "retention guard one second earlier" "$meta" $((now - 1))
+  ! outlives "$now" "$start" "$run" || { echo "check failed: retention guard at the limit" >&2; failed=1; }
+  outlives $((now - 1)) "$start" "$run" || { echo "check failed: retention guard one second earlier" >&2; failed=1; }
   meta=$(meta_of "$m" $((m - 604800)) day)
   expect fresh "retention guard, default run" "$meta" $((m + 60))
-  expect stale "retention guard, run a day longer" "$meta" $((m + 60)) $((run + 86400))
+  expect stale "retention guard, run two days longer" "$meta" $((m + 60)) $((run + 172800))
 
   # Preparation that eats the allowance: fresh at the build, refused to start k6 an hour later.
   now=$((m - run - 901))
-  meta=$(meta_of "$now" "$start" day)
-  expect fresh "deadline, fresh at the build" "$meta" "$now"
+  outlives "$now" "$start" "$run" || { echo "check failed: deadline, outlives at the build" >&2; failed=1; }
   outlives $((now + 3600)) "$start" "$(post_seconds 60)" || { echo "check failed: deadline holds after 1 h" >&2; failed=1; }
   ! outlives $((now + 3601)) "$start" "$(post_seconds 60)" || { echo "check failed: deadline refused after 1 h and 1 s" >&2; failed=1; }
 
-  built=$((m + 3600))
   equal "utc_day, midnight" "$(utc_day "$m")" 2026-12-17
   equal "utc_day, last second of the day before" "$(utc_day $((m - 1)))" 2026-12-16
-  equal "start, early in the day" "$(snapshot_start "$built" "$run")" $((built - 604800))
-  built=$((m + 86400 - REUSE_SECONDS - run - 1))
-  equal "start, last second before the midnight window" "$(snapshot_start "$built" "$run")" $((built - 604800))
-  built=$((m + 86400 - REUSE_SECONDS - run))
-  equal "start, midnight inside the keep window" "$(snapshot_start "$built" "$run")" $((m + 86400 - 604800))
-  built=$((m + 82800))
-  equal "start, late in the day" "$(snapshot_start "$built" "$run")" $((m + 86400 - 604800))
+  equal "start, exactly 7 days before the build" "$(snapshot_start "$m")" $((m - 604800))
+  equal "start, late in the day" "$(snapshot_start $((m + 82800)))" $((m + 82800 - 604800))
+  start=$(snapshot_start $((m + 86399)))
+  equal "start, last second of the day, a whole minute" "$start" $((m + 86340 - 604800))
+  equal "start, last second of the day, same UTC day as the first Point" "$(utc_day $((start + 1)))" "$(utc_day "$start")"
+  equal "start, last second of the day, same UTC day as the unfloored start" "$(utc_day "$start")" "$(utc_day $((m + 86399 - 604800)))"
 
-  for i in $(seq 0 95); do
-    built=$((m + i * 900)) start=$(snapshot_start "$built" "$run")
-    expect fresh "reuse at the end of 6 h, build at +$((i * 900)) s" "$(meta_of "$built" "$start" day)" $((built + REUSE_SECONDS - 1))
+  # A snapshot placed for a build later in the day is stale, even when it was just built.
+  built=$((m + 82800))
+  expect stale "old placement, START at the next midnight" "$(meta_of "$built" $((m + 86400 - 604800)) day)" $((built + 60))
+  expect fresh "placement 7 days before the build" "$(meta_of "$built" $((built - 604800)) day)" $((built + 60))
+
+  # Any time of day: the 6 days end by START, and a reuse just under 6 h later outlives the
+  # longest run.
+  r=$(run_seconds 54000)
+  for i in $(seq 0 900 85500) 53699 53700 86399; do
+    built=$((m + i)) start=$(snapshot_start "$((m + i))")
+    ((start + 518400 <= built - 86400)) || { echo "check failed: build at +$i s reaches START" >&2; failed=1; }
+    expect fresh "reuse just under 6 h, build at +$i s" "$(meta_of "$built" "$start" day)" $((built + REUSE_SECONDS - 1)) "$r"
   done
 
-  # A 700 s ingest run, from its length to the placement and the choice at START = now - 1 day.
+  # A 700 s ingest run, from its length to the windows of the run.
   length=$(run_length ingest 60 7 100)
   equal "wiring, ingest length" "$length" 700
   equal "wiring, run_seconds" "$(run_seconds "$length")" 11500
   equal "wiring, post_seconds" "$(post_seconds "$length")" 8800
-  duration_ok "$length" ingest || { echo "check failed: 700 s ingest duration rejected" >&2; failed=1; }
-  start=$(snapshot_start $((m + 3600)) "$(run_seconds "$length")")
-  equal "wiring, start" "$start" $((m + 3600 - 604800))
-  equal "wiring, early in the day" "$(choose 1 ingest "" "$start" $((m + 3600 - 86400)))" build
-  start=$(snapshot_start $((m + 53300)) "$(run_seconds "$length")")
-  equal "wiring, 700 s run late in the day" "$(choose 1 ingest "" "$start" $((m + 53300 - 86400)))" refuse
+  duration_ok "$length" || { echo "check failed: 700 s ingest duration rejected" >&2; failed=1; }
 
-  built=$((m + 3600))
-  ends_by "$(snapshot_start "$built" "$run")" $((built - 86400)) || { echo "check failed: ends_by, early build" >&2; failed=1; }
-  built=$((m + 82800))
-  ! ends_by "$(snapshot_start "$built" "$run")" $((built - 86400)) || { echo "check failed: ends_by, late build" >&2; failed=1; }
-  ends_by "$m" $((m + 518400)) || { echo "check failed: ends_by, 6 days exactly" >&2; failed=1; }
-  ! ends_by "$m" $((m + 518399)) || { echo "check failed: ends_by, one second short of 6 days" >&2; failed=1; }
-  r=$(run_seconds 300)
-  ends_by "$(snapshot_start $((m + 53699)) "$r")" $((m + 53699 - 86400)) || { echo "check failed: ends_by, 300 s build at +53699" >&2; failed=1; }
-  ! ends_by "$(snapshot_start $((m + 53700)) "$r")" $((m + 53700 - 86400)) || { echo "check failed: ends_by, 300 s build at +53700" >&2; failed=1; }
+  config=$(cat -- "$(dirname -- "$0")/../load/config.toml")
+  retention_ok "$config" || { echo "check failed: load/config.toml must keep logs and traces Retention at $RETENTION_DAYS days and leave metrics at the default (ADR 0057)" >&2; failed=1; }
+  good='[telemetry]
+logs_retention_days = 8
+traces_retention_days = 8'
+  retention_ok "$good" || { echo "check failed: retention_ok rejected the minimal table" >&2; failed=1; }
+  retention_ok '[storage]
+data_dir = "x"
 
-  start=$(snapshot_start $((m + 3600)) "$(run_seconds 54000)")
-  now=$((m + 3700))
-  planned=$(snapshot_start "$now" "$r")
-  equal "choose, cached reaches the day, planned does not" "$(choose 0 ingest "$start" "$planned" $((now - 86400)))" build
-  equal "choose, query reuses the same snapshot" "$(choose 0 query "$start" "$planned" $((now - 86400)))" reuse
-  equal "choose, mixed reuses an old snapshot" "$(choose 0 mixed $((now - 604800)) "$planned" $((now - 86400)))" reuse
-  now=$((m + 82800))
-  planned=$(snapshot_start "$now" "$r")
-  equal "choose, late, cached reaches the day" "$(choose 0 ingest "$planned" "$planned" $((now - 86400)))" refuse
-  equal "choose, late, no snapshot" "$(choose 1 ingest "" "$planned" $((now - 86400)))" refuse
-  equal "choose, late, query builds" "$(choose 1 query "" "$planned" $((now - 86400)))" build
+  [telemetry]   # keep
+  logs_retention_days   =   8   # days
+  traces_retention_days=8
+  # metrics_retention_days = 30
+
+[api]
+logs_retention_days = 1' || { echo "check failed: retention_ok rejected an indented, commented table" >&2; failed=1; }
+  ! retention_ok "$(edit 's/^logs_retention_days = 8/logs_retention_days = 7/' "$good")" || { echo "check failed: retention_ok accepted 7 days of logs" >&2; failed=1; }
+  ! retention_ok "$(edit '/^traces_retention_days/d' "$good")" || { echo "check failed: retention_ok accepted a missing traces Retention" >&2; failed=1; }
+  ! retention_ok "$good
+metrics_retention_days = 8" || { echo "check failed: retention_ok accepted a metrics Retention" >&2; failed=1; }
+  ! retention_ok "$(edit 's/^\[telemetry\]/[retention]/' "$good")" || { echo "check failed: retention_ok accepted keys outside [telemetry]" >&2; failed=1; }
+  ! retention_ok "$(edit 's/^logs_retention_days = 8/logs_retention_days = "8"/' "$good")" || { echo "check failed: retention_ok accepted a quoted 8 for logs" >&2; failed=1; }
+  ! retention_ok "$(edit 's/^traces_retention_days = 8/traces_retention_days = "8"/' "$good")" || { echo "check failed: retention_ok accepted a quoted 8 for traces" >&2; failed=1; }
+  ! retention_ok "$good
+\"metrics_retention_days\" = 1" || { echo "check failed: retention_ok accepted a double-quoted metrics key" >&2; failed=1; }
+  ! retention_ok "$good
+'metrics_retention_days' = 1" || { echo "check failed: retention_ok accepted a single-quoted metrics key" >&2; failed=1; }
+  retention_ok "$good
+metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a longer key name" >&2; failed=1; }
 
   [ "$failed" = 0 ] || exit 1
   echo "check passed"
@@ -275,7 +270,7 @@ if [ "${FULL_STORE:-}" = 1 ]; then
   MAX_STEPS=${MAX_STEPS:-10}
   STEP_SECONDS=${STEP_SECONDS:-30}
   LENGTH=$(run_length "$1" "$DURATION_SECONDS" "$MAX_STEPS" "$STEP_SECONDS") || usage
-  duration_ok "$LENGTH" "$1" || usage
+  duration_ok "$LENGTH" || usage
   export DURATION_SECONDS MAX_STEPS STEP_SECONDS
   case "${SIZE:-day}" in small | day) ;; *) usage ;; esac
   [ "$(utc_day 0 2>/dev/null)" = 1970-01-01 ] || {
@@ -310,7 +305,7 @@ if [ "$FULL" = 1 ]; then
   COMMIT=$(git rev-parse HEAD)
   SIZE=${SIZE:-day}
   SNAPSHOT_BUILT=$NOW
-  SNAPSHOT_START=$(snapshot_start "$NOW" "$RUN")
+  SNAPSHOT_START=$(snapshot_start "$NOW")
   export COMMIT SIZE SNAPSHOT_BUILT SNAPSHOT_START
   meta=$(read_meta)
   rc=0
@@ -319,12 +314,9 @@ if [ "$FULL" = 1 ]; then
     echo "cannot compute or compare the snapshot inventory" >&2
     exit 1
   }
-  cached=""
-  if [ "$rc" = 0 ]; then cached=$(number "$meta" START); fi
-  action=$(choose "$rc" "$1" "$cached" "$SNAPSHOT_START" "$START")
-  if [ "$action" = reuse ]; then
+  if [ "$rc" = 0 ]; then
     echo "reusing the snapshot built at $(number "$meta" BUILT)"
-  elif [ "$action" = build ]; then
+  else
     echo "building the snapshot"
     docker volume rm "$VOLUME" >/dev/null
     docker volume create "$VOLUME" >/dev/null
@@ -334,9 +326,6 @@ if [ "$FULL" = 1 ]; then
       echo "the snapshot is incomplete, took 6 hours or more to build, or its oldest day file expires too soon" >&2
       exit 1
     }
-  else
-    echo "the snapshot would reach the $1 scenario's day until $(utc_day $((SNAPSHOT_START + 604800))) 00:00 UTC; rerun after that" >&2
-    exit 1
   fi
   compose run --rm -T snapshot sh -ec 'listing=$(ls -A /var/lib/tinyobserve)
 [ -z "$listing" ] || { echo "the data directory is not empty" >&2; exit 1; }
