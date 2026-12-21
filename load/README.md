@@ -42,7 +42,7 @@ SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stac
 
 Disk use is large. The build peaks at the store plus the dataset scratch. Each run holds a copy of the store, its own day dataset and the stored day, next to the snapshot. Docker's filesystem (`docker info -f '{{.DockerRootDir}}'`) must stay under tinyobserve's disk cap of 80%. Above it tinyobserve deletes old day files, so a missing day file can come from the disk cap as well as from Retention.
 
-Measured once on the workstation at commit `TBD`: the first build took TBD min, the store holds TBD GB, and the build peaks at TBD GB.
+One measurement with `SIZE=day` at commit `83e12ca`, on an Apple M4 laptop with Docker given 10 CPUs and 16 GB: the first build took 54 min (3246 s), the store holds 6.4 GB, and the build peaks at about 15 GB (store plus 8.8 GB of dataset scratch). A second build took 59 min (3551 s). These are one laptop's numbers, not results.
 
 ## Usage
 
