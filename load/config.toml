@@ -9,3 +9,8 @@ tokens = ["load-api-token"]
 
 [storage]
 data_dir = "/var/lib/tinyobserve"
+
+# One day more than the snapshot's week, so its oldest day outlives a run started at any time (ADR 0057).
+[telemetry]
+logs_retention_days = 8
+traces_retention_days = 8

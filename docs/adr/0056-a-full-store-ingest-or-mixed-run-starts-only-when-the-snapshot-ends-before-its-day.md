@@ -1,5 +1,7 @@
 # A full-store ingest or mixed run starts only when the snapshot ends before its day
 
+Amended by ADR 0057: the snapshot always ends at least a day before the build, so no run is refused because of the UTC placement window and the length is at most 54000 s for every scenario.
+
 Issue #672. ADR 0055 runs the query scenario on a cached week snapshot. The ingest and mixed scenarios also need a full store to be measured against, but they post the Batches of the scenario's own day, so logs already stored on that day would be deduplicated (ADR 0016) and hide what is measured.
 
 ## Decision
