@@ -8,17 +8,18 @@ Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writ
 
 ## Compose stack
 
-`scripts/load-stack.sh` runs a scenario on any machine with Docker, against tinyobserve capped to a Raspberry Pi 4B (ADR 0054). Each run starts with an empty store and a fresh dataset, and the script exits with k6's exit code.
+`scripts/load-stack.sh` runs a scenario on any machine with Docker, against tinyobserve capped to a Raspberry Pi 4B (ADR 0054). Each run starts with an empty store and a fresh dataset, unless `FULL_STORE=1` (see "Full store"), and the script exits with k6's exit code.
 
 ```
 scripts/load-stack.sh ingest|query|mixed OUT
 ```
 
-The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Three more names apply:
+The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Four more names apply:
 
 | Name | Default | Meaning |
 |---|---|---|
 | `SIZE` | `day` | Dataset size, `day` or `small` |
+| `FULL_STORE` | unset | `1` runs the query scenario on a store that holds a week |
 | `TINYOBSERVE_CPUS` | `1.2` | CPU cap for tinyobserve |
 | `TINYOBSERVE_MEMORY` | `4g` | Memory cap for tinyobserve, with no swap |
 
@@ -27,6 +28,21 @@ A smoke run of the ramp on `small`:
 ```sh
 SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stack.sh ingest /tmp/out
 ```
+
+### Full store
+
+`FULL_STORE=1 scripts/load-stack.sh query OUT` runs the query scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055). It applies to `query` only, with `SIZE` `small` or `day`, `DURATION_SECONDS` at most 54000, and a `date` that converts a Unix time, either GNU (`-d @N`) or BSD (`-r N`). Anything else exits 2, except an unusable `date`, which exits 1.
+
+- **Build.** The first run builds the snapshot into the volume `tinyobserve-load-snapshot`: 6 days of the dataset, each with its own start and seed, ingested through the storage adapter by uncapped benches, one per Signal.
+- **Reuse.** A later run reuses the snapshot when it is for the same commit and `SIZE`, less than 6 h old, and complete. Its oldest day file must also outlive the run: Retention deletes it at the first UTC midnight after the build plus 6 h plus the run time, so a longer `DURATION_SECONDS` than the one it was built for can force a rebuild. Otherwise the run rebuilds.
+- **Copy.** Each run copies the snapshot into an empty store, so the snapshot stays unchanged.
+- **Midnight overlap.** When a UTC midnight falls inside that window, the snapshot's days and the scenario's day overlap by at most 9 h 1 min with the default duration.
+- **Exit 1.** The run exits 1 when a new snapshot is incomplete, took 6 h or more, or expires too soon, when its oldest day file would be deleted before the run ends, and when a snapshot day file is missing after the run.
+- **Drop it.** `docker volume rm tinyobserve-load-snapshot` removes the snapshot.
+
+Disk use is large. The build peaks at the store plus the dataset scratch. Each run holds a copy of the store, its own day dataset and the stored day, next to the snapshot. Docker's filesystem (`docker info -f '{{.DockerRootDir}}'`) must stay under tinyobserve's disk cap of 80%. Above it tinyobserve deletes old day files, so a missing day file can come from the disk cap as well as from Retention.
+
+One measurement with `SIZE=day` at commit `83e12ca`, on an Apple M4 laptop with Docker given 10 CPUs and 16 GB: the first build took 54 min (3246 s), the store holds 6.4 GB, and the build peaks at about 15 GB (store plus 8.8 GB of dataset scratch). A second build took 59 min (3551 s). These are one laptop's numbers, not results.
 
 ## Usage
 
@@ -119,6 +135,8 @@ Each run writes `OUT/<scenario>.json`, after deleting an older file of that name
 scenario             "ingest", "query" or "mixed"
 passed               true when no response was unexpected
 start                START
+full_store           true when the run started from the snapshot of FULL_STORE=1
+snapshot_days        6 on a full store, null otherwise
 files                { logs, metrics, traces }: files found in DATA
 duration_seconds     DURATION_SECONDS, or MAX_STEPS * STEP_SECONDS for ingest
 totals               { requests, ok, refused, timeouts, errors }, without `load`
@@ -164,7 +182,7 @@ dataset_exhausted         true when any step ran out of Batches
 
 ## Self-check
 
-`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, that a failed setup post puts its status and body in the error message, and the exact request of every query endpoint, path, result key and window, for query and mixed, on a fixed START and set of ends. It prints `check passed`, and exits 255 on a mismatch.
+`scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, including `full_store` and `snapshot_days`, that a failed setup post puts its status and body in the error message, and the exact request of every query endpoint, path, result key and window, for query and mixed, on a fixed START and set of ends. It prints `check passed`, and exits 255 on a mismatch.
 
 ## Known limits
 

@@ -1,5 +1,7 @@
 # Load scenarios run in a Compose stack capped to a Raspberry Pi 4B
 
+Amended by ADR 0055: with `FULL_STORE=1` a query run starts from a copy of a cached week snapshot instead of an empty store.
+
 The oracle2 runner (ADR 0048, ADR 0049) needs one host, ssh access, and a long session to drive it. The maintainer wants a load run that any machine with Docker can start, against a tinyobserve whose resources match the smallest target hardware, a Raspberry Pi 4B.
 
 ## Decision
