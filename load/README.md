@@ -13,6 +13,7 @@ Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writ
 ```
 scripts/load-stack.sh ingest|query|mixed OUT
 scripts/load-stack.sh suite OUT
+scripts/load-stack.sh compare BASE CANDIDATE
 ```
 
 The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Four more names apply:
@@ -76,6 +77,38 @@ Each run writes the JSON summary of "JSON summary" and the suite renames it to `
 The exit code is 0 when all four runs wrote a summary and exited 0, and 1 otherwise, including a preflight failure. It is 2 on a usage error, including a bad `SIZE`.
 
 The first suite takes more than an hour: the `day` snapshot build took 54 to 59 min on the Apple M4 above, the runs last 300 s, 300 s, 60 s and 300 s by default, and each run adds its own setup. A later run reuses the snapshot only while it passes the rules of "Reuse", so the build runs again when HEAD or `SIZE` changed, or when the snapshot is 6 h old, counted from the start of its build. A suite that builds and then runs for 6 h can rebuild for a later run. Disk use is the one of "Full store".
+
+### Compare
+
+`scripts/load-stack.sh compare BASE CANDIDATE` reads two suite output directories and prints their numbers side by side. It needs `jq`, and reports numbers only: it never judges a slower candidate.
+
+The output has three parts:
+
+- **Warnings.** One line `warning: not comparable: <key> <base> vs <candidate>` for each of `size`, `tinyobserve_cpus`, `tinyobserve_memory`, `snapshot_days`, `host.cpu_model` and `host.cpus` that differs in `index.json`. A missing key counts as null, so null and a value differ. `commit`, `docker` and other keys are not compared. The numbers print after the warnings.
+- **Commits.** `base <commit>, candidate <commit>`.
+- **Runs.** For each run, a heading `== <run> (base exit <code>, candidate exit <code>) ==` and a table. Runs match by `name`, in the order of BASE, then the runs only CANDIDATE has. A run that has no summary on one side has a heading and a header, and its missing side shows `-`.
+
+Each table has a row of p50, p95 (`latency_ms`) and `throughput/s` for each endpoint, in the order of BASE, then the endpoints only CANDIDATE has. `load` is skipped, because it has counts only. A run with an `ingest` result in either summary ends with a row `highest_sustained_rate` in `batches/s`.
+
+```
+== ingest-empty (base exit 0, candidate exit 0) ==
+endpoint                          metric              base   candidate    change
+logs.ingest                       p50 ms              3.00        4.00    +33.3%
+logs.ingest                       p95 ms             20.00       15.46    -22.7%
+logs.ingest                       throughput/s        0.00        3.00         -
+highest_sustained_rate            batches/s           4.00           -         -
+```
+
+A value shows with 2 decimals, and the change from BASE to CANDIDATE with 1 decimal, a sign and `%`. The rounding is jq's `round` on the float, so 1.005 prints as `1.00`. A change that rounds to zero prints `+0.0%`. A value or change of 1e15 or more prints as jq's `tostring` without fixed decimals, and one that is not finite (too large for a double) shows `-`. A value that is missing, null or not a number shows `-`, and so does the change when either side is `-` or BASE is 0.
+
+The exit code is 0 for any numbers, any `exit_code` in the runs and any warnings. It is 1 on unreadable input:
+
+- BASE or CANDIDATE is not a directory.
+- `index.json` is missing or is not a single JSON object.
+- `runs` is not an array, or an entry is not an object, has a `name` that is not a string, or has a `file` that is neither null nor a plain `*.json` file name.
+- A named summary is missing or is not a single JSON object.
+
+A wrong number of arguments exits 2, and a missing `jq` exits 1. Both are failures of the invocation, not of the input.
 
 ## Usage
 
@@ -216,6 +249,8 @@ dataset_exhausted         true when any step ran out of Batches
 ## Self-check
 
 `scripts/load.sh check` runs the classification and ramp tests against synthetic responses, with no server and no data. It also checks the refusal reasons, their tags, thresholds and summary keys, including `full_store` and `snapshot_days` for each scenario, the request of the scenario's day check, that a failed setup post puts its status and body in the error message, and the exact request of every query endpoint, path, result key and window, for query and mixed, on a fixed START and set of ends. It prints `check passed`, and exits 255 on a mismatch.
+
+`scripts/load-stack.sh check` tests the freshness, Retention and suite logic and `compare` on fixture directories, with no Docker. It prints `check passed`, and exits 1 on a mismatch. Run it by its path, because the compare tests start the script again.
 
 ## Known limits
 
