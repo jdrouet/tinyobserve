@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs a load scenario in Compose against tinyobserve capped to a Raspberry Pi 4B (ADR 0054).
 # Every run starts from a fresh dataset and exits with k6's exit code. The store is empty, or with
-# FULL_STORE=1 a copy of a cached week snapshot (ADR 0055, ADR 0056, ADR 0057).
+# FULL_STORE=1 a copy of a cached week snapshot (ADR 0055, ADR 0056, ADR 0057). "suite OUT" runs the
+# four standard runs and writes OUT/index.json.
 set -euo pipefail
 unset CDPATH
 
@@ -127,8 +128,40 @@ meta_of() { # BUILT START SIZE: a valid marker and the matching partition listin
   inventory "$2"
 }
 
+run_one() { # NAME SCENARIO FULL OUT
+  FULL_STORE=$3 "$SELF" "$2" "$4"
+}
+
+# Runs the four suite runs in order and writes OUT/index.json after each. Sets SUITE_FAILED and
+# returns 0 so that errexit stays on for the file and index writes.
+run_suite() { # OUT
+  local name scenario full rc file runs='[]'
+  SUITE_FAILED=0
+  rm -f -- "$1/index.json" "$1/index.json.tmp"
+  for name in ingest-empty ingest-full query-full mixed-full; do
+    scenario=${name%-*}
+    full=0
+    if [ "${name#*-}" = full ]; then full=1; fi
+    rm -f -- "$1/$scenario.json" "$1/$name.json"
+    rc=0
+    run_one "$name" "$scenario" "$full" "$1" || rc=$?
+    file=""
+    if [ -f "$1/$scenario.json" ]; then mv -- "$1/$scenario.json" "$1/$name.json"; fi
+    if jq -se 'length == 1 and (.[0] | type == "object")' "$1/$name.json" >/dev/null 2>&1; then file=$name.json; fi
+    if [ "$rc" != 0 ] || [ -z "$file" ]; then SUITE_FAILED=1; fi
+    runs=$(jq -c --arg n "$name" --arg s "$scenario" --argjson f "$full" --arg file "$file" --argjson c "$rc" \
+      '. + [{name: $n, scenario: $s, full_store: ($f == 1), file: (if $file == "" then null else $file end), exit_code: $c}]' <<<"$runs")
+    jq -n --argjson runs "$runs" --arg commit "$COMMIT" --arg size "$SIZE" --arg cpus "$TINYOBSERVE_CPUS" --arg mem "$TINYOBSERVE_MEMORY" \
+      --arg model "$CPU_MODEL" --arg cores "$CORES" --arg dcpus "$DOCKER_CPUS" --arg dmem "$DOCKER_MEMORY" \
+      '{commit: $commit, size: $size, tinyobserve_cpus: $cpus, tinyobserve_memory: $mem, snapshot_days: 6,
+        host: {cpu_model: (if $model == "" then null else $model end), cpus: ($cores | tonumber? // null)},
+        docker: {cpus: ($dcpus | tonumber? // null), memory_bytes: ($dmem | tonumber? // null)}, runs: $runs}' >"$1/index.json.tmp"
+    mv -- "$1/index.json.tmp" "$1/index.json"
+  done
+}
+
 check() {
-  local failed=0 m=1797465600 run built start now meta i d length r config good
+  local failed=0 m=1797465600 run built start now meta i d length r config good td modes calls ok f
   run=$(run_seconds 60)
   expect() { # WANT NAME META NOW [RUN] [COMMIT] [SIZE]
     local got=stale
@@ -247,19 +280,97 @@ metrics_retention_days = 8" || { echo "check failed: retention_ok accepted a met
   retention_ok "$good
 metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a longer key name" >&2; failed=1; }
 
+  declare -F run_suite >/dev/null || { echo "check failed: run_suite is missing" >&2; exit 1; }
+  td=$(mktemp -d)
+  want() { # RUNS: the index of the fixture globals below
+    jq -n -S -c --argjson r "$1" '{commit: "abc", size: "small", tinyobserve_cpus: "1.2", tinyobserve_memory: "4g", snapshot_days: 6,
+      host: {cpu_model: "Test \"CPU\"", cpus: 8}, docker: {cpus: 4, memory_bytes: 1000}, runs: $r}'
+  }
+  wruns() { # "FILE CODE" for each run in order, FILE - for null
+    printf '%s\n' "$@" | jq -R -s -c 'split("\n") as $l | [range(0; 4) as $i | ($l[$i] | split(" ")) as $v |
+      {name: ["ingest-empty", "ingest-full", "query-full", "mixed-full"][$i], scenario: ["ingest", "ingest", "query", "mixed"][$i],
+       full_store: ($i != 0), file: (if $v[0] == "-" then null else $v[0] end), exit_code: ($v[1] | tonumber)}]'
+  }
+  # A scenario's summary is ok, fail (exit 7), none (no file) or dup (two JSON objects).
+  run_one() { # NAME SCENARIO FULL OUT
+    local mode
+    mode=$(tr ' ' '\n' <<<"$modes" | sed -n "s/^$1=//p")
+    calls="${calls:+$calls }$1:$2:$3"
+    if [ "$1" = ingest-empty ]; then
+      if [ -e "$4/index.json" ]; then calls="$calls index=yes"; else calls="$calls index=no"; fi
+    fi
+    case "$mode" in
+      ok) echo "{\"run\":\"$1\"}" >"$4/$2.json" ;;
+      fail) echo "{\"run\":\"$1\"}" >"$4/$2.json"; return 7 ;;
+      dup) echo '{}{}' >"$4/$2.json" ;;
+    esac
+  }
+  suite_case() { # LABEL MODES RC "FILE CODE" x4
+    local d="$td/$1" label=$1
+    mkdir "$d"
+    printf '{"stale":1}\n' | tee "$d/index.json" "$d/ingest.json" "$d/query.json" "$d/query-full.json" >/dev/null
+    modes=$2 calls="" SUITE_FAILED=9
+    shift 2
+    COMMIT=abc SIZE=small TINYOBSERVE_CPUS=1.2 TINYOBSERVE_MEMORY=4g CPU_MODEL='Test "CPU"' CORES=8 DOCKER_CPUS=4 DOCKER_MEMORY=1000
+    run_suite "$d"
+    equal "suite $label, SUITE_FAILED" "$SUITE_FAILED" "$1"
+    equal "suite $label, index" "$(jq -S -c . "$d/index.json")" "$(want "$(wruns "${@:2}")")"
+    equal "suite $label, calls" "$calls" "ingest-empty:ingest:0 index=no ingest-full:ingest:1 query-full:query:1 mixed-full:mixed:1"
+    for f in ingest query; do
+      [ ! -e "$d/$f.json" ] || { echo "check failed: suite $label: $f.json was left behind" >&2; failed=1; }
+    done
+  }
+  ok="ingest-empty=ok ingest-full=ok query-full=ok mixed-full=ok"
+  suite_case "exit 0" "$ok" 0 "ingest-empty.json 0" "ingest-full.json 0" "query-full.json 0" "mixed-full.json 0"
+  equal "suite exit 0, ingest-empty.json" "$(jq -r .run "$td/exit 0/ingest-empty.json")" ingest-empty
+  equal "suite exit 0, ingest-full.json" "$(jq -r .run "$td/exit 0/ingest-full.json")" ingest-full
+  suite_case "exit 7" "${ok/ingest-full=ok/ingest-full=fail}" 1 "ingest-empty.json 0" "ingest-full.json 7" "query-full.json 0" "mixed-full.json 0"
+  equal "suite exit 7, summary kept" "$(jq -r .run "$td/exit 7/ingest-full.json")" ingest-full
+  suite_case "no summary" "${ok/query-full=ok/query-full=none}" 1 "ingest-empty.json 0" "ingest-full.json 0" "- 0" "mixed-full.json 0"
+  [ ! -e "$td/no summary/query-full.json" ] || { echo "check failed: suite no summary: stale query-full.json was kept" >&2; failed=1; }
+  suite_case "invalid summary" "${ok/mixed-full=ok/mixed-full=dup}" 1 "ingest-empty.json 0" "ingest-full.json 0" "query-full.json 0" "- 0"
+  rm -rf "$td"
+
   [ "$failed" = 0 ] || exit 1
   echo "check passed"
 }
 
 usage() {
   echo "usage: scripts/load-stack.sh ingest|query|mixed OUT" >&2
+  echo "       scripts/load-stack.sh suite OUT" >&2
   echo "       scripts/load-stack.sh check" >&2
   exit 2
 }
+
+suite() { # OUT
+  local out d
+  SIZE=${SIZE:-day}
+  case "$SIZE" in small | day) ;; *) usage ;; esac
+  command -v jq >/dev/null || { echo "the suite needs jq" >&2; exit 1; }
+  mkdir -p -- "$1"
+  out="$(cd -P -- "$1/" && pwd -P)"
+  SELF="$(cd -P -- "$(dirname -- "$0")" && pwd -P)/$(basename -- "$0")"
+  COMMIT=$(git -C "$(dirname -- "$SELF")/.." rev-parse HEAD) || { echo "the suite needs a git checkout" >&2; exit 1; }
+  TINYOBSERVE_CPUS=${TINYOBSERVE_CPUS:-1.2}
+  TINYOBSERVE_MEMORY=${TINYOBSERVE_MEMORY:-4g}
+  export SIZE TINYOBSERVE_CPUS TINYOBSERVE_MEMORY
+  CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null) || CPU_MODEL=$(LC_ALL=C lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | sed -n 1p) || CPU_MODEL=""
+  CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || CORES=$(sysctl -n hw.logicalcpu 2>/dev/null) || CORES=""
+  if d=$(docker info --format '{{.NCPU}} {{.MemTotal}}' 2>/dev/null); then
+    read -r DOCKER_CPUS DOCKER_MEMORY <<<"$d"
+  else
+    echo "docker is not available" >&2
+    exit 1
+  fi
+  run_suite "$out"
+  exit "$SUITE_FAILED"
+}
+
 if [ "$#" -eq 1 ] && [ "$1" = check ]; then
   check
   exit 0
 fi
+if [ "$#" -eq 2 ] && [ "$1" = suite ]; then suite "$2"; fi
 [ "$#" -eq 2 ] || usage
 case "$1" in ingest | query | mixed) ;; *) usage ;; esac
 FULL=0

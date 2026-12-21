@@ -12,6 +12,7 @@ Measurements are taken only on oracle2, through `scripts/oracle2.sh`, which writ
 
 ```
 scripts/load-stack.sh ingest|query|mixed OUT
+scripts/load-stack.sh suite OUT
 ```
 
 The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Four more names apply:
@@ -43,6 +44,38 @@ SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stac
 Disk use is large. The build peaks at the store plus the dataset scratch. Each run holds a copy of the store, its own day dataset and the stored day, next to the snapshot. Docker's filesystem (`docker info -f '{{.DockerRootDir}}'`) must stay under tinyobserve's disk cap of 80%. Above it tinyobserve deletes old day files, so a missing day file can come from the disk cap as well as from Retention.
 
 One measurement with `SIZE=day` at commit `83e12ca`, on an Apple M4 laptop with Docker given 10 CPUs and 16 GB: the first build took 54 min (3246 s), the store holds 6.4 GB, and the build peaks at about 15 GB (store plus 8.8 GB of dataset scratch). A second build took 59 min (3551 s). These are one laptop's numbers, not results.
+
+### Suite
+
+`scripts/load-stack.sh suite OUT` runs the four standard runs in order, one command, and writes a summary for each and an index of them to `OUT`:
+
+| Run | Scenario | Store |
+|---|---|---|
+| `ingest-empty` | ingest | empty |
+| `ingest-full` | ingest | 6 days |
+| `query-full` | query | 6 days |
+| `mixed-full` | mixed | 6 days |
+
+`SIZE`, the CPU and memory caps and the scenario settings of the table above apply to every run. `FULL_STORE` is ignored, because each run sets it. The suite needs Docker and `jq`, and the full-store prerequisites of "Full store" apply. It deletes `OUT/index.json` once preflight has passed, so a failed preflight leaves an older index in place, and rewrites it after each run.
+
+Each run writes the JSON summary of "JSON summary" and the suite renames it to `OUT/<run>.json`, for example `OUT/ingest-full.json`. A failed scenario does not stop the later runs. The suite records the run's own exit code, and `file` is null when the run left no summary or one that is not a single JSON object. It does not read `passed`: a run with an unexpected response exits 99. A failed preflight (no `jq`, no Docker, no git checkout) and a failed write to `OUT` or its index stop the suite.
+
+`OUT/index.json` holds `host.cpus`, the logical CPUs of the machine, and `docker`, what Docker reports. On macOS that is the VM, and it is separate from the caps of tinyobserve:
+
+```json
+{"commit": "<sha>", "size": "day", "tinyobserve_cpus": "1.2", "tinyobserve_memory": "4g", "snapshot_days": 6,
+ "host": {"cpu_model": "Apple M4", "cpus": 10}, "docker": {"cpus": 10, "memory_bytes": 16757342208},
+ "runs": [{"name": "ingest-empty", "scenario": "ingest", "full_store": false, "file": "ingest-empty.json", "exit_code": 0},
+          {"name": "ingest-full", "scenario": "ingest", "full_store": true, "file": "ingest-full.json", "exit_code": 99},
+          {"name": "query-full", "scenario": "query", "full_store": true, "file": null, "exit_code": 1},
+          {"name": "mixed-full", "scenario": "mixed", "full_store": true, "file": "mixed-full.json", "exit_code": 0}]}
+```
+
+`commit` is `HEAD`, so uncommitted changes are not recorded. `cpu_model` and `host.cpus` are null when the machine does not report them.
+
+The exit code is 0 when all four runs wrote a summary and exited 0, and 1 otherwise, including a preflight failure. It is 2 on a usage error, including a bad `SIZE`.
+
+The first suite takes more than an hour: the `day` snapshot build took 54 to 59 min on the Apple M4 above, the runs last 300 s, 300 s, 60 s and 300 s by default, and each run adds its own setup. A later run reuses the snapshot only while it passes the rules of "Reuse", so the build runs again when HEAD or `SIZE` changed, or when the snapshot is 6 h old, counted from the start of its build. A suite that builds and then runs for 6 h can rebuild for a later run. Disk use is the one of "Full store".
 
 ## Usage
 
@@ -129,7 +162,7 @@ A 503 "timed out" on an ingest is `unexpected`. An exception while an iteration 
 
 ## JSON summary
 
-Each run writes `OUT/<scenario>.json`, after deleting an older file of that name. Times are in milliseconds.
+Each run writes `OUT/<scenario>.json`, after deleting an older file of that name. The suite renames it to `OUT/<run>.json`. Times are in milliseconds.
 
 ```
 scenario             "ingest", "query" or "mixed"
