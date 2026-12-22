@@ -1150,6 +1150,7 @@ dependencies = [
  "serde_json",
  "tinyobserve-telemetry",
  "tinyobserve-telemetry-otlp",
+ "tinyobserve-telemetry-parquet",
  "tinyobserve-telemetry-sqlite",
  "tokio",
 ]

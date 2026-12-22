@@ -9,10 +9,20 @@ use tinyobserve_telemetry::{self as telemetry, LogRecord, Point, Span};
 use tinyobserve_telemetry_otlp::{
     DecodeError, decode, decode_metrics, decode_traces, into_points, into_records, into_spans,
 };
-use tinyobserve_telemetry_sqlite::SqliteLogStore;
+use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteLogStore};
+
+#[cfg(all(test, feature = "parquet"))]
+mod differential;
+#[cfg(feature = "parquet")]
+mod verify;
+
+#[cfg(feature = "parquet")]
+use tinyobserve_telemetry_parquet::ParquetMetricStore;
 
 const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME \
-                     --data DIR --db DIR --commit SHA [--runs N] [--warmup N]";
+                     --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] \
+                     [--warmup N]\n       tinyobserve-storage-bench --scenario verify --db DIR \
+                     --against DIR --data DIR";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Store {
@@ -39,9 +49,31 @@ impl Store {
     }
 }
 
+/// The metric storage adapter under test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Engine {
+    Sqlite,
+    #[cfg(feature = "parquet")]
+    Parquet,
+}
+
+impl Engine {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            #[cfg(feature = "parquet")]
+            Self::Parquet => "parquet",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
     store: Store,
+    engine: Engine,
+    /// The Parquet store `verify` compares with `db`.
+    #[cfg(feature = "parquet")]
+    against: Option<PathBuf>,
     scenario: String,
     data: PathBuf,
     db: PathBuf,
@@ -74,7 +106,9 @@ fn number(flag: &str, value: &str) -> Result<usize, String> {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     let (mut store, mut scenario, mut data, mut db, mut commit) = (None, None, None, None, None);
-    let (mut runs, mut warmup) = (5, 1);
+    let (mut runs, mut warmup, mut engine) = (None, 1, Engine::Sqlite);
+    #[cfg(feature = "parquet")]
+    let mut against = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--store" => {
@@ -87,36 +121,76 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
                     }
                 });
             }
+            "--engine" => {
+                engine = match next_value(&mut args, &flag)?.as_str() {
+                    "sqlite" => Engine::Sqlite,
+                    #[cfg(feature = "parquet")]
+                    "parquet" => Engine::Parquet,
+                    #[cfg(not(feature = "parquet"))]
+                    "parquet" => return Err("this build has no parquet engine".into()),
+                    other => return Err(format!("--engine is sqlite or parquet, got {other}")),
+                };
+            }
+            #[cfg(feature = "parquet")]
+            "--against" => against = Some(PathBuf::from(next_value(&mut args, &flag)?)),
             "--scenario" => scenario = Some(next_value(&mut args, &flag)?),
             "--data" => data = Some(PathBuf::from(next_value(&mut args, &flag)?)),
             "--db" => db = Some(PathBuf::from(next_value(&mut args, &flag)?)),
             "--commit" => commit = Some(next_value(&mut args, &flag)?),
             "--runs" => {
-                runs = number(&flag, &next_value(&mut args, &flag)?)?;
-                if runs == 0 {
+                let given = number(&flag, &next_value(&mut args, &flag)?)?;
+                if given == 0 {
                     return Err("--runs must be at least 1".into());
                 }
+                runs = Some(given);
             }
             "--warmup" => warmup = number(&flag, &next_value(&mut args, &flag)?)?,
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    let store = store.ok_or("--store is required")?;
     let scenario = scenario.ok_or("--scenario is required")?;
-    if !store.scenarios().contains(&scenario.as_str()) {
+    let verifying = cfg!(feature = "parquet") && scenario == "verify";
+    let store = match store {
+        None if verifying => Store::Metrics,
+        store => store.ok_or("--store is required")?,
+    };
+    let compacting = store == Store::Metrics && scenario == "compact";
+    if !(compacting || verifying || store.scenarios().contains(&scenario.as_str())) {
         return Err(format!(
             "{} has no scenario {scenario}, it has {}",
             store.as_str(),
             store.scenarios().join(", ")
         ));
     }
+    if engine != Engine::Sqlite && store != Store::Metrics {
+        return Err("--engine parquet stores metrics only".into());
+    }
+    if compacting {
+        if engine == Engine::Sqlite {
+            return Err("compact needs --engine parquet".into());
+        }
+        if runs.is_some_and(|runs| runs > 1) {
+            return Err("compact takes --runs 1".into());
+        }
+        (runs, warmup) = (Some(1), 0);
+    }
+    #[cfg(feature = "parquet")]
+    if verifying != against.is_some() {
+        return Err("verify needs --against, and only verify takes it".into());
+    }
     Ok(Opts {
         store,
+        engine,
+        #[cfg(feature = "parquet")]
+        against,
         scenario,
         data: data.ok_or("--data is required")?,
         db: db.ok_or("--db is required")?,
-        commit: commit.ok_or("--commit is required")?,
-        runs,
+        commit: match commit {
+            None if verifying => String::new(),
+            commit => commit.ok_or("--commit is required")?,
+        },
+        runs: runs.unwrap_or(5),
         warmup,
     })
 }
@@ -151,11 +225,12 @@ fn host() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn report(opts: &Opts, samples: &[u64], items: u64) -> serde_json::Value {
+fn report(opts: &Opts, samples: &[u64], items: u64, append_max: Option<u64>) -> serde_json::Value {
     let (median, min, max) = stats(samples);
     let throughput = (opts.scenario == "ingest").then(|| items_per_second(items, median));
     json!({
         "store": opts.store.as_str(),
+        "engine": opts.engine.as_str(),
         "scenario": opts.scenario,
         "runs": opts.runs,
         "warmup": opts.warmup,
@@ -166,6 +241,7 @@ fn report(opts: &Opts, samples: &[u64], items: u64) -> serde_json::Value {
         "samples": samples,
         "items": items,
         "items_per_second": throughput,
+        "append_max_ns": append_max,
         "commit": opts.commit,
         "host": host(),
     })
@@ -240,25 +316,61 @@ impl Batch {
         }
     }
 
-    async fn append(self, store: &SqliteLogStore, received: u64) -> Result<(), telemetry::Error> {
-        match self {
-            Self::Logs(items) => telemetry::LogStore::append(store, items, received).await,
-            Self::Metrics(items) => telemetry::MetricStore::append(store, items).await,
-            Self::Traces(items) => telemetry::TraceStore::append(store, items).await,
+    async fn append(self, backend: &Backend, received: u64) -> Result<(), telemetry::Error> {
+        match backend {
+            Backend::Sqlite(store) => match self {
+                Self::Logs(items) => telemetry::LogStore::append(store, items, received).await,
+                Self::Metrics(items) => telemetry::MetricStore::append(store, items).await,
+                Self::Traces(items) => telemetry::TraceStore::append(store, items).await,
+            },
+            #[cfg(feature = "parquet")]
+            Backend::Parquet(store) => match self {
+                Self::Metrics(items) => telemetry::MetricStore::append(store, items).await,
+                _ => unreachable!("the parquet engine is parsed for metrics only"),
+            },
         }
     }
+}
+
+/// An open store of one engine.
+enum Backend {
+    Sqlite(SqliteLogStore),
+    #[cfg(feature = "parquet")]
+    Parquet(ParquetMetricStore),
+}
+
+impl Backend {
+    fn open(engine: Engine, dir: &Path, deadline: Duration) -> Result<Self, Failure> {
+        let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", dir.display()));
+        Ok(match engine {
+            Engine::Sqlite => {
+                Self::Sqlite(SqliteLogStore::start_with(dir, deadline).map_err(|e| at(&e))?)
+            }
+            #[cfg(feature = "parquet")]
+            Engine::Parquet => Self::Parquet(ParquetMetricStore::open(dir).map_err(|e| at(&e))?),
+        })
+    }
+}
+
+/// What one invocation timed.
+struct Measured {
+    samples: Vec<u64>,
+    items: u64,
+    /// The slowest single append, for ingest.
+    append_max: Option<u64>,
 }
 
 /// One sample per directory: the summed time of the `append` calls of every file, in order.
 async fn ingest(
     store: Store,
+    engine: Engine,
     files: &[PathBuf],
     dirs: &[PathBuf],
-) -> Result<(Vec<u64>, u64), Failure> {
+) -> Result<Measured, Failure> {
     let (mut samples, mut items) = (Vec::new(), 0);
+    let mut slowest = Duration::ZERO;
     for (index, dir) in dirs.iter().enumerate() {
-        let sqlite = SqliteLogStore::start(dir)
-            .map_err(|e| Failure::Io(format!("{}: {e}", dir.display())))?;
+        let backend = Backend::open(engine, dir, STATEMENT_DEADLINE)?;
         let (mut spent, mut count) = (Duration::ZERO, 0);
         for file in files {
             let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
@@ -271,8 +383,10 @@ async fn ingest(
                     .unwrap_or_default(),
             )?;
             let started = Instant::now();
-            batch.append(&sqlite, received).await.map_err(|e| at(&e))?;
-            spent += started.elapsed();
+            batch.append(&backend, received).await.map_err(|e| at(&e))?;
+            let taken = started.elapsed();
+            spent += taken;
+            slowest = slowest.max(taken);
         }
         let sample = nanos(spent)?;
         eprintln!(
@@ -283,7 +397,27 @@ async fn ingest(
         samples.push(sample);
         items = count;
     }
-    Ok((samples, items))
+    Ok(Measured {
+        samples,
+        items,
+        append_max: Some(nanos(slowest)?),
+    })
+}
+
+/// One timed compaction of an existing store; opening it is not timed.
+#[cfg(feature = "parquet")]
+fn compact(db: &Path) -> Result<Measured, Failure> {
+    let at =
+        |e: tinyobserve_telemetry_parquet::Error| Failure::Io(format!("{}: {e}", db.display()));
+    let store = ParquetMetricStore::open(db).map_err(at)?;
+    let started = Instant::now();
+    store.compact().map_err(at)?;
+    let spent = started.elapsed();
+    Ok(Measured {
+        samples: vec![nanos(spent)?],
+        items: 0,
+        append_max: None,
+    })
 }
 
 // ADR 0046: the default start of the dataset generator; every query window is derived from it.
@@ -374,18 +508,19 @@ impl Call {
     }
 
     /// The time of the port call alone and the items it returned.
-    async fn run(self, sqlite: &SqliteLogStore) -> Result<(Duration, u64), telemetry::QueryError> {
+    async fn run(self, backend: &Backend) -> Result<(Duration, u64), telemetry::QueryError> {
         let count = |len: usize| len as u64;
+        #[cfg_attr(
+            not(feature = "parquet"),
+            allow(clippy::infallible_destructuring_match)
+        )]
+        let sqlite = match backend {
+            Backend::Sqlite(sqlite) => sqlite,
+            #[cfg(feature = "parquet")]
+            Backend::Parquet(parquet) => return self.run_metrics(parquet).await,
+        };
         Ok(match self {
-            Self::Aggregate(q) => {
-                let (result, spent) = timed(telemetry::MetricStore::aggregate(sqlite, q)).await?;
-                (spent, count(result.groups.len()))
-            }
-            Self::Names(s, e) => {
-                let names = telemetry::MetricStore::names(sqlite, s, e, telemetry::MAX_NAMES + 1);
-                let (names, spent) = timed(names).await?;
-                (spent, count(names.len()))
-            }
+            Self::Aggregate(_) | Self::Names(..) => return self.run_metrics(sqlite).await,
             Self::Scan(q) => {
                 let scan = telemetry::LogStore::scan(sqlite, q, telemetry::DEFAULT_LIMIT, None);
                 let (page, spent) = timed(scan).await?;
@@ -409,6 +544,25 @@ impl Call {
                 let (trace, spent) = timed(telemetry::TraceStore::trace(sqlite, id)).await?;
                 (spent, count(trace.map_or(0, |trace| trace.spans.len())))
             }
+        })
+    }
+
+    async fn run_metrics(
+        self,
+        store: &impl telemetry::MetricStore,
+    ) -> Result<(Duration, u64), telemetry::QueryError> {
+        let count = |len: usize| len as u64;
+        Ok(match self {
+            Self::Aggregate(q) => {
+                let (result, spent) = timed(store.aggregate(q)).await?;
+                (spent, count(result.groups.len()))
+            }
+            Self::Names(s, e) => {
+                let names = store.names(s, e, telemetry::MAX_NAMES + 1);
+                let (names, spent) = timed(names).await?;
+                (spent, count(names.len()))
+            }
+            _ => unreachable!("not a metrics query"),
         })
     }
 }
@@ -480,20 +634,15 @@ fn check_dataset_start(data: &Path) -> Result<(), Failure> {
     }
 }
 
-async fn query(
-    opts: &Opts,
-    files: &[PathBuf],
-    deadline: Duration,
-) -> Result<(Vec<u64>, u64), Failure> {
+async fn query(opts: &Opts, files: &[PathBuf], deadline: Duration) -> Result<Measured, Failure> {
     check_dataset_start(&opts.data)?;
     let call = Call::new(&opts.scenario, files, opts.store)?;
-    let sqlite = SqliteLogStore::start_with(&opts.db, deadline)
-        .map_err(|e| Failure::Io(format!("{}: {e}", opts.db.display())))?;
+    let backend = Backend::open(opts.engine, &opts.db, deadline)?;
     let (samples, items) = measure(opts.runs, opts.warmup, || {
         let call = call.clone();
-        let sqlite = &sqlite;
+        let backend = &backend;
         async move {
-            call.run(sqlite)
+            call.run(backend)
                 .await
                 .map_err(|e| Failure::Io(format!("{} {}: {e}", opts.store.as_str(), opts.scenario)))
         }
@@ -505,7 +654,11 @@ async fn query(
             opts.scenario
         )));
     }
-    Ok((samples, items))
+    Ok(Measured {
+        samples,
+        items,
+        append_max: None,
+    })
 }
 
 fn run(
@@ -521,15 +674,33 @@ fn run(
             opts.db.display()
         )));
     }
-    let files = discover(&opts.data, opts.store)?;
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-    let (samples, items) = if ingesting {
-        let dirs = claim(&opts.db, opts.runs)?;
-        runtime.block_on(ingest(opts.store, &files, &dirs))?
-    } else {
-        runtime.block_on(query(&opts, &files, deadline))?
+    #[cfg(feature = "parquet")]
+    if let Some(against) = &opts.against {
+        let summary = runtime.block_on(verify::verify(&opts.data, &opts.db, against))?;
+        writeln!(stdout, "{summary}")?;
+        return Ok(());
+    }
+    let measured = match opts.scenario.as_str() {
+        #[cfg(feature = "parquet")]
+        "compact" => compact(&opts.db)?,
+        _ => {
+            let files = discover(&opts.data, opts.store)?;
+            if ingesting {
+                let dirs = claim(&opts.db, opts.runs)?;
+                runtime.block_on(ingest(opts.store, opts.engine, &files, &dirs))?
+            } else {
+                runtime.block_on(query(&opts, &files, deadline))?
+            }
+        }
     };
-    writeln!(stdout, "{}", report(&opts, &samples, items))?;
+    let report = report(
+        &opts,
+        &measured.samples,
+        measured.items,
+        measured.append_max,
+    );
+    writeln!(stdout, "{report}")?;
     Ok(())
 }
 
@@ -551,7 +722,7 @@ fn main() -> ExitCode {
     let result = run(
         std::env::args().skip(1),
         &mut std::io::stdout(),
-        tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE,
+        STATEMENT_DEADLINE,
     );
     ExitCode::from(exit_status(result, &mut std::io::stderr()))
 }
@@ -570,7 +741,6 @@ mod tests {
     };
 
     use super::*;
-    use tinyobserve_telemetry_sqlite::STATEMENT_DEADLINE;
 
     const START: u64 = 1_796_860_800;
     const NANOS: u64 = 1_000_000_000;
@@ -914,6 +1084,9 @@ mod tests {
         ]));
         let expected = Opts {
             store: Store::Metrics,
+            engine: Engine::Sqlite,
+            #[cfg(feature = "parquet")]
+            against: None,
             scenario: "rate".into(),
             data: PathBuf::from("d"),
             db: PathBuf::from("b"),
@@ -1361,6 +1534,160 @@ mod tests {
         assert!(matches!(&result, Err(Failure::Usage(_))));
         assert_eq!(exit_status(result.map(|_| ()), &mut Vec::new()), 2);
         assert!(!db.exists());
+    }
+
+    fn usage_error(extra: &[&str]) -> String {
+        let base = ["--data", "d", "--db", "b", "--commit", "c"];
+        parse(args(&[&base[..], extra].concat())).unwrap_err()
+    }
+
+    #[cfg(not(feature = "parquet"))]
+    #[test]
+    fn a_build_without_the_feature_refuses_the_parquet_engine() {
+        let engine = [
+            "--store",
+            "metrics",
+            "--scenario",
+            "rate",
+            "--engine",
+            "parquet",
+        ];
+        assert_eq!(usage_error(&engine), "this build has no parquet engine");
+        let verify = ["--store", "metrics", "--scenario", "verify"];
+        assert!(usage_error(&verify).starts_with("metrics has no scenario verify"));
+    }
+
+    #[cfg(feature = "parquet")]
+    #[test]
+    fn parse_rejects_engine_misuse() {
+        let cases: [(&[&str], &str); 6] = [
+            (
+                &[
+                    "--store",
+                    "logs",
+                    "--scenario",
+                    "ingest",
+                    "--engine",
+                    "parquet",
+                ],
+                "--engine parquet stores metrics only",
+            ),
+            (
+                &[
+                    "--store",
+                    "traces",
+                    "--scenario",
+                    "search",
+                    "--engine",
+                    "parquet",
+                ],
+                "--engine parquet stores metrics only",
+            ),
+            (
+                &["--store", "metrics", "--scenario", "compact"],
+                "compact needs --engine parquet",
+            ),
+            (
+                &[
+                    "--store",
+                    "metrics",
+                    "--scenario",
+                    "compact",
+                    "--engine",
+                    "parquet",
+                    "--runs",
+                    "2",
+                ],
+                "compact takes --runs 1",
+            ),
+            (
+                &["--store", "metrics", "--scenario", "rate", "--against", "p"],
+                "verify needs --against",
+            ),
+            (
+                &[
+                    "--store",
+                    "metrics",
+                    "--scenario",
+                    "rate",
+                    "--engine",
+                    "duck",
+                ],
+                "--engine is sqlite or parquet",
+            ),
+        ];
+        for (extra, message) in cases {
+            let error = usage_error(extra);
+            assert!(error.starts_with(message), "{extra:?}: {error}");
+        }
+    }
+
+    #[cfg(feature = "parquet")]
+    #[test]
+    fn parquet_scenarios_report_and_verify() {
+        let dir = TempDir::new("parquet");
+        let data = dataset(&dir.0);
+        let parquet = ["--engine", "parquet"];
+        for (db, extra) in [("sqlite", &[][..]), ("parquet", &parquet)] {
+            let mut list = ingest_args("metrics", &data, &dir.0.join(db), "1");
+            list.extend(extra.iter().map(ToString::to_string));
+            let report = execute(list).unwrap();
+            assert_eq!(report["engine"], db);
+            assert!(report["append_max_ns"].as_u64().unwrap() <= report["max"].as_u64().unwrap());
+        }
+        let (sqlite, store) = (dir.0.join("sqlite/run-1"), dir.0.join("parquet/run-1"));
+        let verify = || {
+            let list = [
+                "--scenario",
+                "verify",
+                "--db",
+                sqlite.to_str().unwrap(),
+                "--against",
+                store.to_str().unwrap(),
+                "--data",
+                data.to_str().unwrap(),
+            ];
+            execute(list.map(String::from).to_vec())
+        };
+        assert_eq!(verify().unwrap()["points"], 18);
+        for (scenario, items) in [("p95-by-service", 2), ("rate", 1), ("names", 2)] {
+            let list = query_args("metrics", scenario, &data, &store, &parquet);
+            let report = execute(list).unwrap();
+            assert_eq!(report["items"], items, "{scenario}");
+            assert!(report["append_max_ns"].is_null());
+        }
+        let list = query_args("metrics", "compact", &data, &store, &parquet);
+        let report = execute(list).unwrap();
+        assert_eq!(
+            (report["runs"].as_u64(), report["warmup"].as_u64()),
+            (Some(1), Some(0))
+        );
+        assert_eq!(report["samples"].as_array().unwrap().len(), 1);
+        assert!(report["items_per_second"].is_null());
+        assert!(store.join("metrics/2026-12-10.parquet").is_file());
+        assert_eq!(verify().unwrap()["points"], 18);
+
+        // One Point more on one side only.
+        let extra = Point {
+            name: "traefik_00".into(),
+            unit: "1".into(),
+            resource_attributes: vec![].into(),
+            attributes: vec![],
+            start_time_unix_nano: 0,
+            time_unix_nano: at(1),
+            flags: 0,
+            value: telemetry::PointValue::Gauge(telemetry::Number::Int(1)),
+        };
+        ParquetMetricStore::open(&store)
+            .unwrap()
+            .append(vec![extra])
+            .unwrap();
+        let error = verify().unwrap_err();
+        assert!(
+            matches!(&error, Failure::Io(m) if m.starts_with("verify: ")),
+            "{error:?}"
+        );
+        assert_eq!(exit_status(Err(error), &mut Vec::new()), 1);
     }
 
     #[test]

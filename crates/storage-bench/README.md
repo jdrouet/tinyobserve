@@ -1,6 +1,6 @@
 # tinyobserve-storage-bench
 
-Times the storage adapter on the dataset of `tinyobserve-dataset-gen` (ADR 0046, ADR 0047, #612). The release build never compiles this crate, and CI never runs it.
+Times a storage adapter on the dataset of `tinyobserve-dataset-gen` (ADR 0046, ADR 0047, #612). The release build never compiles this crate, and CI never runs it.
 
 ## Where to measure
 
@@ -15,7 +15,8 @@ There is no benchmark framework. Timing is `std::time::Instant` and the spread i
 ## Usage
 
 ```
-tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR --db DIR --commit SHA [--runs N] [--warmup N]
+tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] [--warmup N]
+tinyobserve-storage-bench --scenario verify --db DIR --against DIR --data DIR
 ```
 
 - `--data` is the output directory of `tinyobserve-dataset-gen`, generated with the default `--start`, because the query windows are built from that start and from the number of files. A query first reads the first metrics file and exits 1 when its Points do not start at the default `--start`.
@@ -23,6 +24,7 @@ tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR
 - `--commit` is required. Pass `"$(git rev-parse HEAD)"`; a copy built in Docker has no `.git`.
 - `--runs` is the number of timed samples, at least 1, default 5.
 - `--warmup` is the number of untimed calls before the samples, default 1, `0` allowed. `ingest` ignores it.
+- `--engine` is the metric storage adapter, default `sqlite`. `parquet` takes `--store metrics` only (see Parquet engine).
 
 | Store | Scenario | Port call | Window | Items |
 | --- | --- | --- | --- | --- |
@@ -40,6 +42,26 @@ tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR
 A window is clipped to the dataset, so `small` (15 minutes) uses the whole dataset for every query. A query that returns no items exits 1 with "returned nothing: was --db ingested from this --data?".
 
 On day data `severity-counts` can be partial: read it as a lower bound, not as a correctness check.
+
+## Parquet engine
+
+`parquet` is a Cargo feature of this crate, on by default. Build with `--no-default-features` to get a binary without the engine, to compare sizes; it refuses `--engine parquet` and has no `verify`.
+
+`ingest` leaves the store as an acknowledged Batch does: the Points that no automatic flush wrote stay in the WAL and in memory. The tool never calls `flush`. A query replays that WAL when it opens the store, outside the timed region. The replay still counts in the CPU time and peak memory of the process.
+
+`compact` (`--store metrics --engine parquet`) times one `compact()` of the store at `--db`, which includes the flush of the buffer. Opening the store is not timed. There is no warm-up, `--runs` is 1 and can be omitted, and `items` is 0. The store is changed: ingest again to repeat it.
+
+## Verify
+
+`verify` compares the SQLite store `--db` with the Parquet store `--against`, both ingested from `--data`. It exits 1 at the first difference and names it. Otherwise it prints one JSON line with what it compared. It compares:
+
+- every Point of `scan_metrics`, in 5-minute windows, bit for bit except that any NaN equals any NaN, and their number with the dataset's;
+- the three bench queries;
+- for the first metric of each kind, every aggregation that kind accepts, ungrouped and grouped by `service.name`, over a window at the start of the dataset and one at its middle.
+
+`last` is compared on integer metrics only. The aggregation adds the last values of the Series of a group in an order that varies, so the same store can answer differently twice when the values are doubles or integers above 2^53. The dataset's integers are below that.
+
+`queries_refused_by_both` counts the queries for which both stores returned the same error, such as the row cap. SQLite gets a 1 hour statement deadline here. Opening a store can change it: the Parquet store replays its WAL and truncates a torn tail.
 
 ## Layout
 
@@ -68,7 +90,7 @@ Stdout is exactly one JSON line and progress goes to stderr. Redirect stdout to 
 
 | Field | Meaning |
 | --- | --- |
-| `store`, `scenario` | what was measured |
+| `store`, `scenario`, `engine` | what was measured |
 | `runs`, `warmup` | as passed |
 | `unit` | always `ns` |
 | `median` | median of the samples; an even count takes the lower middle plus half the gap |
@@ -76,6 +98,7 @@ Stdout is exactly one JSON line and progress goes to stderr. Redirect stdout to 
 | `samples` | one value per run, in run order |
 | `items` | items of one run (ingest) or of the last call (query) |
 | `items_per_second` | `items * 1e9 / median` for ingest, `null` for a query |
+| `append_max_ns` | the slowest single `append` of all runs for `ingest`, `null` otherwise |
 | `commit`, `host` | the `--commit` value and the kernel host name, `unknown` if unreadable |
 
 An ingest sample is the summed time of the `append` calls of every file of one run.
@@ -83,7 +106,7 @@ An ingest sample is the summed time of the `append` calls of every file of one r
 ## Exit codes
 
 - `0`: one JSON line on stdout.
-- `1`: an I/O or store error, a query that returned nothing, a query on a dataset not generated with the default `--start`, or a query that failed. A statement that reaches its 10 s deadline prints a line ending in `storage read timed out` on stderr and no JSON (#619).
+- `1`: a difference found by `verify`, an I/O or store error, a query that returned nothing, a query on a dataset not generated with the default `--start`, or a query that failed. A statement that reaches its 10 s deadline prints a line ending in `storage read timed out` on stderr and no JSON (#619).
 - `2`: a usage error, with the usage line on stderr.
 
 ## Walkthrough: local smoke check
