@@ -11,7 +11,8 @@ use crate::FAKE_DISK_USAGE;
 use crate::days::{day_index, day_name, day_of};
 use crate::read::layout;
 use crate::schema::{
-    BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_INDEXES, TRACES_SCHEMA,
+    BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_INDEXES,
+    SPANS_START_TIME_INDEX, TRACES_SCHEMA,
 };
 use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
 use tinyobserve_telemetry::{self as telemetry, Signal};
@@ -447,9 +448,14 @@ impl SqliteStore {
         }
         let conn = open_writer(&path, OpenFlags::default())?;
         conn.execute_batch(schema)?;
-        // The indexes are an optimisation and never block a write.
+        // The indexes are an optimisation and never fail a write.
         if signal == Signal::Metrics {
             create_series_indexes(&conn, day);
+        }
+        if signal == Signal::Traces
+            && let Err(err) = conn.execute_batch(SPANS_START_TIME_INDEX)
+        {
+            eprintln!("Start time index failed for traces day file {day}: {err}");
         }
         conn.execute_batch(BATCHES_SCHEMA)?;
         if signal == Signal::Logs {

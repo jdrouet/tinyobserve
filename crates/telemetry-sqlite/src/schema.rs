@@ -78,6 +78,9 @@ pub(crate) const TRACES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS spans(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS spans_trace_id ON spans(trace_id);";
 
+pub(crate) const SPANS_START_TIME_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS spans_start_time ON spans(start_time);";
+
 pub(crate) const SPAN_COLUMNS: &str =
     "trace_id, span_id, parent_span_id, trace_state, flags, name, kind,
     start_time, end_time, status_code, status_message, scope_name, scope_version,
