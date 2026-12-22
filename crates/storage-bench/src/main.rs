@@ -14,6 +14,8 @@ use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteLogStore};
 #[cfg(all(test, feature = "parquet"))]
 mod differential;
 #[cfg(feature = "parquet")]
+mod replay;
+#[cfg(feature = "parquet")]
 mod verify;
 
 #[cfg(feature = "parquet")]
@@ -22,7 +24,10 @@ use tinyobserve_telemetry_parquet::ParquetMetricStore;
 const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME \
                      --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] \
                      [--warmup N]\n       tinyobserve-storage-bench --scenario verify --db DIR \
-                     --against DIR --data DIR";
+                     --against DIR --data DIR|--from DIR --day DATE [--metric NAME]\n       \
+                     tinyobserve-storage-bench --scenario replay --from DIR --day DATE \
+                     --batch-points N --db DIR --commit SHA [--engine sqlite|parquet]\n       \
+                     on a replayed store, --day DATE [--metric NAME] replaces --data DIR";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Store {
@@ -74,8 +79,11 @@ struct Opts {
     /// The Parquet store `verify` compares with `db`.
     #[cfg(feature = "parquet")]
     against: Option<PathBuf>,
+    #[cfg(feature = "parquet")]
+    replayed: replay::Args,
     scenario: String,
-    data: PathBuf,
+    /// `None` only for a replayed store.
+    data: Option<PathBuf>,
     db: PathBuf,
     commit: String,
     runs: usize,
@@ -108,7 +116,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     let (mut store, mut scenario, mut data, mut db, mut commit) = (None, None, None, None, None);
     let (mut runs, mut warmup, mut engine) = (None, 1, Engine::Sqlite);
     #[cfg(feature = "parquet")]
-    let mut against = None;
+    let (mut against, mut replayed) = (None, replay::Args::default());
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--store" => {
@@ -133,6 +141,26 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             }
             #[cfg(feature = "parquet")]
             "--against" => against = Some(PathBuf::from(next_value(&mut args, &flag)?)),
+            #[cfg(feature = "parquet")]
+            "--from" => replayed.from = Some(PathBuf::from(next_value(&mut args, &flag)?)),
+            #[cfg(feature = "parquet")]
+            "--day" => {
+                let value = next_value(&mut args, &flag)?;
+                replayed.day = Some(
+                    replay::Day::parse(&value)
+                        .ok_or_else(|| format!("--day is YYYY-MM-DD, got {value}"))?,
+                );
+            }
+            #[cfg(feature = "parquet")]
+            "--metric" => replayed.metric = Some(next_value(&mut args, &flag)?),
+            #[cfg(feature = "parquet")]
+            "--batch-points" => {
+                let given = number(&flag, &next_value(&mut args, &flag)?)?;
+                if given == 0 {
+                    return Err("--batch-points must be at least 1".into());
+                }
+                replayed.batch_points = Some(given);
+            }
             "--scenario" => scenario = Some(next_value(&mut args, &flag)?),
             "--data" => data = Some(PathBuf::from(next_value(&mut args, &flag)?)),
             "--db" => db = Some(PathBuf::from(next_value(&mut args, &flag)?)),
@@ -150,12 +178,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
     }
     let scenario = scenario.ok_or("--scenario is required")?;
     let verifying = cfg!(feature = "parquet") && scenario == "verify";
+    let replaying = cfg!(feature = "parquet") && scenario == "replay";
     let store = match store {
-        None if verifying => Store::Metrics,
+        None if verifying || replaying => Store::Metrics,
         store => store.ok_or("--store is required")?,
     };
     let compacting = store == Store::Metrics && scenario == "compact";
-    if !(compacting || verifying || store.scenarios().contains(&scenario.as_str())) {
+    let replaying = replaying && store == Store::Metrics;
+    if !(compacting || verifying || replaying || store.scenarios().contains(&scenario.as_str())) {
         return Err(format!(
             "{} has no scenario {scenario}, it has {}",
             store.as_str(),
@@ -175,6 +205,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         (runs, warmup) = (Some(1), 0);
     }
     #[cfg(feature = "parquet")]
+    replayed.check(&scenario, store, data.is_some(), runs)?;
+    #[cfg(feature = "parquet")]
+    let dayed = replayed.day.is_some();
+    #[cfg(not(feature = "parquet"))]
+    let dayed = false;
+    if replaying {
+        (runs, warmup) = (Some(1), 0);
+    }
+    if data.is_none() && !dayed {
+        return Err("--data is required".into());
+    }
+    #[cfg(feature = "parquet")]
     if verifying != against.is_some() {
         return Err("verify needs --against, and only verify takes it".into());
     }
@@ -183,8 +225,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         engine,
         #[cfg(feature = "parquet")]
         against,
+        #[cfg(feature = "parquet")]
+        replayed,
         scenario,
-        data: data.ok_or("--data is required")?,
+        data,
         db: db.ok_or("--db is required")?,
         commit: match commit {
             None if verifying => String::new(),
@@ -227,7 +271,9 @@ fn host() -> String {
 
 fn report(opts: &Opts, samples: &[u64], items: u64, append_max: Option<u64>) -> serde_json::Value {
     let (median, min, max) = stats(samples);
-    let throughput = (opts.scenario == "ingest").then(|| items_per_second(items, median));
+    let throughput = ["ingest", "replay"]
+        .contains(&opts.scenario.as_str())
+        .then(|| items_per_second(items, median));
     json!({
         "store": opts.store.as_str(),
         "engine": opts.engine.as_str(),
@@ -634,9 +680,22 @@ fn check_dataset_start(data: &Path) -> Result<(), Failure> {
     }
 }
 
-async fn query(opts: &Opts, files: &[PathBuf], deadline: Duration) -> Result<Measured, Failure> {
-    check_dataset_start(&opts.data)?;
-    let call = Call::new(&opts.scenario, files, opts.store)?;
+/// The call a query scenario makes, from the dataset or from the day of a replayed store.
+fn scenario_call(opts: &Opts) -> Result<Call, Failure> {
+    #[cfg(feature = "parquet")]
+    if let Some(day) = &opts.replayed.day {
+        return Ok(day.call(&opts.scenario, opts.replayed.metric.as_deref()));
+    }
+    let Some(data) = &opts.data else {
+        unreachable!("parsed with --data or --day")
+    };
+    let files = discover(data, opts.store)?;
+    check_dataset_start(data)?;
+    Call::new(&opts.scenario, &files, opts.store)
+}
+
+async fn query(opts: &Opts, deadline: Duration) -> Result<Measured, Failure> {
+    let call = scenario_call(opts)?;
     let backend = Backend::open(opts.engine, &opts.db, deadline)?;
     let (samples, items) = measure(opts.runs, opts.warmup, || {
         let call = call.clone();
@@ -650,7 +709,7 @@ async fn query(opts: &Opts, files: &[PathBuf], deadline: Duration) -> Result<Mea
     .await?;
     if items == 0 {
         return Err(Failure::Io(format!(
-            "{} returned nothing: was --db ingested from this --data?",
+            "{} returned nothing: was --db ingested from this --data or --day?",
             opts.scenario
         )));
     }
@@ -668,7 +727,7 @@ fn run(
 ) -> Result<(), Failure> {
     let opts = parse(args).map_err(Failure::Usage)?;
     let ingesting = opts.scenario == "ingest";
-    if !ingesting && !opts.db.is_dir() {
+    if !(ingesting || opts.scenario == "replay" || opts.db.is_dir()) {
         return Err(Failure::Usage(format!(
             "{} is not an existing directory",
             opts.db.display()
@@ -677,29 +736,44 @@ fn run(
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     #[cfg(feature = "parquet")]
     if let Some(against) = &opts.against {
-        let summary = runtime.block_on(verify::verify(&opts.data, &opts.db, against))?;
+        let input = verify::Input::new(opts.data.as_deref(), &opts.replayed);
+        let summary = runtime.block_on(verify::verify(input, &opts.db, against))?;
         writeln!(stdout, "{summary}")?;
         return Ok(());
     }
+    #[cfg(feature = "parquet")]
+    let mut batches = None;
     let measured = match opts.scenario.as_str() {
         #[cfg(feature = "parquet")]
         "compact" => compact(&opts.db)?,
-        _ => {
-            let files = discover(&opts.data, opts.store)?;
-            if ingesting {
+        #[cfg(feature = "parquet")]
+        "replay" => {
+            let (measured, count) =
+                runtime.block_on(replay::replay(&opts.replayed, opts.engine, &opts.db))?;
+            batches = Some(count);
+            measured
+        }
+        _ => match &opts.data {
+            Some(data) if ingesting => {
+                let files = discover(data, opts.store)?;
                 let dirs = claim(&opts.db, opts.runs)?;
                 runtime.block_on(ingest(opts.store, opts.engine, &files, &dirs))?
-            } else {
-                runtime.block_on(query(&opts, &files, deadline))?
             }
-        }
+            _ => runtime.block_on(query(&opts, deadline))?,
+        },
     };
-    let report = report(
+    #[cfg_attr(not(feature = "parquet"), allow(unused_mut))]
+    let mut report = report(
         &opts,
         &measured.samples,
         measured.items,
         measured.append_max,
     );
+    #[cfg(feature = "parquet")]
+    if let Some(batches) = batches {
+        report["batches"] = batches.into();
+        report["batch_points"] = opts.replayed.batch_points.into();
+    }
     writeln!(stdout, "{report}")?;
     Ok(())
 }
@@ -1087,8 +1161,10 @@ mod tests {
             engine: Engine::Sqlite,
             #[cfg(feature = "parquet")]
             against: None,
+            #[cfg(feature = "parquet")]
+            replayed: replay::Args::default(),
             scenario: "rate".into(),
-            data: PathBuf::from("d"),
+            data: Some(PathBuf::from("d")),
             db: PathBuf::from("b"),
             commit: "abc".into(),
             runs: 3,

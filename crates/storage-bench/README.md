@@ -16,7 +16,8 @@ There is no benchmark framework. Timing is `std::time::Instant` and the spread i
 
 ```
 tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] [--warmup N]
-tinyobserve-storage-bench --scenario verify --db DIR --against DIR --data DIR
+tinyobserve-storage-bench --scenario verify --db DIR --against DIR --data DIR|--from DIR --day DATE [--metric NAME]
+tinyobserve-storage-bench --scenario replay --from DIR --day DATE --batch-points N --db DIR --commit SHA [--engine sqlite|parquet]
 ```
 
 - `--data` is the output directory of `tinyobserve-dataset-gen`, generated with the default `--start`, because the query windows are built from that start and from the number of files. A query first reads the first metrics file and exits 1 when its Points do not start at the default `--start`.
@@ -62,6 +63,20 @@ On day data `severity-counts` can be partial: read it as a lower bound, not as a
 `last` is compared on integer metrics only. The aggregation adds the last values of the Series of a group in an order that varies, so the same store can answer differently twice when the values are doubles or integers above 2^53. The dataset's integers are below that.
 
 `queries_refused_by_both` counts the queries for which both stores returned the same error, such as the row cap. SQLite gets a 1 hour statement deadline here. Opening a store can change it: the Parquet store replays its WAL and truncates a torn tail.
+
+## Replayed days
+
+`replay` reads one UTC day of a SQLite store and appends it to a new store in `DB/run-1`, to measure the engines on recorded data. It needs the `parquet` feature.
+
+- `--from` is a data directory that holds `metrics/DATE.sqlite`, a closed day file: replay and `verify` refuse one with a non-empty `-wal` file.
+- The source is read with `scan_metrics`, which opens the day file for writing. The content of a closed day file stays the same, but SQLite may create `-wal` and `-shm` files next to it, and empty `logs` and `traces` directories appear in `--from`. Point `--from` at a copy, never at a live data directory.
+- Batch boundaries are not stored. Consecutive Points with the same resource and the same timestamp second form a group, and groups are joined in time order while the Batch holds at most `--batch-points` Points. A larger group is one Batch. Pass the day's Points per Batch: `SELECT (SELECT count(*) FROM points) / (SELECT count(*) FROM batches)` on the day file. Both engines get the same Batches.
+- The rebuilt Batches differ from the original ones in their size and members. The original ones followed the requests of the senders and the order of arrival. The rebuilt ones follow time order, so late Points are never late and a Batch never spans a wide time range. Retried Batches are not replayed.
+- The JSON has the fields of `ingest`, with one sample, the summed time of the `append` calls, and `batches` and `batch_points`.
+
+A query on a replayed store takes `--day DATE` instead of `--data`. `p95-by-service` and `rate` cover the last 6 hours of the day, `names` the whole day. `--metric NAME` replaces the metric of `p95-by-service` or `rate`. `compact` takes `--day` too.
+
+`verify --from DIR --day DATE` compares two replayed stores: every Point of the day, the Point count of each 5-minute window with the source's, `names`, and the aggregations above for the first metric of each kind and for `--metric`. It scans with up to 4 threads. Its summary holds counts and no metric name. A difference names the window or the query, and the metric, but shows no value.
 
 ## Layout
 
