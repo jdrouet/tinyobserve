@@ -38,7 +38,6 @@ struct Server {
     child: common::KillOnDrop,
     addr: SocketAddr,
     data_dir: PathBuf,
-    #[cfg_attr(not(feature = "fault-injection"), allow(dead_code))]
     lines: Receiver<String>,
     // Last, so the folder is removed only after the process has stopped.
     _dir: common::Tree,
@@ -1623,6 +1622,32 @@ fn a_retried_multi_day_trace_batch_stores_each_span_once() {
     assert_eq!(server.post_traces(&body).status, 200);
     assert_eq!(trace_2_span_ids(&server, yesterday), [vec![1u8; 8]]);
     assert_eq!(trace_2_span_ids(&server, &today), [vec![2u8; 8]]);
+}
+
+#[test]
+fn a_failed_start_time_index_is_logged_and_the_write_succeeds() {
+    let server = Server::start("failed_start_time_index");
+    let now = now_nanos();
+    assert_eq!(server.post_traces(&one_span_batch(2, 1, now)).status, 200);
+    let today = server.day_files("traces").remove(0);
+    rusqlite::Connection::open(server.data_dir.join("traces").join(&today))
+        .unwrap()
+        .execute_batch("DROP INDEX IF EXISTS spans_start_time; CREATE TABLE spans_start_time(x)")
+        .unwrap();
+
+    let server = server.restart();
+    assert_eq!(server.post_traces(&one_span_batch(2, 2, now)).status, 200);
+
+    assert_eq!(
+        trace_2_span_ids(&server, &today),
+        [vec![1u8; 8], vec![2u8; 8]]
+    );
+    let day = today.trim_end_matches(".sqlite");
+    let expected = format!("Start time index failed for traces day file {day}: ");
+    common::wait_for(&server.lines, common::TIMEOUT, |line| {
+        line.starts_with(&expected).then_some(())
+    })
+    .expect("the failure is logged");
 }
 
 #[test]

@@ -3438,7 +3438,227 @@ fn traces_round_trip_through_the_reader_thread() {
 }
 
 #[test]
-fn only_the_trace_id_is_indexed() {
+fn a_trace_search_reads_the_start_time_index() {
+    let (dir, _store) = trace_store("ts_plan", vec![span(1, 10, &attrs("svc"))]);
+    let conn = Connection::open(traces_file(&dir, 0)).unwrap();
+    assert_eq!(
+        query_plan(&conn, read::TRACE_SEARCH_SQL, &["0", "1", "1"]),
+        ["SEARCH spans USING INDEX spans_start_time (start_time>? AND start_time<?)"]
+    );
+}
+
+#[test]
+fn a_trace_search_reads_only_its_window() {
+    let r = attrs("svc");
+    let mut spans = vec![tspan(2, 1, 10, 11, 0, &r), tspan(3, 1, 5000, 5001, 0, &r)];
+    spans.extend((1000..4000).map(|start| tspan(1, 1, start, start + 1, 0, &r)));
+    let (_dir, mut store) = trace_store("ts_window_only", spans);
+    // Interrupts any statement that runs for more than about 1000 VM steps.
+    store.statement_deadline = Duration::ZERO;
+
+    let ids = |query: TraceQuery, after| {
+        trace_ids(&[store
+            .search_traces(&query, 10, after, WIDE, || false)
+            .unwrap()])
+    };
+    assert_eq!(ids(tquery(0, 100), None), [2]);
+    let after = Cursor {
+        time_unix_nano: 500,
+        sequence: i64::MAX as u64,
+    };
+    assert_eq!(ids(tquery(0, 10_000), Some(after)), [2]);
+    assert_eq!(ids(tquery(4500, 10_000), None), [3]);
+    assert!(store.trace(&[3; 16], || false).unwrap().is_some());
+}
+
+fn old_traces_days(dir: &Path, spans: &[Span], days: &[u64]) {
+    SqliteStore::open(dir)
+        .unwrap()
+        .append_traces(spans)
+        .unwrap();
+    for &day in days {
+        drop_start_time_index(dir, day);
+    }
+}
+
+#[test]
+fn an_old_traces_day_file_gets_the_start_time_index_at_its_next_write() {
+    let r = attrs("svc");
+    let dir = temp_dir("span_index_late");
+    old_traces_days(
+        &dir,
+        &[
+            tspan(1, 1, 10, 11, 0, &r),
+            tspan(2, 1, DAY + 10, DAY + 11, 0, &r),
+        ],
+        &[0, 1],
+    );
+    assert!(!start_time_index_exists(&dir, 0));
+    assert!(!start_time_index_exists(&dir, 1));
+
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append_traces(&[tspan(3, 1, DAY + 20, DAY + 21, 0, &r)])
+        .unwrap();
+    assert!(start_time_index_exists(&dir, 1));
+    assert!(!start_time_index_exists(&dir, 0));
+    store.append_traces(&[tspan(4, 1, 20, 21, 0, &r)]).unwrap();
+    assert!(start_time_index_exists(&dir, 0));
+}
+
+#[test]
+fn an_old_traces_day_file_no_longer_written_answers_the_same_and_is_not_modified() {
+    let r = attrs("svc");
+    let dir = temp_dir("span_index_untouched");
+    old_traces_days(&dir, &[tspan(1, 1, 10, 11, 0, &r)], &[0]);
+    let before = fs::read(traces_file(&dir, 0)).unwrap();
+
+    let store = start_retention(&dir);
+    write_spans(&store, vec![tspan(2, 1, DAY + 10, DAY + 11, 0, &r)]);
+    drop(store);
+    // The writer closes its files on its own thread, and the last close removes the WAL.
+    let open = |day| traces_file(&dir, day).with_extension("sqlite-wal").exists();
+    let started = std::time::Instant::now();
+    while open(0) || open(1) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "writer still open"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let reader = SqliteStore::open(&dir).unwrap();
+    let pages = trace_pages(&reader, &tquery(0, 2 * DAY), 10, WIDE);
+    assert_eq!(trace_ids(&pages), [2, 1]);
+    assert!(
+        fs::read(traces_file(&dir, 0)).unwrap() == before,
+        "day 0 was modified"
+    );
+    assert!(!start_time_index_exists(&dir, 0));
+}
+
+fn drop_start_time_index(dir: &Path, index: u64) {
+    Connection::open(traces_file(dir, index))
+        .unwrap()
+        .execute_batch("DROP INDEX IF EXISTS spans_start_time")
+        .unwrap();
+}
+
+fn start_time_index_exists(dir: &Path, index: u64) -> bool {
+    Connection::open(traces_file(dir, index))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'spans_start_time'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+type PageShape = (Vec<u8>, Vec<(u64, u64)>, Option<(u64, u64)>);
+
+fn page_shapes(pages: &[TracePage]) -> Vec<PageShape> {
+    let pair = |cursor: &Cursor| (cursor.time_unix_nano, cursor.sequence);
+    pages
+        .iter()
+        .map(|page| {
+            (
+                trace_ids(std::slice::from_ref(page)),
+                page.cursors.iter().map(pair).collect(),
+                page.next.as_ref().map(pair),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn searches_with_and_without_the_start_time_index_give_the_same_pages() {
+    let (a, b) = (attrs("a"), attrs("b"));
+    let spans = || {
+        vec![
+            tspan(1, 1, 20, 21, 0, &a),
+            tspan(2, 1, 30, 31, 0, &a),
+            tspan(3, 1, 10, 11, 0, &a),
+            tspan(4, 1, 30, 31, 0, &a),
+            tspan(9, 1, 30, 31, 0, &b),
+            tspan(5, 1, 30, 31, 0, &a),
+            tspan(1, 2, 40, 41, 0, &a),
+            tspan(6, 1, DAY + 20, DAY + 21, 0, &a),
+            tspan(7, 1, DAY + 10, DAY + 11, 0, &a),
+            tspan(8, 1, DAY + 20, DAY + 21, 0, &a),
+        ]
+    };
+    let (dir, indexed) = trace_store("ts_same_pages", spans());
+    let (bare_dir, bare) = trace_store("ts_same_pages_bare", spans());
+    for day in 0..2 {
+        drop_start_time_index(&bare_dir, day);
+    }
+
+    let plain = tquery(0, 2 * DAY);
+    let service = TraceQuery {
+        service: Some("a".into()),
+        ..plain.clone()
+    };
+    let one_row = Budget { rows: 1, ..WIDE };
+    for query in [&plain, &service] {
+        for limit in [1, 2, 10] {
+            for budget in [WIDE, one_row] {
+                assert_eq!(
+                    trace_pages(&indexed, query, limit, budget),
+                    trace_pages(&bare, query, limit, budget),
+                    "service={:?} limit={limit} rows={}",
+                    query.service,
+                    budget.rows
+                );
+            }
+        }
+    }
+    for day in 0..2 {
+        assert!(start_time_index_exists(&dir, day));
+        assert!(!start_time_index_exists(&bare_dir, day));
+    }
+
+    let (d20, d10) = (DAY + 20, DAY + 10);
+    assert_eq!(
+        page_shapes(&trace_pages(&indexed, &plain, 2, WIDE)),
+        [
+            (vec![8, 6], vec![(d20, 3), (d20, 1)], Some((d20, 1))),
+            (vec![7, 1], vec![(d10, 2), (40, 7)], Some((40, 7))),
+            (vec![5, 9], vec![(30, 6), (30, 5)], Some((30, 5))),
+            (vec![4, 2], vec![(30, 4), (30, 2)], Some((30, 2))),
+            (vec![3], vec![(10, 3)], None),
+        ]
+    );
+    assert_eq!(
+        page_shapes(&trace_pages(&indexed, &service, 2, WIDE)),
+        [
+            (vec![8, 6], vec![(d20, 3), (d20, 1)], Some((d20, 1))),
+            (vec![7, 1], vec![(d10, 2), (40, 7)], Some((40, 7))),
+            (vec![5, 4], vec![(30, 6), (30, 4)], Some((30, 4))),
+            (vec![2, 3], vec![(30, 2), (10, 3)], None),
+        ]
+    );
+    assert_eq!(
+        page_shapes(&trace_pages(&indexed, &service, 2, one_row)),
+        [
+            (vec![8], vec![(d20, 3)], Some((d20, 3))),
+            (vec![6], vec![(d20, 1)], Some((d20, 1))),
+            (vec![7], vec![(d10, 2)], Some((d10, 2))),
+            (vec![1], vec![(40, 7)], Some((40, 7))),
+            (vec![5], vec![(30, 6)], Some((30, 6))),
+            (vec![], vec![], Some((30, 5))),
+            (vec![4], vec![(30, 4)], Some((30, 4))),
+            (vec![2], vec![(30, 2)], Some((30, 2))),
+            (vec![], vec![], Some((20, 1))),
+            (vec![3], vec![(10, 3)], Some((10, 3))),
+            (vec![], vec![], None),
+        ]
+    );
+}
+
+#[test]
+fn spans_are_indexed_by_trace_id_and_start_time() {
     let dir = temp_dir("span_indexes");
     let store = SqliteLogStore::start(&dir).unwrap();
     write_spans(&store, vec![span(1, 10, &attrs("svc"))]);
@@ -3446,7 +3666,8 @@ fn only_the_trace_id_is_indexed() {
     let mut select = conn
         .prepare(
             "SELECT name FROM sqlite_master
-             WHERE type = 'index' AND tbl_name = 'spans' AND name NOT LIKE 'sqlite_autoindex%'",
+             WHERE type = 'index' AND tbl_name = 'spans' AND name NOT LIKE 'sqlite_autoindex%'
+             ORDER BY name",
         )
         .unwrap();
     let names: Vec<String> = select
@@ -3454,7 +3675,7 @@ fn only_the_trace_id_is_indexed() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(names, ["spans_trace_id"]);
+    assert_eq!(names, ["spans_start_time", "spans_trace_id"]);
 }
 
 #[test]

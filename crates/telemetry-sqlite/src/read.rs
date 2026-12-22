@@ -109,6 +109,16 @@ fn has_table(conn: &Connection, table: &str) -> Result<bool, Error> {
     )?)
 }
 
+// One upper bound, the cursor or else the window end: with two, SQLite may seek from the wrong one.
+pub(crate) const TRACE_SEARCH_SQL: &str = "SELECT start_time, rowid, end_time, name,
+        resource_attributes, trace_id,
+        length(CAST(name AS BLOB)) + length(resource_attributes) + length(trace_id),
+        attributes
+     FROM spans
+     WHERE start_time >= ?1 AND start_time <= ?2
+       AND (start_time < ?2 OR (start_time = ?2 AND rowid < ?3))
+     ORDER BY start_time DESC, rowid DESC";
+
 // Row 13 is the stored size of the record.
 pub(crate) const SEARCH_SQL: &str =
     "SELECT time, observed, severity_number, severity_text, scope_name, scope_version,
@@ -900,7 +910,7 @@ impl SqliteStore {
         };
         let after = after.filter(|cursor| cursor.time_unix_nano <= window.last());
         let (start, last) = window.sql();
-        let (cursor_time, cursor_rowid) = after.map_or((i64::MAX, i64::MAX), |cursor| {
+        let (cursor_time, cursor_rowid) = after.map_or((last, i64::MAX), |cursor| {
             (
                 i64::try_from(cursor.time_unix_nano).unwrap_or(i64::MAX),
                 i64::try_from(cursor.sequence).unwrap_or(i64::MAX),
@@ -924,18 +934,10 @@ impl SqliteStore {
                 continue;
             };
             work.deadline.arm();
-            // ponytail: the per-day sort is not cancellable inside the statement and is only
-            // bounded by one day file; the upgrade is a start_time index via a new ADR.
-            let mut select = conn.prepare(
-                "SELECT start_time, rowid, end_time, name, resource_attributes, trace_id,
-                    length(CAST(name AS BLOB)) + length(resource_attributes) + length(trace_id),
-                    attributes
-                 FROM spans
-                 WHERE start_time >= ?1 AND start_time <= ?2
-                   AND (start_time < ?3 OR (start_time = ?3 AND rowid < ?4))
-                 ORDER BY start_time DESC, rowid DESC",
-            )?;
-            let mut rows = select.query(params![start, last, cursor_time, cursor_rowid])?;
+            // ponytail: a day file without spans_start_time (ADR 0058) is still sorted whole, and
+            // that sort is not cancellable; Retention removes those files.
+            let mut select = conn.prepare(TRACE_SEARCH_SQL)?;
+            let mut rows = select.query(params![start, cursor_time, cursor_rowid])?;
             while let Some(row) = {
                 work.deadline.arm();
                 rows.next()?
