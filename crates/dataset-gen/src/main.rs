@@ -12,12 +12,12 @@ pub(crate) const WINDOW_SECONDS: u64 = 60;
 const DEFAULT_START: u64 = 1_796_860_800;
 // Keeps every time inside i64 nanoseconds, a day of run included.
 const MAX_START: u64 = 9_223_285_636;
-const USAGE: &str =
-    "usage: tinyobserve-dataset-gen --out DIR [--seed N] [--size day|small] [--start UNIX_SECONDS]";
+const USAGE: &str = "usage: tinyobserve-dataset-gen --out DIR [--seed N] [--size day|6h|small] [--start UNIX_SECONDS]";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Day,
+    SixHours,
     Small,
 }
 
@@ -26,6 +26,7 @@ impl Size {
     pub fn minutes(self) -> u64 {
         match self {
             Self::Day => 1440,
+            Self::SixHours => 360,
             Self::Small => 15,
         }
     }
@@ -137,8 +138,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             "--size" => {
                 size = match next_value(&mut args, &flag)?.as_str() {
                     "day" => Size::Day,
+                    "6h" => Size::SixHours,
                     "small" => Size::Small,
-                    other => return Err(format!("--size is day or small, got {other}")),
+                    other => return Err(format!("--size is day, 6h or small, got {other}")),
                 };
             }
             "--start" => {
@@ -928,6 +930,8 @@ mod tests {
             start: 9,
         };
         assert_eq!(opts, Ok(expected));
+        let six_hours = parse(args(&["--out", "d", "--size", "6h"])).unwrap();
+        assert_eq!(six_hours.size, Size::SixHours);
         let latest = parse(args(&["--out", "d", "--start", "9223285636"])).unwrap();
         assert_eq!(latest.start, MAX_START);
         let defaults = parse(args(&["--out", "d", "--size", "day"])).unwrap();
@@ -947,7 +951,10 @@ mod tests {
                 &["--out", "d", "--seed", "x"],
                 "--seed needs a whole number",
             ),
-            (&["--out", "d", "--size", "big"], "--size is day or small"),
+            (
+                &["--out", "d", "--size", "big"],
+                "--size is day, 6h or small",
+            ),
             (
                 &["--out", "d", "--start", "9223285637"],
                 "--start is at most",

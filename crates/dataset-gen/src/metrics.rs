@@ -820,4 +820,9 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_six_hour_run_writes_720_metrics_files() {
+        assert_eq!(ticks(Size::SixHours), 720);
+    }
 }

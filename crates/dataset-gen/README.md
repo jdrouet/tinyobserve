@@ -5,12 +5,12 @@ shape follows counts read from a production instance. All names, addresses and
 bodies are synthetic. The release build never compiles this crate.
 
 ```
-cargo run --release -p tinyobserve-dataset-gen -- --out DIR [--seed N] [--size day|small] [--start UNIX_SECONDS]
+cargo run --release -p tinyobserve-dataset-gen -- --out DIR [--seed N] [--size day|6h|small] [--start UNIX_SECONDS]
 ```
 
 - `--out` is required and must be missing or empty.
 - `--seed` defaults to 1. The same seed and size give byte-identical files.
-- `--size` is `day` (1440 minutes, the default) or `small` (the first 15 minutes of the same catalogue).
+- `--size` is `day` (1440 minutes, the default), `6h` (the first 360 minutes of the same catalogue, 720 metrics files) or `small` (the first 15 minutes of the same catalogue).
 - `--start` defaults to 1796860800 (2026-12-10T00:00:00Z).
 
 ## Layout
@@ -46,6 +46,7 @@ configurable.
 
 - `day`: pick `--start` between now - 7 days and now - 23 hours, so the last
   record of the run is at most 1 hour ahead.
+- `6h`: pick `--start` between now - 7 days and now - 5 hours.
 - `small`: any time within the last 7 days.
 
 ## Posting a file twice
