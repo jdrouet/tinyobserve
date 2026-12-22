@@ -10,7 +10,7 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 
 - `<sha12>` is the first 12 characters of the measured commit.
 - `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
-- `<size>` is `small` or `day`. `<mode>` is `cold` or `warm`.
+- `<size>` is `small`, `6h` (bench only) or `day`. `<mode>` is `cold` or `warm`.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
@@ -32,12 +32,12 @@ A round report cites a result by its path and by its `commit` field, the full 40
 Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The measured commit must exist in the local checkout.
 
 ```
-scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]
+scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--runs N] [--out FILE] [--profile]
 scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 
 On success, stdout ends with the path of the result (a `--profile` run prints the `.folded` and `.txt` paths) and the line `oracle2 clean`. Progress goes to stderr.
 
@@ -98,6 +98,7 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `host` | `name` (`oracle2`), `cpu`, `nproc`, `mem_total_kib`, `kernel` |
 | `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start`, `processes_at_start` and `settle_wait_s` (seconds waited for the load) from the check right before the first measured run |
 | `started_at`, `finished_at` | UTC, around the measured runs |
+| `steal_percent` | Share of oracle2's CPU time that the hypervisor took over the measured runs, from the aggregate `cpu` line of `/proc/stat` before and after them: `steal` over `user + nice + system + idle + iowait + irq + softirq + steal`, in percent, rounded to 2 decimals. `guest` and `guest_nice` are already in `user` and `nice`. Null if no CPU time passed. It is recorded only and never refuses a run. Older results do not have it. |
 | `runs` | One entry per invocation of the tool |
 
 ## Bench fields

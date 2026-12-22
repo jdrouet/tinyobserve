@@ -232,7 +232,8 @@ def load_usage:
    k6_host_cpu_percent: (map(.k6_host.cpu_percent) | stats(false))};
 '
 COMMON='{kind: $kind, size: $size, mode: $mode, commit: $commit, runner_commit: $runner, invocation: $inv,
-  host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1}'
+  host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1,
+  steal_percent: $steal}'
 BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats(true)) as $s
   | '"$COMMON"' + {store: $store, scenario: $scenario, seed: 1, dataset_start: $dstart,
       setup_command: (if $setup == "" then null else $setup end), runs: $runs, unit: "ns"}
@@ -251,7 +252,7 @@ die() {
   exit "${2:-1}"
 }
 usage() {
-  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]" >&2
+  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--runs N] [--out FILE] [--profile]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
   echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
@@ -312,6 +313,15 @@ host_cpu() {
     ($a | cpu) as $a | ($b | cpu) as $b
     | (($b | add) - ($a | add)) as $total | ((($b[3] + $b[4]) - ($a[3] + $a[4]))) as $idle
     | {nproc: $n, cpu_percent: (100 * ($total - $idle) / $total)}'
+}
+# Takes two first lines of /proc/stat: the share of CPU time the hypervisor took between them, in percent to 2 decimals.
+# guest and guest_nice are left out because user and nice already count them; null when no CPU time passed.
+steal_percent() {
+  x jq -n --arg a "$1" --arg b "$2" '
+    def cpu: split(" ") | map(select(. != "")) | if .[0] != "cpu" or length < 9 then error("not a cpu line") else .[1:9] | map(tonumber) end;
+    ($a | cpu) as $a | ($b | cpu) as $b
+    | (($b | add) - ($a | add)) as $total
+    | if $total <= 0 then null else 10000 * ($b[7] - $a[7]) / $total | round / 100 end'
 }
 
 # Takes the k6 container's cpu.stat, the wall seconds of its window and the CPU count: its CPU seconds and share of all CPUs, 0 to 100.
@@ -462,6 +472,25 @@ run_check() {
   a=0
   settle_case 300 4 0 0.9 0.3 || a=$?
   expect "settle wait taken at the probe start" "$a $(jq '.settle_wait_s == 14' "$t/settle/start.json")" "0 true"
+  expect "steal share without guest time" "$(steal_percent "cpu  100 0 0 0 0 0 0 0 0 0" "cpu  250 0 50 100 0 0 0 100 50 20")" 25
+  expect "steal over an empty window" "$(steal_percent "cpu  1 0 0 0 0 0 0 1 0 0" "cpu  1 0 0 0 0 0 0 1 0 0" 2>&1)" null
+  expect "result records the steal" "$(
+    cmd=bench size=small mode=warm sha=abc runner=r inv=i t0=a t1=b work=$t/sc
+    mkdir -p "$work"
+    echo '{"preflight":{},"host":{}}' >"$work/pre.json"
+    echo '{}' >"$work/start.json"
+    echo "cpu  100 0 0 0 0 0 0 0 0 0" >"$work/stat-0"
+    echo "cpu  250 0 50 100 0 0 0 100 0 0" >"$work/stat-1"
+    set_common
+    jq -nc "$COMMON | .steal_percent" "${common[@]}"
+  )" 25
+  none=0000000000000000000000000000000000000000
+  a=0
+  b=$("$repo/scripts/oracle2.sh" bench logs ingest --mode warm --size 6h --commit "$none" 2>&1) || a=$?
+  expect "6h with bench" "$a $(grep -c 'commit not found locally' <<<"$b")" "2 1"
+  a=0
+  b=$("$repo/scripts/oracle2.sh" load ingest --mode warm --size 6h --commit "$none" 2>&1) || a=$?
+  expect "6h with load" "$a $(grep -c '^usage:' <<<"$b")" "2 1"
   printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n\na;b \n\t55 leaf_a\n' >"$t/perf.txt"
   expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'a:b;leaf_a 1
 bench;main;<[u8: 32] as X>::f;leaf_a 2
@@ -739,9 +768,14 @@ settle() {
   done
 }
 
+# Reads oracle2's CPU counters into the work directory; the pair of marks of a window gives its steal share.
+cpu_mark() { remote "head -n 1 /proc/stat" >"$work/stat-$1" || die "cannot read /proc/stat on oracle2"; }
+
 set_common() {
+  local steal
+  steal=$(steal_percent "$(x cat "$work/stat-0")" "$(x cat "$work/stat-1")") || die "cannot compute the steal of oracle2"
   common=(--arg kind "$cmd" --arg size "$size" --arg mode "$mode" --arg commit "$sha" --arg runner "$runner" --arg inv "${inv% }"
-    --argjson max "$MAX_LOAD" --slurpfile pre "$work/pre.json" --slurpfile start "$work/start.json" --arg t0 "$t0" --arg t1 "$t1")
+    --argjson max "$MAX_LOAD" --argjson steal "$steal" --slurpfile pre "$work/pre.json" --slurpfile start "$work/start.json" --arg t0 "$t0" --arg t1 "$t1")
 }
 
 bench_one() {
@@ -800,6 +834,7 @@ run_bench() {
   fi
   settle
   t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  cpu_mark 0
   : >"$work/runs.jsonl"
   if [ "$scenario" = ingest ]; then
     for ((i = 1; i <= runs; i++)); do
@@ -812,6 +847,7 @@ run_bench() {
     for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1; done
   fi
   if [ -n "$profile" ]; then profile_report; return 0; fi
+  cpu_mark 1
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   set_common
   x jq -s "$JQ_LIB$BENCH_RESULT" "${common[@]}" --arg store "$store" --arg scenario "$scenario" \
@@ -870,6 +906,7 @@ run_load() {
   x jq -s "$JQ_LIB"'map(. * 1000) | stats(false)' "$work/probe.txt" >"$work/probe.json"
   settle
   t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  cpu_mark 0
   : >"$work/runs.jsonl"
   for ((i = 1; i <= runs; i++)); do
     if [ "$mode" = cold ]; then drop; fi
@@ -895,6 +932,7 @@ run_load() {
     stop_server
     (cd "$work" && load_line "scripts/load.sh $scenario data out-$i" "out-$i/$scenario.json" "$server" "$k6host" "$k6") >>"$work/runs.jsonl"
   done
+  cpu_mark 1
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   x jq -n '$ENV | with_entries(select((.key | IN('"$KNOBS"')) and .value != "")) + {START: $start, INGEST_URL: $iu, API_URL: $au}' \
     --arg start "$load_start" --arg iu "http://127.0.0.1:$TUNNEL_INGEST" --arg au "http://127.0.0.1:$TUNNEL_API" >"$work/env.json"
@@ -942,7 +980,7 @@ while [ "$#" -gt 0 ]; do
 done
 case $mode in cold | warm) ;; *) usage ;; esac
 [ -z "$profile" ] || [ "$cmd" = bench ] || usage
-case $size in small | day) ;; *) usage ;; esac
+case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
 settle_timeout=${ORACLE2_SETTLE_TIMEOUT:-300}
 [[ $settle_timeout =~ ^[0-9]{1,9}$ ]] || die "ORACLE2_SETTLE_TIMEOUT must be a whole number of seconds, at most 9 digits" 2
