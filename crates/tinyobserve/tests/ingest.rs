@@ -1586,7 +1586,7 @@ fn one_span_batch(trace: u8, id: u8, start: u64) -> Vec<u8> {
 fn trace_2_span_ids(server: &Server, day_file: &str) -> Vec<Vec<u8>> {
     let conn = rusqlite::Connection::open(server.data_dir.join("traces").join(day_file)).unwrap();
     let mut statement = conn
-        .prepare("SELECT span_id FROM spans WHERE trace_id = ?1")
+        .prepare("SELECT span_id FROM spans WHERE trace_id = ?1 ORDER BY rowid")
         .unwrap();
     statement
         .query_map([vec![2u8; 16]], |row| row.get(0))
