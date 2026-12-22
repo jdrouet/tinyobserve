@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::ops::Range;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
@@ -814,4 +815,123 @@ fn row_groups_are_cut_by_bytes() {
     store.compact().unwrap();
     assert_eq!(row_groups(&dir, "1970-01-01.parquet"), 4);
     assert_eq!(scanned(&store, 0, 100), debug(&points));
+}
+
+const DAY_FILE: &str = "1970-01-01.parquet";
+
+/// One flushed segment per value, each holding the gauge of that time.
+fn segments(store: &ParquetMetricStore, times: Range<u64>) {
+    for time in times {
+        store.append(vec![gauge(time, 1)]).unwrap();
+        store.flush().unwrap();
+    }
+}
+
+fn gauges(times: Range<u64>) -> Vec<String> {
+    debug(&times.map(|time| gauge(time, 1)).collect::<Vec<_>>())
+}
+
+#[test]
+fn appends_flushes_and_queries_proceed_during_a_merge() {
+    let dir = temp_dir("merge_paused");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    *store.paused.lock().unwrap() = Some(|store| {
+        assert!(
+            store.inner.try_lock().is_ok(),
+            "the merge holds the store lock"
+        );
+        store.append(vec![gauge(3, 1)]).unwrap();
+        store.flush().unwrap();
+        store.append(vec![gauge(4, 1)]).unwrap();
+        assert_eq!(scanned(store, 0, 10), gauges(1..5));
+    });
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    assert!(
+        store.paused.lock().unwrap().is_none(),
+        "the merge did not pause"
+    );
+    // The segment flushed and the WAL written meanwhile survive.
+    let mut left = [DAY_FILE, "1970-01-01.2.seg.parquet", "1970-01-01.3.wal"].map(String::from);
+    left.sort();
+    assert_eq!(files(&dir), left);
+    assert_eq!(scanned(&store, 0, 10), gauges(1..5));
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 10), gauges(1..5));
+}
+
+#[test]
+fn a_store_that_fails_during_a_merge_keeps_its_inputs() {
+    let dir = temp_dir("merge_refused");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    let before = files(&dir);
+    *store.paused.lock().unwrap() = Some(|store| store.inner.lock().unwrap().failed = true);
+    assert!(matches!(store.merge_segments(2), Err(Error::Refused)));
+    assert_eq!(files(&dir), before);
+}
+
+#[test]
+fn retry_of_a_batch_merged_by_segment_count_is_stored_once() {
+    let dir = temp_dir("merge_retry");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    store.append(vec![gauge(3, 1)]).unwrap();
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    store.append(vec![gauge(3, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..4));
+    drop(store);
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    store.append(vec![gauge(3, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..4));
+}
+
+#[test]
+fn recovers_a_merge_cut_after_its_rename() {
+    let dir = temp_dir("merge_cut");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    let metrics = dir.0.join("metrics");
+    let old = ["1970-01-01.0.seg.parquet", "1970-01-01.1.seg.parquet"];
+    let bytes = old.map(|name| fs::read(metrics.join(name)).unwrap());
+    store.merge_segments(2).unwrap();
+    segments(&store, 3..4);
+    store.append(vec![gauge(4, 1)]).unwrap();
+    drop(store);
+    for (name, bytes) in old.iter().zip(bytes) {
+        fs::write(metrics.join(name), bytes).unwrap();
+    }
+    fs::write(metrics.join("1970-01-01.parquet.tmp"), b"half").unwrap();
+
+    let store = open(&dir);
+    let left = [DAY_FILE, "1970-01-01.2.seg.parquet", "1970-01-01.3.wal"];
+    let mut left = left.map(String::from);
+    left.sort();
+    assert_eq!(files(&dir), left);
+    for time in 1..5 {
+        store.append(vec![gauge(time, 1)]).unwrap();
+    }
+    assert_eq!(scanned(&store, 0, 10), gauges(1..5));
+}
+
+#[test]
+fn merges_a_day_once_it_has_enough_segments() {
+    let dir = temp_dir("merge_threshold");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    assert_eq!(store.merge_segments(0).unwrap(), 0, "no segment");
+    store.flush().unwrap();
+    segments(&store, 2..3);
+    assert_eq!(store.merge_segments(3).unwrap(), 0);
+    assert!(!files(&dir).contains(&DAY_FILE.to_string()));
+    segments(&store, 3..4);
+    assert_eq!(store.merge_segments(3).unwrap(), 1);
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert_eq!(store.merge_segments(0).unwrap(), 0, "a day file alone");
+    segments(&store, 4..7);
+    assert_eq!(store.merge_segments(3).unwrap(), 1);
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert_eq!(scanned(&store, 0, 10), gauges(1..7));
 }

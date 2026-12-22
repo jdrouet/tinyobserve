@@ -7,71 +7,122 @@ use std::path::{Path, PathBuf};
 use crate::codec::{self, Series};
 use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use crate::segment::SegmentWriter;
-use crate::{Error, Inner, sync_dir};
+use crate::{Error, ParquetMetricStore, sync_dir};
 
-impl Inner {
-    pub(crate) fn compact_days(&mut self) -> Result<(), Error> {
-        let mut days: BTreeMap<String, Vec<(Option<u64>, PathBuf)>> = BTreeMap::new();
-        // Every day name sorts between these bounds.
-        for (day, segment, path) in self.parquet_files("0", ":")? {
-            days.entry(day).or_default().push((segment, path));
+/// What the merge of one day needs, copied from the store so that it runs unlocked.
+struct Merge {
+    day: String,
+    dir: PathBuf,
+    /// The live files of the day in arrival order.
+    inputs: Vec<(Option<u64>, PathBuf)>,
+    /// The highest segment among them.
+    through: u64,
+    /// Every key of the day. Those of rows outside the inputs are durable elsewhere.
+    keys: Vec<u64>,
+    page_rows: usize,
+    group_rows: usize,
+    group_bytes: usize,
+}
+
+impl ParquetMetricStore {
+    /// The caller holds `merging`, so no other call removes the files of a `Merge`.
+    pub(crate) fn merge_days(&self, at_least: usize) -> Result<usize, Error> {
+        let merges = self.merges(at_least)?;
+        for merge in &merges {
+            let path = merge.dir.join(format!("{}.parquet", merge.day));
+            let tmp = path.with_extension("parquet.tmp");
+            let committed = merge.write(&tmp).and_then(|()| {
+                #[cfg(test)]
+                self.pause();
+                self.commit(merge, &tmp, &path)
+            });
+            if committed.is_err() {
+                // Best effort: `open` removes what stays. A renamed file is no longer there.
+                let _ = fs::remove_file(&tmp);
+            }
+            committed?;
         }
-        for (day, inputs) in days {
-            self.compact_day(&day, &inputs)?;
-        }
-        Ok(())
+        Ok(merges.len())
     }
 
-    /// `inputs` are the live files of `day` in arrival order.
-    fn compact_day(&mut self, day: &str, inputs: &[(Option<u64>, PathBuf)]) -> Result<(), Error> {
-        // The last input is the highest segment, if the day has any.
-        let Some(through) = inputs.last().and_then(|(segment, _)| *segment) else {
-            return Ok(());
-        };
-        let path = self.dir.join(format!("{day}.parquet"));
-        let tmp = path.with_extension("parquet.tmp");
-        let written = self
-            .merge_into(&tmp, day, inputs, through)
-            .and_then(|()| Ok(fs::rename(&tmp, &path)?));
-        if let Err(err) = written {
-            // Best effort: `open` removes what stays.
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
+    fn merges(&self, at_least: usize) -> Result<Vec<Merge>, Error> {
+        let inner = self.inner.lock().map_err(|_| Error::Refused)?;
+        if inner.failed {
+            return Err(Error::Refused);
         }
+        let mut days: BTreeMap<String, Vec<(Option<u64>, PathBuf)>> = BTreeMap::new();
+        // Every day name sorts between these bounds.
+        for (day, segment, path) in inner.parquet_files("0", ":")? {
+            days.entry(day).or_default().push((segment, path));
+        }
+        let merges = days.into_iter().filter_map(|(day, inputs)| {
+            let segments = inputs.iter().filter(|(segment, _)| segment.is_some());
+            if segments.count() < at_least {
+                return None;
+            }
+            // The last input is the highest segment.
+            let through = inputs.last()?.0?;
+            let keys = inner
+                .days
+                .get(&day)
+                .map(|state| state.keys.iter().copied().collect())
+                .unwrap_or_default();
+            Some(Merge {
+                day,
+                dir: inner.dir.clone(),
+                inputs,
+                through,
+                keys,
+                page_rows: inner.compact_page_rows,
+                group_rows: inner.group_rows,
+                group_bytes: inner.group_bytes,
+            })
+        });
+        Ok(merges.collect())
+    }
+
+    /// Puts the written file in place of its inputs.
+    fn commit(&self, merge: &Merge, tmp: &Path, path: &Path) -> Result<(), Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
+        if inner.failed {
+            return Err(Error::Refused);
+        }
+        fs::rename(tmp, path)?;
         // Committed: a failure from here on leaves the store refusing writes.
-        self.failed = true;
-        self.days.entry(day.to_string()).or_default().through = Some(through);
-        sync_dir(&self.dir)?;
-        for (segment, path) in inputs {
+        inner.failed = true;
+        inner.days.entry(merge.day.clone()).or_default().through = Some(merge.through);
+        sync_dir(&inner.dir)?;
+        for (segment, path) in &merge.inputs {
             if segment.is_some() {
                 fs::remove_file(path)?;
             }
         }
-        self.failed = false;
+        inner.failed = false;
         Ok(())
     }
 
-    fn merge_into(
-        &self,
-        tmp: &Path,
-        day: &str,
-        inputs: &[(Option<u64>, PathBuf)],
-        through: u64,
-    ) -> Result<(), Error> {
+    #[cfg(test)]
+    fn pause(&self) {
+        let hook = self.paused.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
+}
+
+impl Merge {
+    fn write(&self, tmp: &Path) -> Result<(), Error> {
         let mut shared = SharedSeries::new();
-        let mut files = inputs
+        let mut files = self
+            .inputs
             .iter()
             .map(|(_, path)| SegmentFile::open(File::open(path)?, None, &mut shared))
             .collect::<Result<Vec<_>, Error>>()?;
         // The order of the rows in every input, so their readers only move forward.
         let mut ordered: Vec<&Series> = shared.values().collect();
         ordered.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
-        let mut writer = SegmentWriter::create(
-            tmp,
-            self.compact_page_rows,
-            self.group_rows,
-            self.group_bytes,
-        )?;
+        let mut writer =
+            SegmentWriter::create(tmp, self.page_rows, self.group_rows, self.group_bytes)?;
         let order = Order::Forward {
             start: 0,
             last: u64::MAX,
@@ -83,13 +134,7 @@ impl Inner {
                 Ok(true)
             })?;
         }
-        // The buffer is flushed, so the day's keys are those of the inputs.
-        let keys: Vec<u64> = self
-            .days
-            .get(day)
-            .map(|state| state.keys.iter().copied().collect())
-            .unwrap_or_default();
-        writer.finish(&keys, Some(through))?.sync_all()?;
+        writer.finish(&self.keys, Some(self.through))?.sync_all()?;
         Ok(())
     }
 }

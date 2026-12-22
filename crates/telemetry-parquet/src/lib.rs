@@ -108,9 +108,14 @@ struct Inner {
     failed: bool,
 }
 
-/// The metric store. Calls block and are serialised.
+/// The metric store. Calls block and are serialised, except that they go on during a merge.
 pub struct ParquetMetricStore {
     inner: Mutex<Inner>,
+    /// Held by the one merge that runs. Always taken before `inner`, never after it.
+    merging: Mutex<()>,
+    /// Runs once in a merge, before its commit.
+    #[cfg(test)]
+    paused: Mutex<Option<fn(&Self)>>,
 }
 
 /// The day of `D.parquet` or `D.N.seg.parquet`, with `N` for a segment.
@@ -204,6 +209,9 @@ impl ParquetMetricStore {
                 max_rows: read::MAX_ROWS,
                 failed: false,
             }),
+            merging: Mutex::new(()),
+            #[cfg(test)]
+            paused: Mutex::new(None),
         })
     }
 
@@ -219,16 +227,17 @@ impl ParquetMetricStore {
 
     /// Flushes, then merges the segments of each day into its `D.parquet`.
     pub fn compact(&self) -> Result<(), Error> {
-        // ponytail: appends and queries wait for the whole merge. To shorten that, merge
-        // unlocked and lock only to rename and delete, with one compaction at a time.
-        let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
-        if inner.failed {
-            return Err(Error::Refused);
-        }
-        let flushed = inner.flush_days();
-        inner.failed = flushed.is_err();
-        flushed?;
-        inner.compact_days()
+        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        self.write(Inner::flush_days)?;
+        self.merge_days(1)?;
+        Ok(())
+    }
+
+    /// Merges, without flushing, each day that has at least `at_least` segments, and at least
+    /// one, into its `D.parquet`. Returns the number of merges. Other calls go on meanwhile.
+    pub fn merge_segments(&self, at_least: usize) -> Result<usize, Error> {
+        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        self.merge_days(at_least.max(1))
     }
 
     /// Every Point with a time in `start..end`, ordered by time, signed Series id and arrival.
