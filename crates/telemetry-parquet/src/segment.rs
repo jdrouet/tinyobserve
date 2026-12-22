@@ -254,23 +254,43 @@ fn footer_entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str
         .as_deref()
 }
 
-/// The blob that the footer entry `name` points to.
+/// The blob that the footer entry `name` points to, decoded.
 pub(crate) fn embedded<M: Message + Default>(
     metadata: &ParquetMetaData,
     file: &File,
     name: &str,
 ) -> Result<M, Error> {
+    Ok(M::decode(blob(metadata, file, name)?.as_ref())?)
+}
+
+fn blob(
+    metadata: &ParquetMetaData,
+    file: &File,
+    name: &str,
+) -> Result<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>, Error> {
     let (offset, length) = footer_entry(metadata, name)
         .and_then(|location| location.split_once(':'))
         .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
         .ok_or(Error::Corrupt("footer metadata"))?;
-    Ok(M::decode(file.get_bytes(offset, length)?)?)
+    Ok(file.get_bytes(offset, length)?)
 }
 
-/// `embedded` for a caller that reads no rows.
-pub(crate) fn footer_blob<M: Message + Default>(file: &File, name: &str) -> Result<M, Error> {
-    let reader = SerializedFileReader::new(file.try_clone()?)?;
-    embedded(reader.metadata(), file, name)
+/// The catalogue one entry at a time, so a reader keeps only what it needs of each.
+pub(crate) fn for_each_series(
+    metadata: &ParquetMetaData,
+    file: &File,
+    mut visit: impl FnMut(Series) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let blob = blob(metadata, file, SERIES_KEY)?;
+    let mut rest: &[u8] = &blob;
+    while !rest.is_empty() {
+        // Every entry is field 1 of `Catalogue`, length-delimited.
+        rest = rest
+            .strip_prefix(&[0x0a])
+            .ok_or(Error::Corrupt("series catalogue"))?;
+        visit(Series::decode_length_delimited(&mut rest)?)?;
+    }
+    Ok(())
 }
 
 /// The Batch keys of a file, and for a compacted day its `through`.

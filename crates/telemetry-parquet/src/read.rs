@@ -1,7 +1,7 @@
 //! Queries over `D.parquet`, the segments and the buffer of each day, in that arrival order.
 //! Results match the `SQLite` adapter's.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::ops::Range;
 
@@ -15,8 +15,8 @@ use tinyobserve_telemetry::{
     MetricResult, Point, QueryError,
 };
 
-use crate::codec::{self, BoundsList, Catalogue, Row, Series, Value};
-use crate::segment::{self, BOUNDS_KEY, SERIES_KEY};
+use crate::codec::{self, BoundsList, Row, Series, Value};
+use crate::segment::{self, BOUNDS_KEY};
 use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
 
 pub(crate) const MAX_ROWS: usize = 2_000_000;
@@ -38,11 +38,18 @@ struct DayData {
     buffer: BTreeMap<i64, (Series, Vec<Row>)>,
 }
 
+/// One copy of each Series, shared by every file that holds it.
+pub(crate) type SharedSeries = BTreeMap<i64, Series>;
+
 impl DayData {
-    fn open(&mut self, name: Option<&str>) -> Result<Vec<SegmentFile>, Error> {
+    fn open(
+        &mut self,
+        name: Option<&str>,
+        series: &mut SharedSeries,
+    ) -> Result<Vec<SegmentFile>, Error> {
         std::mem::take(&mut self.files)
             .into_iter()
-            .map(|file| SegmentFile::open(file, name))
+            .map(|file| SegmentFile::open(file, name, series))
             .collect()
     }
 }
@@ -167,11 +174,18 @@ fn read_column<T: DataType>(
         .collect())
 }
 
+/// The rows of one Series in a file.
+pub(crate) struct Entry {
+    pub(crate) id: i64,
+    first_row: u32,
+    rows: u32,
+}
+
 /// An open segment or day file.
 pub(crate) struct SegmentFile {
     reader: SerializedFileReader<File>,
     /// Ascending by id.
-    pub(crate) series: Vec<Series>,
+    entries: Vec<Entry>,
     bounds: Vec<Vec<u8>>,
     open: Option<(usize, Columns)>,
 }
@@ -183,34 +197,54 @@ struct Piece {
 }
 
 impl SegmentFile {
-    pub(crate) fn open(file: File, name: Option<&str>) -> Result<Self, Error> {
+    /// Keeps the Series called `name`, or all of them, and adds to `series` those it lacks.
+    pub(crate) fn open(
+        file: File,
+        name: Option<&str>,
+        series: &mut SharedSeries,
+    ) -> Result<Self, Error> {
         let options = ReadOptionsBuilder::new().with_page_index().build();
         let reader = SerializedFileReader::new_with_options(file.try_clone()?, options)?;
         let metadata = reader.metadata();
-        let mut series = segment::embedded::<Catalogue>(metadata, &file, SERIES_KEY)?.series;
-        series.retain(|s| name.is_none_or(|name| s.name == name));
-        series.sort_by_key(|s| s.id);
+        let narrow = |n: u64| u32::try_from(n).map_err(|_| Error::Corrupt("row number"));
+        let mut entries = Vec::new();
+        segment::for_each_series(metadata, &file, |found| {
+            if name.is_none_or(|name| found.name == name) {
+                entries.push(Entry {
+                    id: found.id,
+                    first_row: narrow(found.first_row)?,
+                    rows: narrow(found.rows)?,
+                });
+                series.entry(found.id).or_insert(found);
+            }
+            Ok(())
+        })?;
+        entries.sort_by_key(|entry| entry.id);
+        entries.shrink_to_fit();
         let bounds = segment::embedded::<BoundsList>(metadata, &file, BOUNDS_KEY)?.bounds;
         Ok(Self {
             reader,
-            series,
+            entries,
             bounds,
             open: None,
         })
     }
 
-    fn series(&self, id: i64) -> Option<&Series> {
-        let index = self.series.binary_search_by_key(&id, |s| s.id).ok()?;
-        self.series.get(index)
+    /// The ids of its Series, in the order their rows lie in the file.
+    fn ids_in_row_order(&self) -> Vec<i64> {
+        let mut entries: Vec<&Entry> = self.entries.iter().collect();
+        entries.sort_by_key(|entry| entry.first_row);
+        entries.iter().map(|entry| entry.id).collect()
     }
 
-    /// Splits the file-wide row range of a Series by row group.
-    fn pieces(&self, series: &Series) -> Result<VecDeque<Piece>, Error> {
-        let narrow = |n: u64| usize::try_from(n).map_err(|_| Error::Corrupt("row number"));
-        let (first, end) = (
-            narrow(series.first_row)?,
-            narrow(series.first_row + series.rows)?,
-        );
+    /// The row range of a Series split by row group, `None` if the file does not hold it.
+    fn pieces(&self, id: i64) -> Result<Option<VecDeque<Piece>>, Error> {
+        let Ok(index) = self.entries.binary_search_by_key(&id, |entry| entry.id) else {
+            return Ok(None);
+        };
+        let entry = &self.entries[index];
+        let first = entry.first_row as usize;
+        let end = first + entry.rows as usize;
         let mut pieces = VecDeque::new();
         let mut base = 0;
         for (group, metadata) in self.reader.metadata().row_groups().iter().enumerate() {
@@ -225,7 +259,7 @@ impl SegmentFile {
             }
             base += rows;
         }
-        Ok(pieces)
+        Ok(Some(pieces))
     }
 
     /// The rows of the time page that holds `row`, with the page's least and greatest time.
@@ -272,10 +306,12 @@ impl SegmentFile {
             .collect()
     }
 
-    /// The rows from `from`, whose times were already read.
+    /// The rows from `from`, whose times were already read. A column the kind never fills is
+    /// not read, so no decompressor is created for it.
     fn rows(
         &mut self,
         id: i64,
+        kind: MetricKind,
         group: usize,
         from: usize,
         times: &[u64],
@@ -284,10 +320,26 @@ impl SegmentFile {
         let (file, columns) = self.columns(group);
         let start = read_column(&mut columns.start_time, file, group, 2, from, len)?;
         let flags = read_column(&mut columns.flags, file, group, 3, from, len)?;
-        let bounds = read_column(&mut columns.bounds, file, group, 4, from, len)?;
-        let int = read_column(&mut columns.int_value, file, group, 5, from, len)?;
-        let double = read_column(&mut columns.double_value, file, group, 6, from, len)?;
-        let blob = read_column(&mut columns.blob, file, group, 7, from, len)?;
+        let number = matches!(kind, MetricKind::Gauge | MetricKind::Sum { .. });
+        let histogram = matches!(kind, MetricKind::Histogram { .. });
+        let bounds = if histogram {
+            read_column(&mut columns.bounds, file, group, 4, from, len)?
+        } else {
+            vec![None; len]
+        };
+        let (int, double) = if number {
+            (
+                read_column(&mut columns.int_value, file, group, 5, from, len)?,
+                read_column(&mut columns.double_value, file, group, 6, from, len)?,
+            )
+        } else {
+            (vec![None; len], vec![None; len])
+        };
+        let blob = if number {
+            vec![None; len]
+        } else {
+            read_column(&mut columns.blob, file, group, 7, from, len)?
+        };
         let values = int.into_iter().zip(double).zip(blob);
         times
             .iter()
@@ -337,97 +389,116 @@ pub(crate) enum Order {
 /// The rows of one Series in one file or in the buffer, decoded one page at a time.
 pub(crate) struct Cursor<'a> {
     ready: VecDeque<Row>,
-    file: Option<(&'a mut SegmentFile, i64, VecDeque<Piece>)>,
+    file: Option<FileRows<'a>>,
+}
+
+/// What is left to read of one Series in one file.
+struct FileRows<'a> {
+    file: &'a mut SegmentFile,
+    id: i64,
+    kind: MetricKind,
+    pieces: VecDeque<Piece>,
 }
 
 impl Cursor<'_> {
     fn peek(&mut self, order: Order) -> Result<Option<u64>, Error> {
         if self.ready.is_empty()
-            && let Some((file, id, pieces)) = &mut self.file
+            && let Some(rows) = &mut self.file
         {
             self.ready = match order {
-                Order::Forward { start, last } => forward(file, *id, pieces, start, last)?,
-                Order::Backward(before) => backward(file, *id, pieces, before)?,
+                Order::Forward { start, last } => rows.forward(start, last)?,
+                Order::Backward(before) => rows.backward(before)?,
             };
         }
         Ok(self.ready.front().map(|row| row.time))
     }
 }
 
-/// The next page of rows in `start..=last`; times ascend within a Series.
-fn forward(
-    file: &mut SegmentFile,
-    id: i64,
-    pieces: &mut VecDeque<Piece>,
-    start: u64,
-    last: u64,
-) -> Result<VecDeque<Row>, Error> {
-    while let Some(piece) = pieces.front_mut() {
-        if piece.rows.is_empty() {
-            pieces.pop_front();
-            continue;
+impl FileRows<'_> {
+    /// The next page of rows in `start..=last`; times ascend within a Series.
+    fn forward(&mut self, start: u64, last: u64) -> Result<VecDeque<Row>, Error> {
+        let Self {
+            file,
+            id,
+            kind,
+            pieces,
+        } = self;
+        while let Some(piece) = pieces.front_mut() {
+            if piece.rows.is_empty() {
+                pieces.pop_front();
+                continue;
+            }
+            let group = piece.group;
+            let (page, _, max) = file.time_page(group, piece.rows.start)?;
+            let rows = piece.rows.start..page.end.min(piece.rows.end);
+            piece.rows.start = rows.end;
+            if max.cast_unsigned() < start {
+                continue;
+            }
+            let times = file.times(group, rows.clone())?;
+            let low = times.partition_point(|&t| t < start);
+            let high = times.partition_point(|&t| t <= last);
+            if high < times.len() {
+                pieces.clear();
+            }
+            if low < high {
+                return file.rows(*id, *kind, group, rows.start + low, &times[low..high]);
+            }
         }
-        let group = piece.group;
-        let (page, _, max) = file.time_page(group, piece.rows.start)?;
-        let rows = piece.rows.start..page.end.min(piece.rows.end);
-        piece.rows.start = rows.end;
-        if max.cast_unsigned() < start {
-            continue;
-        }
-        let times = file.times(group, rows.clone())?;
-        let low = times.partition_point(|&t| t < start);
-        let high = times.partition_point(|&t| t <= last);
-        if high < times.len() {
-            pieces.clear();
-        }
-        if low < high {
-            return file.rows(id, group, rows.start + low, &times[low..high]);
-        }
+        Ok(VecDeque::new())
     }
-    Ok(VecDeque::new())
-}
 
-/// The previous page of rows before `before`, latest first.
-fn backward(
-    file: &mut SegmentFile,
-    id: i64,
-    pieces: &mut VecDeque<Piece>,
-    before: u64,
-) -> Result<VecDeque<Row>, Error> {
-    while let Some(piece) = pieces.back_mut() {
-        if piece.rows.is_empty() {
-            pieces.pop_back();
-            continue;
+    /// The previous page of rows before `before`, latest first.
+    fn backward(&mut self, before: u64) -> Result<VecDeque<Row>, Error> {
+        let Self {
+            file,
+            id,
+            kind,
+            pieces,
+        } = self;
+        while let Some(piece) = pieces.back_mut() {
+            if piece.rows.is_empty() {
+                pieces.pop_back();
+                continue;
+            }
+            let group = piece.group;
+            let (page, min, _) = file.time_page(group, piece.rows.end - 1)?;
+            let rows = page.start.max(piece.rows.start)..piece.rows.end;
+            piece.rows.end = rows.start;
+            if min.cast_unsigned() >= before {
+                continue;
+            }
+            let times = file.times(group, rows.clone())?;
+            let count = times.partition_point(|&t| t < before);
+            if count > 0 {
+                let mut found = file.rows(*id, *kind, group, rows.start, &times[..count])?;
+                found.make_contiguous().reverse();
+                return Ok(found);
+            }
         }
-        let group = piece.group;
-        let (page, min, _) = file.time_page(group, piece.rows.end - 1)?;
-        let rows = page.start.max(piece.rows.start)..piece.rows.end;
-        piece.rows.end = rows.start;
-        if min.cast_unsigned() >= before {
-            continue;
-        }
-        let times = file.times(group, rows.clone())?;
-        let count = times.partition_point(|&t| t < before);
-        if count > 0 {
-            let mut found = file.rows(id, group, rows.start, &times[..count])?;
-            found.make_contiguous().reverse();
-            return Ok(found);
-        }
+        Ok(VecDeque::new())
     }
-    Ok(VecDeque::new())
 }
 
 /// One cursor per file that holds the Series, in the order of `files`.
-pub(crate) fn file_cursors(files: &mut [SegmentFile], id: i64) -> Result<Vec<Cursor<'_>>, Error> {
+pub(crate) fn file_cursors(
+    files: &mut [SegmentFile],
+    id: i64,
+    kind: MetricKind,
+) -> Result<Vec<Cursor<'_>>, Error> {
     let mut cursors = Vec::new();
     for file in files {
-        let Some(series) = file.series(id) else {
+        let Some(pieces) = file.pieces(id)? else {
             continue;
         };
-        let pieces = file.pieces(series)?;
         cursors.push(Cursor {
             ready: VecDeque::new(),
-            file: Some((file, id, pieces)),
+            file: Some(FileRows {
+                file,
+                id,
+                kind,
+                pieces,
+            }),
         });
     }
     Ok(cursors)
@@ -438,9 +509,10 @@ fn cursors<'a>(
     files: &'a mut [SegmentFile],
     day: &DayData,
     id: i64,
+    kind: MetricKind,
     order: Order,
 ) -> Result<Vec<Cursor<'a>>, Error> {
-    let mut cursors = file_cursors(files, id)?;
+    let mut cursors = file_cursors(files, id, kind)?;
     if let Some((_, rows)) = day.buffer.get(&id) {
         let ready = match order {
             Order::Forward { start, last } => rows
@@ -513,16 +585,20 @@ pub(crate) fn aggregate(
 
     let mut kinds: HashMap<u64, MetricKind> = HashMap::new();
     let mut tracked: Vec<(Vec<SegmentFile>, Vec<i64>)> = Vec::new();
+    let mut shared = SharedSeries::new();
     for day in &mut in_range {
-        let files = day.open(Some(&query.name))?;
-        let series: BTreeMap<i64, &Series> = files
+        let files = day.open(Some(&query.name), &mut shared)?;
+        let present: BTreeSet<i64> = files
             .iter()
-            .flat_map(|file| &file.series)
-            .chain(day.buffer.values().map(|(series, _)| series))
-            .map(|series| (series.id, series))
+            .flat_map(|file| file.entries.iter().map(|entry| entry.id))
+            .chain(day.buffer.keys().copied())
             .collect();
         let mut ids = Vec::new();
-        for (id, series) in series {
+        for id in present {
+            let series = match day.buffer.get(&id) {
+                Some((series, _)) => series,
+                None => &shared[&id],
+            };
             let unsigned = id.cast_unsigned();
             if aggregator.tracks(unsigned) {
                 ids.push(id);
@@ -569,7 +645,7 @@ pub(crate) fn aggregate(
                     let Some(day) = days.iter_mut().find(|day| day.day == name) else {
                         continue;
                     };
-                    opened = day.open(Some(&query.name))?;
+                    opened = day.open(Some(&query.name), &mut shared)?;
                     (&mut opened, &*day)
                 }
             };
@@ -577,8 +653,9 @@ pub(crate) fn aggregate(
                 if aggregator.has_baseline(id) {
                     continue;
                 }
+                let kind = kinds[&id];
                 let id = id.cast_signed();
-                merge(cursors(files, day, id, order)?, order, |row| {
+                merge(cursors(files, day, id, kind, order)?, order, |row| {
                     feed(&mut aggregator, id, row)?;
                     Ok(!aggregator.has_baseline(id.cast_unsigned()))
                 })?;
@@ -589,7 +666,8 @@ pub(crate) fn aggregate(
     let order = Order::Forward { start, last };
     for (day, (mut files, ids)) in in_range.iter().zip(tracked) {
         for id in ids {
-            merge(cursors(&mut files, day, id, order)?, order, |row| {
+            let kind = kinds[&id.cast_unsigned()];
+            merge(cursors(&mut files, day, id, kind, order)?, order, |row| {
                 feed(&mut aggregator, id, row)?;
                 Ok(true)
             })?;
@@ -621,8 +699,11 @@ pub(crate) fn names(
     };
     for day in days {
         for file in day.files {
-            let catalogue: Catalogue = segment::footer_blob(&file, SERIES_KEY)?;
-            catalogue.series.into_iter().for_each(&mut add);
+            let reader = SerializedFileReader::new(file.try_clone()?)?;
+            segment::for_each_series(reader.metadata(), &file, |series| {
+                add(series);
+                Ok(())
+            })?;
         }
         day.buffer.into_values().for_each(|(series, _)| add(series));
     }
@@ -661,21 +742,20 @@ pub(crate) fn scan(store: &ParquetMetricStore, range: Range<u64>) -> Result<Vec<
         Some((start, last)),
     )?;
     let mut out = Vec::new();
+    let mut shared = SharedSeries::new();
     for mut day in days {
         let mut found: Vec<(u64, i64, Point)> = Vec::new();
-        for mut file in day.open(None)? {
+        for mut file in day.open(None, &mut shared)? {
             // File order, so the column readers only move forward.
-            let mut series = file.series.clone();
-            series.sort_by_key(|s| s.first_row);
-            for series in series {
-                let pieces = file.pieces(&series)?;
-                let cursor = Cursor {
-                    ready: VecDeque::new(),
-                    file: Some((&mut file, series.id, pieces)),
-                };
-                merge(vec![cursor], order, |row| {
-                    let point = codec::decode_point(&series, &row)?;
-                    found.push((row.time, series.id, point));
+            for id in file.ids_in_row_order() {
+                let series = &shared[&id];
+                let cursors = file_cursors(
+                    std::slice::from_mut(&mut file),
+                    id,
+                    codec::metric_kind(series)?,
+                )?;
+                merge(cursors, order, |row| {
+                    found.push((row.time, id, codec::decode_point(series, &row)?));
                     Ok(true)
                 })?;
             }

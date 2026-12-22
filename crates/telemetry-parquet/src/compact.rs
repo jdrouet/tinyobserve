@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use crate::codec::Series;
-use crate::read::{Order, SegmentFile, file_cursors, merge};
+use crate::codec::{self, Series};
+use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use crate::segment::SegmentWriter;
 use crate::{Error, Inner, sync_dir};
 
@@ -58,16 +58,14 @@ impl Inner {
         inputs: &[(Option<u64>, PathBuf)],
         through: u64,
     ) -> Result<(), Error> {
+        let mut shared = SharedSeries::new();
         let mut files = inputs
             .iter()
-            .map(|(_, path)| SegmentFile::open(File::open(path)?, None))
+            .map(|(_, path)| SegmentFile::open(File::open(path)?, None, &mut shared))
             .collect::<Result<Vec<_>, Error>>()?;
         // The order of the rows in every input, so their readers only move forward.
-        let series: BTreeMap<(String, i64), Series> = files
-            .iter()
-            .flat_map(|file| &file.series)
-            .map(|series| ((series.name.clone(), series.id), series.clone()))
-            .collect();
+        let mut ordered: Vec<&Series> = shared.values().collect();
+        ordered.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
         let mut writer = SegmentWriter::create(
             tmp,
             self.compact_page_rows,
@@ -78,8 +76,9 @@ impl Inner {
             start: 0,
             last: u64::MAX,
         };
-        for series in series.values() {
-            merge(file_cursors(&mut files, series.id)?, order, |row| {
+        for series in ordered {
+            let kind = codec::metric_kind(series)?;
+            merge(file_cursors(&mut files, series.id, kind)?, order, |row| {
                 writer.push(series, row)?;
                 Ok(true)
             })?;
