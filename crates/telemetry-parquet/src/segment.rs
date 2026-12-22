@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use parquet::basic::{Compression, Encoding, ZstdLevel};
 use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type};
-use parquet::file::metadata::KeyValue;
+use parquet::file::metadata::{KeyValue, ParquetMetaData};
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
@@ -32,10 +32,7 @@ const SCHEMA: &str = "message points {
 
 pub(crate) const SERIES_KEY: &str = "tinyobserve.series";
 pub(crate) const BOUNDS_KEY: &str = "tinyobserve.bounds";
-pub(crate) const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
-
-/// Bounds the memory the writer holds, whatever the length of its input.
-const ROW_GROUP_ROWS: usize = 128 * 1024;
+const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
 
 /// The values of an optional column and one definition level per row.
 struct Optional<T> {
@@ -79,10 +76,12 @@ pub(crate) struct SegmentWriter {
     bounds: BoundsList,
     bounds_ids: HashMap<Vec<u8>, i32>,
     rows: u64,
+    /// Bounds the memory the writer holds, whatever the length of its input.
+    group_rows: usize,
 }
 
 impl SegmentWriter {
-    pub(crate) fn create(path: &Path, page_rows: usize) -> Result<Self, Error> {
+    pub(crate) fn create(path: &Path, page_rows: usize, group_rows: usize) -> Result<Self, Error> {
         let mut properties = WriterProperties::builder()
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
             .set_data_page_row_count_limit(page_rows)
@@ -108,6 +107,7 @@ impl SegmentWriter {
             bounds: BoundsList::default(),
             bounds_ids: HashMap::new(),
             rows: 0,
+            group_rows,
         })
     }
 
@@ -150,7 +150,7 @@ impl SegmentWriter {
         columns.double_value.push(double);
         columns.blob.push(blob);
         self.rows += 1;
-        if columns.series.len() == ROW_GROUP_ROWS {
+        if columns.series.len() == self.group_rows {
             self.write_row_group()?;
         }
         Ok(())
@@ -224,11 +224,12 @@ impl SegmentWriter {
 }
 
 /// The blob that the footer entry `name` points to.
-pub(crate) fn embedded<M: Message + Default>(path: &Path, name: &str) -> Result<M, Error> {
-    let file = File::open(path)?;
-    let reader = SerializedFileReader::new(file.try_clone()?)?;
-    let (offset, length) = reader
-        .metadata()
+pub(crate) fn embedded<M: Message + Default>(
+    metadata: &ParquetMetaData,
+    file: &File,
+    name: &str,
+) -> Result<M, Error> {
+    let (offset, length) = metadata
         .file_metadata()
         .key_value_metadata()
         .and_then(|entries| entries.iter().find(|entry| entry.key == name))
@@ -236,6 +237,16 @@ pub(crate) fn embedded<M: Message + Default>(path: &Path, name: &str) -> Result<
         .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
         .ok_or(Error::Corrupt("footer metadata"))?;
     Ok(M::decode(file.get_bytes(offset, length)?)?)
+}
+
+/// `embedded` for a caller that reads no rows.
+pub(crate) fn footer_blob<M: Message + Default>(file: &File, name: &str) -> Result<M, Error> {
+    let reader = SerializedFileReader::new(file.try_clone()?)?;
+    embedded(reader.metadata(), file, name)
+}
+
+pub(crate) fn batch_keys(path: &Path) -> Result<Vec<u64>, Error> {
+    Ok(footer_blob::<Keys>(&File::open(path)?, BATCH_KEYS_KEY)?.keys)
 }
 
 #[cfg(test)]
@@ -274,9 +285,15 @@ pub(crate) mod test_reader {
 
     /// Every row in file order, with the catalogue.
     pub(crate) fn read(path: &Path) -> (Vec<Series>, Vec<Row>) {
-        let series = embedded::<Catalogue>(path, SERIES_KEY).unwrap().series;
-        let bounds = embedded::<BoundsList>(path, BOUNDS_KEY).unwrap().bounds;
-        let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        let file = File::open(path).unwrap();
+        let reader = SerializedFileReader::new(file.try_clone().unwrap()).unwrap();
+        let metadata = reader.metadata();
+        let series = embedded::<Catalogue>(metadata, &file, SERIES_KEY)
+            .unwrap()
+            .series;
+        let bounds = embedded::<BoundsList>(metadata, &file, BOUNDS_KEY)
+            .unwrap()
+            .bounds;
         let mut rows = Vec::new();
         for index in 0..reader.num_row_groups() {
             let group = reader.get_row_group(index).unwrap();

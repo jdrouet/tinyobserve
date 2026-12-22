@@ -1,7 +1,9 @@
 use std::io::Write;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 use tinyobserve_telemetry::{
-    AnyValue, Buckets, Histogram, KeyValue, Number, PointValue, Summary, Temporality,
+    Aggregation, AnyValue, Buckets, Histogram, KeyValue, Number, PointValue, Summary, Temporality,
 };
 
 use super::*;
@@ -62,7 +64,7 @@ fn flushed(dir: &TempDir) -> Vec<String> {
             let count = usize::try_from(entry.rows).unwrap();
             for row in &rows[first..first + count] {
                 assert_eq!(row.series, entry.id);
-                points.push(format!("{:?}", codec::decode_point(entry, row)));
+                points.push(format!("{:?}", codec::decode_point(entry, row).unwrap()));
             }
         }
         assert_eq!(
@@ -77,9 +79,10 @@ fn buffered(store: &ParquetMetricStore) -> Vec<String> {
     let inner = store.inner.lock().unwrap();
     let days = inner.days.values();
     days.flat_map(|day| {
-        day.rows
-            .iter()
-            .map(|row| format!("{:?}", codec::decode_point(&day.series[&row.series], row)))
+        day.rows.iter().map(|row| {
+            let series = &day.series[&row.series];
+            format!("{:?}", codec::decode_point(series, row).unwrap())
+        })
     })
     .collect()
 }
@@ -312,4 +315,291 @@ fn every_kind_round_trips() {
     assert_eq!(buffered(&store), debug(&points), "WAL replay");
     store.flush().unwrap();
     assert_eq!(flushed(&dir), debug(&points), "segment");
+}
+
+const SECOND: u64 = 1_000_000_000;
+
+/// The store's futures finish on their first poll.
+fn run<T>(future: impl Future<Output = T>) -> T {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("pending"),
+    }
+}
+
+fn query(name: &str, aggregation: Aggregation, start: u64, end: u64) -> MetricQuery {
+    MetricQuery {
+        name: name.into(),
+        start_unix_nano: start,
+        end_unix_nano: end,
+        step_nanos: (end - start).div_ceil(10),
+        attributes: vec![],
+        by: vec![],
+        aggregation,
+    }
+}
+
+fn aggregate(store: &ParquetMetricStore, query: &MetricQuery) -> String {
+    format!(
+        "{:?}",
+        run(MetricStore::aggregate(store, query.clone())).unwrap()
+    )
+}
+
+fn scanned(store: &ParquetMetricStore, start: u64, end: u64) -> Vec<String> {
+    debug(&store.scan_metrics(start, end).unwrap())
+}
+
+fn counter(time: u64, value: i64) -> Point {
+    let value = PointValue::Sum {
+        value: Number::Int(value),
+        monotonic: true,
+        temporality: Temporality::Cumulative,
+    };
+    point("c", time, value)
+}
+
+fn labelled(mut point: Point, host: &str) -> Point {
+    point.attributes = vec![KeyValue {
+        key: "host".into(),
+        value: Some(AnyValue::String(host.into())),
+    }];
+    point
+}
+
+/// Stores each Batch, flushing after those whose index is in `flushes`.
+fn stored(dir: &TempDir, batches: &[Vec<Point>], flushes: &[usize]) -> ParquetMetricStore {
+    let store = open(dir);
+    for (index, batch) in batches.iter().enumerate() {
+        store.append(batch.clone()).unwrap();
+        if flushes.contains(&index) {
+            store.flush().unwrap();
+        }
+    }
+    store
+}
+
+/// Three days of gauges, counters and histograms, with times repeated between Batches.
+fn batches() -> Vec<Vec<Point>> {
+    let mut batches = vec![every_kind()];
+    for batch in 0..6u32 {
+        let mut points = Vec::new();
+        for i in 0..40u32 {
+            let time = NANOS_PER_DAY - 200 * SECOND
+                + u64::from(batch / 2 * 40 + i) * 3 * SECOND
+                + u64::from(batch / 4) * NANOS_PER_DAY;
+            for host in ["a", "b", "c"] {
+                let double = f64::from(batch * 100 + i) * 0.1;
+                let gauge = point("d", time, PointValue::Gauge(Number::Double(double)));
+                points.push(labelled(gauge, host));
+                points.push(labelled(counter(time, i64::from(batch * 50 + i)), host));
+                let histogram = PointValue::Histogram {
+                    histogram: Histogram {
+                        count: u64::from(batch * 100 + 2 * i),
+                        sum: Some(double),
+                        min: None,
+                        max: None,
+                        buckets: Buckets::new(
+                            "h",
+                            vec![u64::from(batch * 100 + i), u64::from(i)],
+                            vec![1.0],
+                        )
+                        .unwrap(),
+                    },
+                    temporality: Temporality::Cumulative,
+                };
+                points.push(labelled(point("h", time, histogram), host));
+            }
+        }
+        batches.push(points);
+    }
+    batches
+}
+
+fn answers(store: &ParquetMetricStore) -> Vec<String> {
+    let end = 2 * NANOS_PER_DAY + 200 * SECOND;
+    let mut answers = Vec::new();
+    for (start, end) in [
+        (0, end),
+        (NANOS_PER_DAY - 50 * SECOND, NANOS_PER_DAY + 50 * SECOND),
+        (NANOS_PER_DAY, end),
+    ] {
+        for (name, aggregation) in [
+            ("d", Aggregation::Sum),
+            ("d", Aggregation::Avg),
+            ("c", Aggregation::Rate),
+            ("h", Aggregation::P50),
+        ] {
+            let mut query = query(name, aggregation, start, end);
+            answers.push(aggregate(store, &query));
+            query.by = vec!["host".into()];
+            answers.push(aggregate(store, &query));
+        }
+        answers.extend(scanned(store, start, end));
+        for limit in [3, 100] {
+            answers.push(format!(
+                "{:?}",
+                run(store.names(start, end, limit)).unwrap()
+            ));
+        }
+    }
+    answers
+}
+
+#[test]
+fn buffer_segments_and_a_mix_answer_alike() {
+    let batches = batches();
+    let dirs = [temp_dir("buffer"), temp_dir("segments"), temp_dir("mix")];
+    let buffer = answers(&stored(&dirs[0], &batches, &[]));
+    let segments = answers(&stored(&dirs[1], &batches, &[0, 1, 2, 3, 4, 5, 6]));
+    let mix = answers(&stored(&dirs[2], &batches, &[1, 4]));
+    let extensions = |dir| -> HashSet<String> {
+        let names = files(dir).into_iter();
+        names
+            .filter_map(|name| Some(name.rsplit_once('.')?.1.to_string()))
+            .collect()
+    };
+    assert_eq!(extensions(&dirs[0]), HashSet::from(["wal".to_string()]));
+    assert_eq!(extensions(&dirs[1]), HashSet::from(["parquet".to_string()]));
+    assert!(buffer.iter().any(|answer| answer.contains("Some(")));
+    assert_eq!(segments, buffer);
+    assert_eq!(mix, buffer);
+}
+
+#[test]
+fn ties_keep_their_rule_across_a_flush() {
+    let start = 100 * SECOND;
+    let result = |name: &str, batches: &[Vec<Point>], flushes: &[usize], q: &MetricQuery| {
+        aggregate(&stored(&temp_dir(name), batches, flushes), q)
+    };
+
+    // In range the first stored Point wins.
+    let q = query("g", Aggregation::Sum, start, 200 * SECOND);
+    let both = [vec![gauge(start, 1)], vec![gauge(start, 2)]];
+    let first = result("tie_first", &both[..1], &[], &q);
+    assert_ne!(first, result("tie_second", &both[1..], &[], &q));
+    for (name, flushes) in [("tie_mix", &[0][..]), ("tie_two", &[0, 1])] {
+        assert_eq!(result(name, &both, flushes, &q), first);
+    }
+
+    // Before the range the last stored Point is the reference.
+    let q = query("c", Aggregation::Rate, start, 200 * SECOND);
+    let batches = |values: &[i64]| -> Vec<Vec<Point>> {
+        let before = values.iter().map(|&v| vec![counter(90 * SECOND, v)]);
+        before.chain([vec![counter(start, 30)]]).collect()
+    };
+    let last = result("base_last", &batches(&[20]), &[], &q);
+    assert_ne!(last, result("base_first", &batches(&[10]), &[], &q));
+    for (name, flushes) in [("base_mix", &[0][..]), ("base_two", &[0, 1, 2])] {
+        assert_eq!(result(name, &batches(&[10, 20]), flushes, &q), last);
+    }
+}
+
+#[test]
+fn baseline_comes_from_an_earlier_day_or_segment() {
+    let q = query(
+        "c",
+        Aggregation::Rate,
+        NANOS_PER_DAY + 100 * SECOND,
+        NANOS_PER_DAY + 200 * SECOND,
+    );
+    let range = vec![counter(q.start_unix_nano, 30)];
+    let without = aggregate(
+        &stored(&temp_dir("no_base"), std::slice::from_ref(&range), &[0]),
+        &q,
+    );
+    for (name, time) in [
+        ("base_day", NANOS_PER_DAY - SECOND),
+        ("base_segment", NANOS_PER_DAY + SECOND),
+    ] {
+        let batches = [vec![counter(time, 10)], range.clone()];
+        let dir = temp_dir(name);
+        let got = aggregate(&stored(&dir, &batches, &[0, 1]), &q);
+        assert_eq!(files(&dir).len(), 2);
+        assert_ne!(got, without, "{name}");
+        let buffer_dir = temp_dir(&format!("{name}_buffer"));
+        let buffered = stored(&buffer_dir, &batches, &[]);
+        assert_eq!(got, aggregate(&buffered, &q), "{name}");
+    }
+}
+
+#[test]
+fn ranges_across_pages_and_row_groups_match_a_naive_filter() {
+    let mut points: Vec<Point> = Vec::new();
+    for time in 0..100 {
+        for host in ["a", "b", "c"] {
+            points.push(labelled(gauge(time * SECOND, 1), host));
+            // Flagged points carry no value, so the baseline search walks past them.
+            let mut count = labelled(counter(time * SECOND, 5 * time.cast_signed()), host);
+            count.flags = u32::from((20..70).contains(&time));
+            points.push(count);
+        }
+    }
+    let dirs = [temp_dir("pages"), temp_dir("pages_buffer")];
+    let paged = open(&dirs[0]);
+    {
+        let mut inner = paged.inner.lock().unwrap();
+        inner.page_rows = 4;
+        inner.group_rows = 10;
+    }
+    paged.append(points.clone()).unwrap();
+    paged.flush().unwrap();
+    let buffer = stored(&dirs[1], std::slice::from_ref(&points), &[]);
+
+    let id = |p: &Point| {
+        codec::encode_point(p, &codec::encode_sorted(&p.resource_attributes))
+            .0
+            .series
+    };
+    for (start, end) in [(0, 100), (3, 4), (17, 61), (70, 71), (99, 200), (200, 300)] {
+        let (start, end) = (start * SECOND, end * SECOND);
+        let mut naive: Vec<&Point> = points
+            .iter()
+            .filter(|p| (start..end).contains(&p.time_unix_nano))
+            .collect();
+        naive.sort_by_key(|p| (p.time_unix_nano, id(p)));
+        let naive: Vec<String> = naive.iter().map(|p| format!("{p:?}")).collect();
+        assert_eq!(scanned(&paged, start, end), naive, "{start}..{end}");
+        for (name, aggregation) in [("g", Aggregation::Sum), ("c", Aggregation::Rate)] {
+            let mut q = query(name, aggregation, start, end);
+            q.by = vec!["host".into()];
+            assert_eq!(aggregate(&paged, &q), aggregate(&buffer, &q), "{q:?}");
+        }
+    }
+}
+
+#[test]
+fn filters_group_and_cap_rows() {
+    let dir = temp_dir("filters");
+    let batch = vec![
+        labelled(gauge(1, 1), "a"),
+        labelled(gauge(1, 10), "b"),
+        labelled(gauge(2, 2), "a"),
+    ];
+    let store = stored(&dir, &[batch], &[0]);
+    let mut q = query("g", Aggregation::Sum, 0, 100);
+    q.step_nanos = 100;
+    q.by = vec!["host".into()];
+    let groups = |q: &MetricQuery| -> Vec<(Option<AnyValue>, Option<f64>)> {
+        let result = run(MetricStore::aggregate(&store, q.clone())).unwrap();
+        result
+            .groups
+            .into_iter()
+            .map(|g| (g.labels[0].1.clone(), g.values[0]))
+            .collect()
+    };
+    let host = |h: &str| Some(AnyValue::String(h.into()));
+    let mut all = groups(&q);
+    all.sort_by_key(|(label, _)| format!("{label:?}"));
+    assert_eq!(all, [(host("a"), Some(3.0)), (host("b"), Some(10.0))]);
+    q.attributes = vec![("host".into(), AnyValue::String("a".into()))];
+    assert_eq!(groups(&q), [(host("a"), Some(3.0))]);
+
+    store.inner.lock().unwrap().max_rows = 2;
+    assert_eq!(groups(&q).len(), 1, "two matching rows are within the cap");
+    store.inner.lock().unwrap().max_rows = 1;
+    assert!(matches!(
+        run(MetricStore::aggregate(&store, q)),
+        Err(QueryError::InvalidQuery(message)) if message.starts_with("query reads too many")
+    ));
 }

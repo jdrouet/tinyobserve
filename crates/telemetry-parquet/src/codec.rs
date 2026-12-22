@@ -1,7 +1,12 @@
 //! The private prost types of the WAL and the segment footer blobs (ADR 0003).
 
 use prost::Message;
-use tinyobserve_telemetry::{AnyValue, KeyValue, Number, Point, PointValue, Temporality};
+use tinyobserve_telemetry::{
+    self as telemetry, AnyValue, KeyValue, MetricKind, Number, Point, PointValue, QueryError,
+    Temporality,
+};
+
+use crate::Error;
 
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct WireKeyValue {
@@ -194,7 +199,7 @@ fn key_value_to_wire(kv: &KeyValue) -> WireKeyValue {
 }
 
 /// Sorted by key, so the order a client sent attributes in does not split a Series.
-fn encode_sorted(attributes: &[KeyValue]) -> Vec<u8> {
+pub(crate) fn encode_sorted(attributes: &[KeyValue]) -> Vec<u8> {
     let mut sorted: Vec<&KeyValue> = attributes.iter().collect();
     sorted.sort_by(|a, b| a.key.cmp(&b.key));
     KeyValueList {
@@ -263,11 +268,10 @@ fn number(number: Number) -> Value {
     }
 }
 
-pub(crate) fn encode_point(point: &Point) -> (Series, Row) {
-    let resource = encode_sorted(&point.resource_attributes);
+/// The row of a Point and its encoded attributes. `resource` is `encode_sorted` of its resource.
+pub(crate) fn encode_point(point: &Point, resource: &[u8]) -> (Row, Vec<u8>) {
     let attributes = encode_sorted(&point.attributes);
-    let id = series_id(point, &resource, &attributes);
-    let (kind, monotonic, temporality) = series_parts(&point.value);
+    let id = series_id(point, resource, &attributes);
     let mut bounds = None;
     let value = match &point.value {
         PointValue::Gauge(n) | PointValue::Sum { value: n, .. } => number(*n),
@@ -307,18 +311,6 @@ pub(crate) fn encode_point(point: &Point) -> (Series, Row) {
             .encode_to_vec(),
         ),
     };
-    let series = Series {
-        id,
-        name: point.name.to_string(),
-        unit: point.unit.to_string(),
-        kind: kind.into(),
-        monotonic,
-        temporality: temporality.into(),
-        resource,
-        attributes,
-        first_row: 0,
-        rows: 0,
-    };
     let row = Row {
         series: id,
         time: point.time_unix_nano,
@@ -327,7 +319,23 @@ pub(crate) fn encode_point(point: &Point) -> (Series, Row) {
         bounds,
         value: Some(value),
     };
-    (series, row)
+    (row, attributes)
+}
+
+pub(crate) fn new_series(point: &Point, id: i64, resource: &[u8], attributes: Vec<u8>) -> Series {
+    let (kind, monotonic, temporality) = series_parts(&point.value);
+    Series {
+        id,
+        name: point.name.to_string(),
+        unit: point.unit.to_string(),
+        kind: kind.into(),
+        monotonic,
+        temporality: temporality.into(),
+        resource: resource.to_vec(),
+        attributes,
+        first_row: 0,
+        rows: 0,
+    }
 }
 
 /// `YYYY-MM-DD` of a day counted from the Unix epoch.
@@ -349,61 +357,79 @@ pub(crate) fn day_name(days_since_epoch: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-#[cfg(test)]
-pub(crate) fn decode_point(series: &Series, row: &Row) -> Point {
-    use tinyobserve_telemetry as telemetry;
+fn any_from_wire(value: WireAnyValue) -> AnyValue {
+    use any_value::Value;
+    match value.value {
+        None => AnyValue::Empty,
+        Some(Value::String(v)) => AnyValue::String(v),
+        Some(Value::Bool(v)) => AnyValue::Bool(v),
+        Some(Value::Int(v)) => AnyValue::Int(v),
+        Some(Value::Double(v)) => AnyValue::Double(v),
+        Some(Value::Array(v)) => AnyValue::Array(v.values.into_iter().map(any_from_wire).collect()),
+        Some(Value::Kvlist(v)) => {
+            AnyValue::KeyValueList(v.values.into_iter().map(key_value_from_wire).collect())
+        }
+        Some(Value::Bytes(v)) => AnyValue::Bytes(v),
+    }
+}
 
-    fn any(value: WireAnyValue) -> AnyValue {
-        use any_value::Value;
-        match value.value {
-            None => AnyValue::Empty,
-            Some(Value::String(v)) => AnyValue::String(v),
-            Some(Value::Bool(v)) => AnyValue::Bool(v),
-            Some(Value::Int(v)) => AnyValue::Int(v),
-            Some(Value::Double(v)) => AnyValue::Double(v),
-            Some(Value::Array(v)) => AnyValue::Array(v.values.into_iter().map(any).collect()),
-            Some(Value::Kvlist(v)) => {
-                AnyValue::KeyValueList(v.values.into_iter().map(kv).collect())
-            }
-            Some(Value::Bytes(v)) => AnyValue::Bytes(v),
-        }
+fn key_value_from_wire(kv: WireKeyValue) -> KeyValue {
+    KeyValue {
+        key: kv.key,
+        value: kv.value.map(any_from_wire),
     }
-    fn kv(kv: WireKeyValue) -> KeyValue {
-        KeyValue {
-            key: kv.key,
-            value: kv.value.map(any),
-        }
-    }
-    let attributes = |blob: &[u8]| -> Vec<KeyValue> {
-        let list = KeyValueList::decode(blob).unwrap();
-        list.values.into_iter().map(kv).collect()
-    };
+}
+
+pub(crate) fn decode_attributes(blob: &[u8]) -> Result<Vec<KeyValue>, Error> {
+    let list = KeyValueList::decode(blob)?;
+    Ok(list.values.into_iter().map(key_value_from_wire).collect())
+}
+
+pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
     let temporality = match series.temporality {
         0 => Temporality::Unspecified,
         1 => Temporality::Delta,
         2 => Temporality::Cumulative,
-        other => panic!("temporality {other}"),
+        _ => return Err(Error::Corrupt("temporality")),
     };
-    let number = || match row.value {
-        Some(Value::Int(v)) => Number::Int(v),
-        Some(Value::Double(v)) => Number::Double(v),
-        _ => panic!("not a number"),
-    };
-    let blob = || match &row.value {
-        Some(Value::Blob(blob)) => blob.as_slice(),
-        _ => panic!("not a blob"),
-    };
-    let value = match series.kind {
-        1 => PointValue::Gauge(number()),
-        2 => PointValue::Sum {
-            value: number(),
+    Ok(match series.kind {
+        1 => MetricKind::Gauge,
+        2 => MetricKind::Sum {
             monotonic: series.monotonic,
             temporality,
         },
-        3 => {
-            let mut histogram = Histogram::decode(blob()).unwrap();
+        3 => MetricKind::Histogram { temporality },
+        4 => MetricKind::Summary,
+        _ => return Err(Error::Corrupt("kind")),
+    })
+}
+
+pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<PointValue, Error> {
+    // The SQLite adapter stores any NaN as NULL, so it reads back the canonical one.
+    let number = || match row.value {
+        Some(Value::Int(v)) => Ok(Number::Int(v)),
+        Some(Value::Double(v)) if v.is_nan() => Ok(Number::Double(f64::NAN)),
+        Some(Value::Double(v)) => Ok(Number::Double(v)),
+        _ => Err(Error::Corrupt("value")),
+    };
+    let blob = || match &row.value {
+        Some(Value::Blob(blob)) => Ok(blob.as_slice()),
+        _ => Err(Error::Corrupt("value")),
+    };
+    Ok(match kind {
+        MetricKind::Gauge => PointValue::Gauge(number()?),
+        MetricKind::Sum {
+            monotonic,
+            temporality,
+        } => PointValue::Sum {
+            value: number()?,
+            monotonic,
+            temporality,
+        },
+        MetricKind::Histogram { temporality } => {
+            let mut histogram = Histogram::decode(blob()?)?;
             if let Some(bounds) = &row.bounds {
-                histogram.merge(bounds.as_slice()).unwrap();
+                histogram.merge(bounds.as_slice())?;
             }
             PointValue::Histogram {
                 histogram: telemetry::Histogram {
@@ -412,17 +438,17 @@ pub(crate) fn decode_point(series: &Series, row: &Row) -> Point {
                     min: histogram.min,
                     max: histogram.max,
                     buckets: telemetry::Buckets::new(
-                        &series.name,
+                        name,
                         histogram.bucket_counts,
                         histogram.explicit_bounds,
                     )
-                    .unwrap(),
+                    .map_err(QueryError::from)?,
                 },
                 temporality,
             }
         }
-        4 => {
-            let summary = Summary::decode(blob()).unwrap();
+        MetricKind::Summary => {
+            let summary = Summary::decode(blob()?)?;
             PointValue::Summary(telemetry::Summary {
                 count: summary.count,
                 sum: summary.sum,
@@ -433,18 +459,20 @@ pub(crate) fn decode_point(series: &Series, row: &Row) -> Point {
                     .collect(),
             })
         }
-        other => panic!("kind {other}"),
-    };
-    Point {
+    })
+}
+
+pub(crate) fn decode_point(series: &Series, row: &Row) -> Result<Point, Error> {
+    Ok(Point {
         name: series.name.as_str().into(),
         unit: series.unit.as_str().into(),
-        resource_attributes: attributes(&series.resource).into(),
-        attributes: attributes(&series.attributes),
+        resource_attributes: decode_attributes(&series.resource)?.into(),
+        attributes: decode_attributes(&series.attributes)?,
         start_time_unix_nano: row.start_time,
         time_unix_nano: row.time,
         flags: row.flags,
-        value,
-    }
+        value: decode_value(&series.name, metric_kind(series)?, row)?,
+    })
 }
 
 #[cfg(test)]

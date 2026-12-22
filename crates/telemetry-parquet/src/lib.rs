@@ -2,6 +2,7 @@
 //! appends, `D.N.seg.parquet` holds flushed WAL `N`, `D.parquet` is a compacted day.
 
 mod codec;
+mod read;
 mod segment;
 #[cfg(test)]
 mod tests;
@@ -9,21 +10,26 @@ mod wal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use prost::Message;
-use tinyobserve_telemetry::Point;
+use tinyobserve_telemetry::{
+    self as telemetry, KeyValue, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags,
+    Point, QueryError,
+};
 
-use codec::{Keys, Record, Row, Series};
+use codec::{Record, Row, Series};
 use segment::SegmentWriter;
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
 const FLUSH_BYTES: usize = 16 * 1024 * 1024;
 const SEGMENT_PAGE_ROWS: usize = 1024;
+const SEGMENT_GROUP_ROWS: usize = 128 * 1024;
 
-/// Why the store could not open, append or flush.
+/// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// A file operation failed.
@@ -32,6 +38,9 @@ pub enum Error {
     /// A Parquet file could not be written or read.
     #[error(transparent)]
     Parquet(#[from] parquet::errors::ParquetError),
+    /// The query is invalid or the stored data cannot answer it.
+    #[error(transparent)]
+    Query(#[from] QueryError),
     /// A stored message did not decode.
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
@@ -84,12 +93,24 @@ struct Inner {
     dir: PathBuf,
     days: BTreeMap<String, Day>,
     flush_bytes: usize,
+    page_rows: usize,
+    group_rows: usize,
+    max_rows: usize,
     failed: bool,
 }
 
 /// The metric store. Calls block and are serialised.
 pub struct ParquetMetricStore {
     inner: Mutex<Inner>,
+}
+
+/// The day of `D.parquet` or `D.N.seg.parquet`, with `N` for a segment.
+fn parquet_file(name: &str) -> Option<(&str, Option<u64>)> {
+    match name.split('.').collect::<Vec<_>>()[..] {
+        [day, "parquet"] => Some((day, None)),
+        [day, n, "seg", "parquet"] => Some((day, Some(n.parse().ok()?))),
+        _ => None,
+    }
 }
 
 fn sync_dir(dir: &Path) -> Result<(), Error> {
@@ -110,31 +131,24 @@ impl ParquetMetricStore {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
-            let parts: Vec<&str> = name.split('.').collect();
-            let (day, segment) = match parts[..] {
-                [.., "tmp"] => {
-                    fs::remove_file(&path)?;
-                    continue;
+            if let Some((day, segment)) = parquet_file(name) {
+                let keys = segment::batch_keys(&path)?;
+                let state = days.entry(day.to_string()).or_default();
+                state.keys.extend(keys);
+                if let Some(n) = segment {
+                    state.next = state.next.max(n + 1);
+                    segments.insert((day.to_string(), n));
                 }
+                continue;
+            }
+            match name.split('.').collect::<Vec<_>>()[..] {
+                [.., "tmp"] => fs::remove_file(&path)?,
                 [day, n, "wal"] => {
                     if let Ok(n) = n.parse::<u64>() {
                         wals.push((day.to_string(), n, path.clone()));
                     }
-                    continue;
                 }
-                [day, n, "seg", "parquet"] => match n.parse::<u64>() {
-                    Ok(n) => (day, Some(n)),
-                    Err(_) => continue,
-                },
-                [day, "parquet"] => (day, None),
-                _ => continue,
-            };
-            let keys = segment::embedded::<Keys>(&path, segment::BATCH_KEYS_KEY)?.keys;
-            let state = days.entry(day.to_string()).or_default();
-            state.keys.extend(keys);
-            if let Some(n) = segment {
-                state.next = state.next.max(n + 1);
-                segments.insert((day.to_string(), n));
+                _ => {}
             }
         }
         // A segment must be durably named before the WAL it replaces is deleted.
@@ -160,6 +174,9 @@ impl ParquetMetricStore {
                 dir,
                 days,
                 flush_bytes: FLUSH_BYTES,
+                page_rows: SEGMENT_PAGE_ROWS,
+                group_rows: SEGMENT_GROUP_ROWS,
+                max_rows: read::MAX_ROWS,
                 failed: false,
             }),
         })
@@ -176,6 +193,11 @@ impl ParquetMetricStore {
             let days: Vec<String> = inner.days.keys().cloned().collect();
             days.iter().try_for_each(|day| inner.flush_day(day))
         })
+    }
+
+    /// Every Point with a time in `start..end`, ordered by time, signed Series id and arrival.
+    pub fn scan_metrics(&self, start: u64, end: u64) -> Result<Vec<Point>, Error> {
+        read::scan(self, start..end)
     }
 
     fn write(&self, run: impl FnOnce(&mut Inner) -> Result<(), Error>) -> Result<(), Error> {
@@ -201,8 +223,25 @@ impl Inner {
         for (day, points) in by_day {
             let name = codec::day_name(day);
             let state = self.days.entry(name.clone()).or_default();
-            let (series, rows): (Vec<Series>, Vec<Row>) =
-                points.into_iter().map(codec::encode_point).unzip();
+            let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
+            let mut rows = Vec::with_capacity(points.len());
+            let mut new_series = Vec::new();
+            let mut added = HashSet::new();
+            for point in points {
+                let cached = match resource.take() {
+                    Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
+                    _ => (
+                        &point.resource_attributes,
+                        codec::encode_sorted(&point.resource_attributes),
+                    ),
+                };
+                let (row, attributes) = codec::encode_point(point, &cached.1);
+                if !state.series.contains_key(&row.series) && added.insert(row.series) {
+                    new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
+                }
+                rows.push(row);
+                resource = Some(cached);
+            }
             let mut record = Record {
                 points: rows,
                 ..Record::default()
@@ -212,11 +251,7 @@ impl Inner {
             if state.keys.contains(&record.key) {
                 continue;
             }
-            let mut added = HashSet::new();
-            record.series = series
-                .into_iter()
-                .filter(|s| !state.series.contains_key(&s.id) && added.insert(s.id))
-                .collect();
+            record.series = new_series;
             let wal = match &mut state.wal {
                 Some(wal) => wal,
                 none => {
@@ -246,8 +281,7 @@ impl Inner {
         if day.rows.is_empty() {
             return Ok(());
         }
-        let series = std::mem::take(&mut day.series);
-        let mut rows = std::mem::take(&mut day.rows);
+        let Day { series, rows, .. } = day;
         // Stable, so equal keys keep their arrival order.
         rows.sort_by(|a, b| {
             (&series[&a.series].name, a.series, a.time).cmp(&(
@@ -258,15 +292,18 @@ impl Inner {
         });
         let path = self.dir.join(format!("{name}.{}.seg.parquet", day.next));
         let tmp = path.with_extension("parquet.tmp");
-        let mut writer = SegmentWriter::create(&tmp, SEGMENT_PAGE_ROWS)?;
-        for row in rows {
+        let mut writer = SegmentWriter::create(&tmp, self.page_rows, self.group_rows)?;
+        for row in rows.iter() {
             let series = series
                 .get(&row.series)
                 .ok_or(Error::Corrupt("row without a Series"))?;
-            writer.push(series, row)?;
+            writer.push(series, row.clone())?;
         }
         writer.finish(&day.buffered_keys)?.sync_all()?;
         fs::rename(&tmp, &path)?;
+        // Readers now find the segment, so the buffer must not hold the same rows.
+        day.series.clear();
+        day.rows = Vec::new();
         sync_dir(&self.dir)?;
         let wal = self.dir.join(format!("{name}.{}.wal", day.next));
         day.next += 1;
@@ -275,5 +312,55 @@ impl Inner {
         day.bytes = 0;
         fs::remove_file(wal)?;
         Ok(())
+    }
+}
+
+fn query_error(err: Error) -> QueryError {
+    match err {
+        Error::Query(err) => err,
+        Error::Refused => QueryError::StorageUnavailable,
+        err => QueryError::ReadFailed(err.into()),
+    }
+}
+
+/// The futures do their blocking work when polled.
+impl MetricStore for ParquetMetricStore {
+    async fn append(&self, points: Vec<Point>) -> Result<(), telemetry::Error> {
+        Self::append(self, points).map_err(|err| match err {
+            Error::Refused => telemetry::Error::StorageUnavailable,
+            err => telemetry::Error::WriteFailed(err.into()),
+        })
+    }
+
+    async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
+        read::aggregate(self, &query).map_err(query_error)
+    }
+
+    async fn names(
+        &self,
+        start_unix_nano: u64,
+        end_unix_nano: u64,
+        limit: usize,
+    ) -> Result<Vec<MetricName>, QueryError> {
+        read::names(
+            self,
+            Range {
+                start: start_unix_nano,
+                end: end_unix_nano,
+            },
+            limit,
+        )
+        .map_err(query_error)
+    }
+
+    async fn tags(
+        &self,
+        _name: String,
+        _start_unix_nano: u64,
+        _end_unix_nano: u64,
+    ) -> Result<MetricTags, QueryError> {
+        Err(QueryError::ReadFailed(
+            "the parquet metric store does not list tags".into(),
+        ))
     }
 }
