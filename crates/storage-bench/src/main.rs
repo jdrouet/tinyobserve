@@ -26,7 +26,8 @@ const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|trace
                      [--warmup N]\n       tinyobserve-storage-bench --scenario verify --db DIR \
                      --against DIR --data DIR|--from DIR --day DATE [--metric NAME]\n       \
                      tinyobserve-storage-bench --scenario replay --from DIR --day DATE \
-                     --batch-points N --db DIR --commit SHA [--engine sqlite|parquet]\n       \
+                     --batch-points N --db DIR --commit SHA [--engine sqlite|parquet] \
+                     [--merge-every N]\n       \
                      on a replayed store, --day DATE [--metric NAME] replaces --data DIR";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
                 }
                 replayed.batch_points = Some(given);
             }
+            #[cfg(feature = "parquet")]
+            "--merge-every" => {
+                let given = number(&flag, &next_value(&mut args, &flag)?)?;
+                if given == 0 {
+                    return Err("--merge-every must be at least 1".into());
+                }
+                replayed.merge_every = Some(given);
+            }
             "--scenario" => scenario = Some(next_value(&mut args, &flag)?),
             "--data" => data = Some(PathBuf::from(next_value(&mut args, &flag)?)),
             "--db" => db = Some(PathBuf::from(next_value(&mut args, &flag)?)),
@@ -205,7 +214,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         (runs, warmup) = (Some(1), 0);
     }
     #[cfg(feature = "parquet")]
-    replayed.check(&scenario, store, data.is_some(), runs)?;
+    replayed.check(&scenario, store, engine, data.is_some(), runs)?;
     #[cfg(feature = "parquet")]
     let dayed = replayed.day.is_some();
     #[cfg(not(feature = "parquet"))]
@@ -742,15 +751,15 @@ fn run(
         return Ok(());
     }
     #[cfg(feature = "parquet")]
-    let mut batches = None;
+    let mut added = Vec::new();
     let measured = match opts.scenario.as_str() {
         #[cfg(feature = "parquet")]
         "compact" => compact(&opts.db)?,
         #[cfg(feature = "parquet")]
         "replay" => {
-            let (measured, count) =
-                runtime.block_on(replay::replay(&opts.replayed, opts.engine, &opts.db))?;
-            batches = Some(count);
+            let (measured, fields) =
+                replay::replay(&runtime, &opts.replayed, opts.engine, &opts.db)?;
+            added = fields;
             measured
         }
         _ => match &opts.data {
@@ -770,9 +779,8 @@ fn run(
         measured.append_max,
     );
     #[cfg(feature = "parquet")]
-    if let Some(batches) = batches {
-        report["batches"] = batches.into();
-        report["batch_points"] = opts.replayed.batch_points.into();
+    for (field, value) in added {
+        report[field] = value;
     }
     writeln!(stdout, "{report}")?;
     Ok(())

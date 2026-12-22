@@ -1,10 +1,15 @@
 //! `replay`: one day of a `SQLite` store appended again, into a new store of either engine.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
 use tinyobserve_telemetry::Point;
+use tinyobserve_telemetry_parquet::ParquetMetricStore;
 use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteStore};
+use tokio::runtime::Runtime;
 
 use crate::{
     Backend, Batch, Call, Engine, Failure, Measured, NANOS, Store, claim, metric_query, nanos,
@@ -12,6 +17,8 @@ use crate::{
 
 pub(crate) const DAY_SECONDS: u64 = 86_400;
 pub(crate) const WINDOW_SECONDS: u64 = 300;
+/// How long the merge thread waits between two looks at the store.
+const MERGE_PAUSE: Duration = Duration::from_millis(50);
 
 /// A UTC day, as `SQLite` names its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +99,7 @@ pub(crate) struct Args {
     pub(crate) day: Option<Day>,
     pub(crate) metric: Option<String>,
     pub(crate) batch_points: Option<usize>,
+    pub(crate) merge_every: Option<usize>,
 }
 
 impl Args {
@@ -99,6 +107,7 @@ impl Args {
         &self,
         scenario: &str,
         store: Store,
+        engine: Engine,
         data: bool,
         runs: Option<usize>,
     ) -> Result<(), String> {
@@ -126,6 +135,9 @@ impl Args {
         }
         if self.batch_points.is_some() && !replaying {
             return Err("only replay takes --batch-points".into());
+        }
+        if self.merge_every.is_some() && !(replaying && engine == Engine::Parquet) {
+            return Err("--merge-every goes with replay --engine parquet".into());
         }
         let queried = ["p95-by-service", "rate", "verify"].contains(&scenario);
         if self.metric.is_some() && !(queried && self.day.is_some()) {
@@ -205,37 +217,96 @@ impl Appended {
     }
 }
 
-/// Appends the day to a new store in `db/run-1`, returning the timings and the number of Batches.
-pub(crate) async fn replay(
-    args: &Args,
-    engine: Engine,
-    db: &Path,
-) -> Result<(Measured, u64), Failure> {
-    let (Some(from), Some(day), Some(limit)) = (&args.from, &args.day, args.batch_points) else {
-        unreachable!("replay is parsed with all three")
-    };
-    day.check_source(from)?;
-    let failed =
-        |e: tinyobserve_telemetry_sqlite::Error| Failure::Io(format!("{}: {e}", from.display()));
-    let source = SqliteStore::open(from).map_err(failed)?;
-    let dir = claim(db, 1)?.remove(0);
-    let backend = Backend::open(engine, &dir, STATEMENT_DEADLINE)?;
+/// What the daytime merges of a replay added up to.
+#[derive(Default)]
+struct Merges {
+    count: usize,
+    spent: Duration,
+    longest: Duration,
+}
+
+/// Merges days of `every` segments until the sender of `appending` is dropped.
+fn merge_while(
+    store: &ParquetMetricStore,
+    every: usize,
+    appending: &mpsc::Receiver<()>,
+) -> Result<Merges, Failure> {
+    let mut merges = Merges::default();
+    while appending.recv_timeout(MERGE_PAUSE) == Err(mpsc::RecvTimeoutError::Timeout) {
+        let started = Instant::now();
+        let count = store
+            .merge_segments(every)
+            .map_err(|e| Failure::Io(format!("replay: merge: {e}")))?;
+        if count > 0 {
+            let taken = started.elapsed();
+            merges.count += count;
+            merges.spent += taken;
+            merges.longest = merges.longest.max(taken);
+        }
+    }
+    Ok(merges)
+}
+
+/// Appends every Point of the day in `source`, read one window at a time.
+async fn append_day(
+    source: &SqliteStore,
+    day: &Day,
+    limit: usize,
+    backend: &Backend,
+) -> Result<Appended, Failure> {
     let mut batcher = Batcher::new(limit);
     let mut appended = Appended::default();
     for window in 0..DAY_SECONDS / WINDOW_SECONDS {
         let low = (day.start + window * WINDOW_SECONDS) * NANOS;
         let points = source
             .scan_metrics(low..low + WINDOW_SECONDS * NANOS)
-            .map_err(failed)?;
+            .map_err(|e| Failure::Io(format!("replay: read the source: {e}")))?;
         for point in points {
             if let Some(batch) = batcher.push(point) {
-                appended.append(&backend, batch).await?;
+                appended.append(backend, batch).await?;
             }
         }
     }
     for batch in batcher.finish() {
-        appended.append(&backend, batch).await?;
+        appended.append(backend, batch).await?;
     }
+    Ok(appended)
+}
+
+/// The fields a replay adds to the report.
+type Added = Vec<(&'static str, serde_json::Value)>;
+
+/// Appends the day to a new store in `db/run-1`.
+pub(crate) fn replay(
+    runtime: &Runtime,
+    args: &Args,
+    engine: Engine,
+    db: &Path,
+) -> Result<(Measured, Added), Failure> {
+    let (Some(from), Some(day), Some(limit)) = (&args.from, &args.day, args.batch_points) else {
+        unreachable!("replay is parsed with all three")
+    };
+    day.check_source(from)?;
+    let source =
+        SqliteStore::open(from).map_err(|e| Failure::Io(format!("{}: {e}", from.display())))?;
+    let dir = claim(db, 1)?.remove(0);
+    let backend = Backend::open(engine, &dir, STATEMENT_DEADLINE)?;
+    let append = || runtime.block_on(append_day(&source, day, limit, &backend));
+    let (appended, merges) = match (&backend, args.merge_every) {
+        (Backend::Parquet(store), Some(every)) => thread::scope(|scope| {
+            let (appending, stopped) = mpsc::channel();
+            let running = scope.spawn(move || merge_while(store, every, &stopped));
+            let appended = append();
+            drop(appending);
+            let merges = running
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            // A failed merge can be why an append was refused.
+            let merges = merges?;
+            Ok::<_, Failure>((appended?, Some(merges)))
+        })?,
+        _ => (append()?, None),
+    };
     if appended.points == 0 {
         return Err(Failure::Io(format!("{} holds no Points", from.display())));
     }
@@ -249,7 +320,19 @@ pub(crate) async fn replay(
         items: appended.points,
         append_max: Some(nanos(appended.slowest)?),
     };
-    Ok((measured, appended.batches))
+    let mut fields = vec![
+        ("batches", json!(appended.batches)),
+        ("batch_points", json!(limit)),
+    ];
+    if let Some(merges) = merges {
+        fields.extend([
+            ("merge_every", json!(args.merge_every)),
+            ("merges", json!(merges.count)),
+            ("merge_total_ns", json!(nanos(merges.spent)?)),
+            ("merge_max_ns", json!(nanos(merges.longest)?)),
+        ]);
+    }
+    Ok((measured, fields))
 }
 
 #[cfg(test)]

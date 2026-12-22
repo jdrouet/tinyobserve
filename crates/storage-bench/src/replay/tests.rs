@@ -2,7 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::thread;
 
-use tinyobserve_telemetry::{AnyValue, KeyValue, MetricStore, Number, Point, PointValue};
+use tinyobserve_telemetry::{
+    AnyValue, Buckets, Histogram, KeyValue, MetricStore, Number, Point, PointValue, Temporality,
+};
 use tinyobserve_telemetry_parquet::ParquetMetricStore;
 use tinyobserve_telemetry_sqlite::{SqliteLogStore, SqliteStore};
 
@@ -50,6 +52,10 @@ fn source(dir: &Path) {
             point("secret.other", "b", 86_399_000, 7),
         ],
     ];
+    write(dir, batches);
+}
+
+fn write(dir: &Path, batches: impl IntoIterator<Item = Vec<Point>>) {
     let store = SqliteLogStore::start(dir).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .build()
@@ -154,6 +160,65 @@ fn a_replayed_day_is_the_same_in_both_engines() {
     );
 }
 
+/// Histograms of so many buckets that a few hundred of them fill the write buffer several times.
+/// The merge thread needs the appends to outlast its pause, which hundreds of fsyncs do.
+#[test]
+fn a_replay_that_merges_stores_the_same_points() {
+    let dir =
+        TempDir(std::env::temp_dir().join(format!("storage-bench-{}-merge", std::process::id())));
+    let _ = fs::remove_dir_all(&dir.0);
+    let path = |name: &str| dir.0.join(name).to_str().unwrap().to_string();
+    let buckets = 20_000_u32;
+    let bounds: Vec<f64> = (1..buckets).map(f64::from).collect();
+    let points: Vec<Point> = (0..400_u32)
+        .map(|second| {
+            let mut point = point("big", "a", u64::from(second) * 1_000, 0);
+            point.value = PointValue::Histogram {
+                histogram: Histogram {
+                    count: u64::from(buckets),
+                    sum: Some(f64::from(second)),
+                    min: None,
+                    max: None,
+                    buckets: Buckets::new("big", vec![1; buckets as usize], bounds.clone())
+                        .unwrap(),
+                },
+                temporality: Temporality::Delta,
+            };
+            point
+        })
+        .collect();
+    write(&dir.0.join("source"), points.chunks(100).map(<[_]>::to_vec));
+
+    let from = path("source");
+    let scan = |db: &str| {
+        let midnight = MIDNIGHT * NANOS;
+        ParquetMetricStore::open(Path::new(&format!("{db}/run-1")))
+            .unwrap()
+            .scan_metrics(midnight, midnight + DAY_SECONDS * NANOS)
+            .unwrap()
+    };
+    let replayed = |name: &str, extra: &[&str]| {
+        let db = path(name);
+        let mut list = words("--scenario replay --batch-points 1 --commit c --engine parquet");
+        list.extend(["--from", &from, "--day", "2026-12-10", "--db", &db]);
+        list.extend(extra);
+        (execute(&list).unwrap(), scan(&db))
+    };
+    let (plain, without) = replayed("plain", &[]);
+    let (merging, with) = replayed("merging", &["--merge-every", "1"]);
+    assert!(plain.get("merges").is_none());
+    assert_eq!(merging["merge_every"], 1);
+    assert!(merging["merges"].as_u64().unwrap() > 0, "{merging}");
+    assert!(merging["merge_max_ns"].as_u64() <= merging["merge_total_ns"].as_u64());
+    assert!(
+        dir.0
+            .join("merging/run-1/metrics/2026-12-10.parquet")
+            .is_file()
+    );
+    assert_eq!(without.len(), 400);
+    assert!(with == without, "the merged store holds other Points");
+}
+
 #[test]
 fn batches_keep_a_resource_and_second_together() {
     let mut rebuild = Batcher::new(3);
@@ -254,6 +319,21 @@ fn replayed_options_are_refused_where_they_do_not_apply() {
             "only replay takes --batch-points",
         ),
         (query, " --data d --metric m", "--metric goes with --day"),
+        (
+            replay,
+            " --batch-points 5 --merge-every 2",
+            "--merge-every goes with replay --engine parquet",
+        ),
+        (
+            replay,
+            " --batch-points 5 --engine parquet --merge-every 0",
+            "--merge-every must be at least 1",
+        ),
+        (
+            query,
+            " --data d --engine parquet --merge-every 2",
+            "--merge-every goes with replay --engine parquet",
+        ),
         (query, "", "--data is required"),
         (
             verify,
