@@ -33,6 +33,10 @@ const SCHEMA: &str = "message points {
 pub(crate) const SERIES_KEY: &str = "tinyobserve.series";
 pub(crate) const BOUNDS_KEY: &str = "tinyobserve.bounds";
 const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
+/// The highest segment number a compacted day holds.
+const THROUGH_KEY: &str = "tinyobserve.through";
+/// Estimated size of one row without its blob.
+const ROW_BYTES: usize = 40;
 
 /// The values of an optional column and one definition level per row.
 struct Optional<T> {
@@ -76,12 +80,20 @@ pub(crate) struct SegmentWriter {
     bounds: BoundsList,
     bounds_ids: HashMap<Vec<u8>, i32>,
     rows: u64,
-    /// Bounds the memory the writer holds, whatever the length of its input.
+    /// Estimated size of the row group being built.
+    bytes: usize,
+    /// Both bound the memory the writer holds, whatever the length of its input.
     group_rows: usize,
+    group_bytes: usize,
 }
 
 impl SegmentWriter {
-    pub(crate) fn create(path: &Path, page_rows: usize, group_rows: usize) -> Result<Self, Error> {
+    pub(crate) fn create(
+        path: &Path,
+        page_rows: usize,
+        group_rows: usize,
+        group_bytes: usize,
+    ) -> Result<Self, Error> {
         let mut properties = WriterProperties::builder()
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
             .set_data_page_row_count_limit(page_rows)
@@ -107,7 +119,9 @@ impl SegmentWriter {
             bounds: BoundsList::default(),
             bounds_ids: HashMap::new(),
             rows: 0,
+            bytes: 0,
             group_rows,
+            group_bytes,
         })
     }
 
@@ -140,6 +154,7 @@ impl SegmentWriter {
             Some(Value::Blob(v)) => blob = Some(ByteArray::from(v)),
             None => return Err(Error::Corrupt("row without a value")),
         }
+        self.bytes += ROW_BYTES + blob.as_ref().map_or(0, ByteArray::len);
         let columns = &mut self.columns;
         columns.series.push(row.series);
         columns.time.push(row.time.cast_signed());
@@ -150,7 +165,7 @@ impl SegmentWriter {
         columns.double_value.push(double);
         columns.blob.push(blob);
         self.rows += 1;
-        if columns.series.len() == self.group_rows {
+        if columns.series.len() == self.group_rows || self.bytes >= self.group_bytes {
             self.write_row_group()?;
         }
         Ok(())
@@ -158,6 +173,7 @@ impl SegmentWriter {
 
     fn write_row_group(&mut self) -> Result<(), Error> {
         let columns = std::mem::take(&mut self.columns);
+        self.bytes = 0;
         let mut group = self.file.next_row_group()?;
         let mut index = 0;
         while let Some(mut column) = group.next_column()? {
@@ -202,7 +218,7 @@ impl SegmentWriter {
     }
 
     /// Returns the file for the caller to sync.
-    pub(crate) fn finish(mut self, keys: &[u64]) -> Result<File, Error> {
+    pub(crate) fn finish(mut self, keys: &[u64], through: Option<u64>) -> Result<File, Error> {
         if !self.columns.series.is_empty() {
             self.write_row_group()?;
         }
@@ -219,8 +235,23 @@ impl SegmentWriter {
             self.file
                 .append_key_value_metadata(KeyValue::new(name.to_string(), location));
         }
+        if let Some(through) = through {
+            self.file.append_key_value_metadata(KeyValue::new(
+                THROUGH_KEY.to_string(),
+                through.to_string(),
+            ));
+        }
         Ok(self.file.into_inner()?)
     }
+}
+
+fn footer_entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str> {
+    let entries = metadata.file_metadata().key_value_metadata()?;
+    entries
+        .iter()
+        .find(|entry| entry.key == name)?
+        .value
+        .as_deref()
 }
 
 /// The blob that the footer entry `name` points to.
@@ -229,11 +260,8 @@ pub(crate) fn embedded<M: Message + Default>(
     file: &File,
     name: &str,
 ) -> Result<M, Error> {
-    let (offset, length) = metadata
-        .file_metadata()
-        .key_value_metadata()
-        .and_then(|entries| entries.iter().find(|entry| entry.key == name))
-        .and_then(|entry| entry.value.as_deref()?.split_once(':'))
+    let (offset, length) = footer_entry(metadata, name)
+        .and_then(|location| location.split_once(':'))
         .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
         .ok_or(Error::Corrupt("footer metadata"))?;
     Ok(M::decode(file.get_bytes(offset, length)?)?)
@@ -245,8 +273,16 @@ pub(crate) fn footer_blob<M: Message + Default>(file: &File, name: &str) -> Resu
     embedded(reader.metadata(), file, name)
 }
 
-pub(crate) fn batch_keys(path: &Path) -> Result<Vec<u64>, Error> {
-    Ok(footer_blob::<Keys>(&File::open(path)?, BATCH_KEYS_KEY)?.keys)
+/// The Batch keys of a file, and for a compacted day its `through`.
+pub(crate) fn keys_and_through(path: &Path) -> Result<(Vec<u64>, Option<u64>), Error> {
+    let file = File::open(path)?;
+    let reader = SerializedFileReader::new(file.try_clone()?)?;
+    let metadata = reader.metadata();
+    let through = footer_entry(metadata, THROUGH_KEY)
+        .map(|n| n.parse().map_err(|_| Error::Corrupt("footer metadata")))
+        .transpose()?;
+    let keys = embedded::<Keys>(metadata, &file, BATCH_KEYS_KEY)?.keys;
+    Ok((keys, through))
 }
 
 #[cfg(test)]

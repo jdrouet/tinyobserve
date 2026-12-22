@@ -1,7 +1,9 @@
 //! Metric storage in Parquet files, one set per UTC day under `metrics/`: `D.N.wal` logs
-//! appends, `D.N.seg.parquet` holds flushed WAL `N`, `D.parquet` is a compacted day.
+//! appends, `D.N.seg.parquet` holds flushed WAL `N`, `D.parquet` is a compacted day holding the
+//! segments numbered up to its `through`.
 
 mod codec;
+mod compact;
 mod read;
 mod segment;
 #[cfg(test)]
@@ -27,7 +29,10 @@ const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
 const FLUSH_BYTES: usize = 16 * 1024 * 1024;
 const SEGMENT_PAGE_ROWS: usize = 1024;
-const SEGMENT_GROUP_ROWS: usize = 128 * 1024;
+const COMPACT_PAGE_ROWS: usize = 4096;
+/// A row group is cut at either limit.
+const GROUP_ROWS: usize = 128 * 1024;
+const GROUP_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
@@ -56,8 +61,10 @@ pub enum Error {
 struct Day {
     /// Keys of every stored Batch part.
     keys: HashSet<u64>,
-    /// Number of the current WAL.
+    /// Number of the current WAL, above every segment number and `through`.
     next: u64,
+    /// The segments up to this number are in `D.parquet`; any still on disk is stale.
+    through: Option<u64>,
     wal: Option<File>,
     /// The Series, rows and keys of the current WAL.
     series: HashMap<i64, Series>,
@@ -94,7 +101,9 @@ struct Inner {
     days: BTreeMap<String, Day>,
     flush_bytes: usize,
     page_rows: usize,
+    compact_page_rows: usize,
     group_rows: usize,
+    group_bytes: usize,
     max_rows: usize,
     failed: bool,
 }
@@ -125,19 +134,22 @@ impl ParquetMetricStore {
         sync_dir(root)?;
         let mut days: BTreeMap<String, Day> = BTreeMap::new();
         let mut wals = Vec::new();
-        let mut segments = HashSet::new();
+        let mut segments = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
             if let Some((day, segment)) = parquet_file(name) {
-                let keys = segment::batch_keys(&path)?;
+                let (keys, through) = segment::keys_and_through(&path)?;
                 let state = days.entry(day.to_string()).or_default();
                 state.keys.extend(keys);
-                if let Some(n) = segment {
+                state.through = state.through.max(through);
+                if let Some(n) = segment.or(through) {
                     state.next = state.next.max(n + 1);
-                    segments.insert((day.to_string(), n));
+                }
+                if let Some(n) = segment {
+                    segments.push((day.to_string(), n, path.clone()));
                 }
                 continue;
             }
@@ -151,10 +163,21 @@ impl ParquetMetricStore {
                 _ => {}
             }
         }
-        // A segment must be durably named before the WAL it replaces is deleted.
+        // A file must be durably named before the files it replaces are deleted.
         sync_dir(&dir)?;
+        let in_day_file = |days: &BTreeMap<String, Day>, name: &str, n: u64| {
+            days.get(name).is_some_and(|state| Some(n) <= state.through)
+        };
+        let mut flushed = HashSet::new();
+        for (day, n, path) in segments {
+            if in_day_file(&days, &day, n) {
+                fs::remove_file(path)?;
+            } else {
+                flushed.insert((day, n));
+            }
+        }
         for (day, n, path) in wals {
-            if segments.contains(&(day.clone(), n)) {
+            if in_day_file(&days, &day, n) || flushed.contains(&(day.clone(), n)) {
                 fs::remove_file(&path)?;
                 continue;
             }
@@ -175,7 +198,9 @@ impl ParquetMetricStore {
                 days,
                 flush_bytes: FLUSH_BYTES,
                 page_rows: SEGMENT_PAGE_ROWS,
-                group_rows: SEGMENT_GROUP_ROWS,
+                compact_page_rows: COMPACT_PAGE_ROWS,
+                group_rows: GROUP_ROWS,
+                group_bytes: GROUP_BYTES,
                 max_rows: read::MAX_ROWS,
                 failed: false,
             }),
@@ -189,10 +214,21 @@ impl ParquetMetricStore {
 
     /// Writes every buffered day to a segment.
     pub fn flush(&self) -> Result<(), Error> {
-        self.write(|inner| {
-            let days: Vec<String> = inner.days.keys().cloned().collect();
-            days.iter().try_for_each(|day| inner.flush_day(day))
-        })
+        self.write(Inner::flush_days)
+    }
+
+    /// Flushes, then merges the segments of each day into its `D.parquet`.
+    pub fn compact(&self) -> Result<(), Error> {
+        // ponytail: appends and queries wait for the whole merge. To shorten that, merge
+        // unlocked and lock only to rename and delete, with one compaction at a time.
+        let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
+        if inner.failed {
+            return Err(Error::Refused);
+        }
+        let flushed = inner.flush_days();
+        inner.failed = flushed.is_err();
+        flushed?;
+        inner.compact_days()
     }
 
     /// Every Point with a time in `start..end`, ordered by time, signed Series id and arrival.
@@ -212,6 +248,30 @@ impl ParquetMetricStore {
 }
 
 impl Inner {
+    /// The live segment and day files of the days from `first` to `last`, in arrival order.
+    fn parquet_files(
+        &self,
+        first: &str,
+        last: &str,
+    ) -> Result<Vec<(String, Option<u64>, PathBuf)>, Error> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            let parsed = path.file_name().and_then(|n| parquet_file(n.to_str()?));
+            if let Some((day, segment)) = parsed
+                && (first..=last).contains(&day)
+            {
+                let through = self.days.get(day).and_then(|state| state.through);
+                if segment.is_none_or(|n| Some(n) > through) {
+                    files.push((day.to_string(), segment, path));
+                }
+            }
+        }
+        // `None`, the compacted day, sorts before every segment.
+        files.sort();
+        Ok(files)
+    }
+
     fn append(&mut self, points: &[Point]) -> Result<(), Error> {
         let mut by_day: BTreeMap<u64, Vec<&Point>> = BTreeMap::new();
         for point in points {
@@ -274,6 +334,11 @@ impl Inner {
         Ok(())
     }
 
+    fn flush_days(&mut self) -> Result<(), Error> {
+        let days: Vec<String> = self.days.keys().cloned().collect();
+        days.iter().try_for_each(|day| self.flush_day(day))
+    }
+
     fn flush_day(&mut self, name: &str) -> Result<(), Error> {
         let Some(day) = self.days.get_mut(name) else {
             return Ok(());
@@ -292,14 +357,15 @@ impl Inner {
         });
         let path = self.dir.join(format!("{name}.{}.seg.parquet", day.next));
         let tmp = path.with_extension("parquet.tmp");
-        let mut writer = SegmentWriter::create(&tmp, self.page_rows, self.group_rows)?;
+        let mut writer =
+            SegmentWriter::create(&tmp, self.page_rows, self.group_rows, self.group_bytes)?;
         for row in rows.iter() {
             let series = series
                 .get(&row.series)
                 .ok_or(Error::Corrupt("row without a Series"))?;
             writer.push(series, row.clone())?;
         }
-        writer.finish(&day.buffered_keys)?.sync_all()?;
+        writer.finish(&day.buffered_keys, None)?.sync_all()?;
         fs::rename(&tmp, &path)?;
         // Readers now find the segment, so the buffer must not hold the same rows.
         day.series.clear();

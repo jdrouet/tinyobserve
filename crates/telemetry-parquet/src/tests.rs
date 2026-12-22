@@ -2,6 +2,7 @@ use std::io::Write;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
     Aggregation, AnyValue, Buckets, Histogram, KeyValue, Number, PointValue, Summary, Temporality,
 };
@@ -602,4 +603,215 @@ fn filters_group_and_cap_rows() {
         run(MetricStore::aggregate(&store, q)),
         Err(QueryError::InvalidQuery(message)) if message.starts_with("query reads too many")
     ));
+}
+
+/// Small pages and row groups, so that a few hundred rows span several of each.
+fn shrink(store: &ParquetMetricStore) {
+    let mut inner = store.inner.lock().unwrap();
+    inner.page_rows = 4;
+    inner.compact_page_rows = 8;
+    inner.group_rows = 100;
+}
+
+fn row_groups(dir: &TempDir, name: &str) -> usize {
+    let file = File::open(dir.0.join("metrics").join(name)).unwrap();
+    SerializedFileReader::new(file).unwrap().num_row_groups()
+}
+
+#[test]
+fn compaction_does_not_change_any_answer() {
+    let batches = batches();
+    let dir = temp_dir("compact");
+    let store = open(&dir);
+    shrink(&store);
+    for (index, batch) in batches.iter().enumerate() {
+        store.append(batch.clone()).unwrap();
+        match index {
+            // A day file built early, then merged again with later segments.
+            2 => store.compact().unwrap(),
+            0 | 4 => store.flush().unwrap(),
+            _ => {}
+        }
+    }
+    let before = answers(&store);
+    let buffer_dir = temp_dir("compact_buffer");
+    assert_eq!(before, answers(&stored(&buffer_dir, &batches, &[])));
+
+    store.compact().unwrap();
+    assert_eq!(
+        files(&dir),
+        [
+            "1970-01-01.parquet",
+            "1970-01-02.parquet",
+            "1970-01-03.parquet"
+        ]
+    );
+    assert!(row_groups(&dir, "1970-01-01.parquet") > 1);
+    assert_eq!(answers(&store), before);
+    drop(store);
+    assert_eq!(answers(&open(&dir)), before);
+}
+
+#[test]
+fn stale_segments_are_ignored_then_deleted() {
+    let dir = temp_dir("stale_segments");
+    let store = stored(&dir, &[vec![gauge(1, 1)], vec![gauge(2, 2)]], &[0, 1]);
+    let metrics = dir.0.join("metrics");
+    let copies: Vec<(String, Vec<u8>)> = files(&dir)
+        .into_iter()
+        .map(|name| (name.clone(), fs::read(metrics.join(name)).unwrap()))
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let points = scanned(&store, 0, 10);
+    let q = query("g", Aggregation::Sum, 0, 10);
+    let sum = aggregate(&store, &q);
+    store.compact().unwrap();
+    for (name, bytes) in &copies {
+        fs::write(metrics.join(name), bytes).unwrap();
+    }
+
+    assert_eq!(scanned(&store, 0, 10), points);
+    assert_eq!(aggregate(&store, &q), sum);
+    store.compact().unwrap();
+    assert_eq!(scanned(&store, 0, 10), points, "not merged twice");
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(files(&dir), ["1970-01-01.parquet"]);
+    assert_eq!(scanned(&store, 0, 10), points);
+}
+
+#[test]
+fn retry_after_compaction_is_stored_once() {
+    let dir = temp_dir("compact_retry");
+    let (first, second) = (vec![gauge(1, 1)], vec![gauge(2, 2)]);
+    let both = debug(&[gauge(1, 1), gauge(2, 2)]);
+    let store = stored(&dir, &[first.clone(), second.clone()], &[0]);
+    store.compact().unwrap();
+    for store in [store, open(&dir)] {
+        store.append(first.clone()).unwrap();
+        store.append(second.clone()).unwrap();
+        assert!(buffered(&store).is_empty());
+        assert_eq!(scanned(&store, 0, 10), both);
+    }
+}
+
+#[test]
+fn late_points_of_a_compacted_day() {
+    let start = 100 * SECOND;
+    let sum = query("g", Aggregation::Sum, start, 200 * SECOND);
+    let rate = query("c", Aggregation::Rate, start, 200 * SECOND);
+    let early = vec![
+        gauge(start, 1),
+        counter(90 * SECOND, 10),
+        counter(start, 30),
+    ];
+    let late = vec![gauge(start, 2), counter(90 * SECOND, 20)];
+    // In range the first stored Point wins, before it the last one.
+    let expected_dir = temp_dir("late_expected");
+    let expected = stored(
+        &expected_dir,
+        &[vec![
+            gauge(start, 1),
+            counter(90 * SECOND, 20),
+            counter(start, 30),
+        ]],
+        &[],
+    );
+    let check = |store: &ParquetMetricStore, stage: &str| {
+        for q in [&sum, &rate] {
+            assert_eq!(aggregate(store, q), aggregate(&expected, q), "{stage}");
+        }
+        assert_eq!(scanned(store, 0, 200 * SECOND).len(), 5, "{stage}");
+    };
+
+    let dir = temp_dir("late");
+    let store = stored(&dir, &[early], &[]);
+    store.compact().unwrap();
+    assert_ne!(aggregate(&store, &rate), aggregate(&expected, &rate));
+    drop(store);
+    let store = open(&dir);
+    store.append(late).unwrap();
+    assert_eq!(files(&dir), ["1970-01-01.1.wal", "1970-01-01.parquet"]);
+    check(&store, "buffered");
+    drop(store);
+    let store = open(&dir);
+    check(&store, "replayed");
+    store.flush().unwrap();
+    check(&store, "flushed");
+    drop(store);
+    let store = open(&dir);
+    check(&store, "flushed and reopened");
+    store.compact().unwrap();
+    assert_eq!(files(&dir), ["1970-01-01.parquet"]);
+    check(&store, "compacted again");
+    drop(store);
+    check(&open(&dir), "compacted and reopened");
+}
+
+#[test]
+fn leftover_compaction_tmp_is_removed() {
+    let dir = temp_dir("compact_tmp");
+    drop(stored(&dir, &[vec![gauge(1, 1)]], &[0]));
+    fs::write(dir.0.join("metrics/1970-01-01.parquet.tmp"), "partial").unwrap();
+    let store = open(&dir);
+    assert_eq!(files(&dir), ["1970-01-01.0.seg.parquet"]);
+    assert_eq!(scanned(&store, 0, 10), debug(&[gauge(1, 1)]));
+}
+
+#[test]
+fn failed_merge_leaves_the_store_usable() {
+    let dir = temp_dir("compact_failed");
+    let store = stored(&dir, &[vec![gauge(1, 1)]], &[0]);
+    let tmp = dir.0.join("metrics/1970-01-01.parquet.tmp");
+    fs::create_dir(&tmp).unwrap();
+    assert!(matches!(store.compact(), Err(Error::Io(_))));
+    store.append(vec![gauge(2, 2)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), debug(&[gauge(1, 1), gauge(2, 2)]));
+    fs::remove_dir(&tmp).unwrap();
+    store.compact().unwrap();
+    assert_eq!(files(&dir), ["1970-01-01.parquet"]);
+}
+
+#[test]
+fn bounds_are_remapped_between_inputs() {
+    let histogram = |time, bound: f64| {
+        let value = PointValue::Histogram {
+            histogram: Histogram {
+                count: 3,
+                sum: None,
+                min: None,
+                max: None,
+                buckets: Buckets::new("h", vec![1, 2], vec![bound]).unwrap(),
+            },
+            temporality: Temporality::Delta,
+        };
+        point("h", time, value)
+    };
+    // The second segment numbers its bounds in another order than the first.
+    let batches = [
+        vec![histogram(1, 1.0), histogram(2, 2.0)],
+        vec![histogram(3, 2.0), histogram(4, 3.0), histogram(5, 1.0)],
+    ];
+    let dir = temp_dir("bounds");
+    let store = stored(&dir, &batches, &[0, 1]);
+    store.compact().unwrap();
+    assert_eq!(scanned(&store, 0, 10), debug(&batches.concat()));
+    let (_, rows) = test_reader::read(&dir.0.join("metrics/1970-01-01.parquet"));
+    let distinct: HashSet<_> = rows.iter().map(|row| row.bounds.clone()).collect();
+    assert_eq!(distinct.len(), 3);
+}
+
+#[test]
+fn row_groups_are_cut_by_bytes() {
+    let dir = temp_dir("bytes");
+    let points: Vec<Point> = (0..100).map(|time| gauge(time, 1)).collect();
+    let store = open(&dir);
+    store.inner.lock().unwrap().group_bytes = 400;
+    store.append(points.clone()).unwrap();
+    store.flush().unwrap();
+    assert_eq!(row_groups(&dir, "1970-01-01.0.seg.parquet"), 10);
+    store.inner.lock().unwrap().group_bytes = 1000;
+    store.compact().unwrap();
+    assert_eq!(row_groups(&dir, "1970-01-01.parquet"), 4);
+    assert_eq!(scanned(&store, 0, 100), debug(&points));
 }

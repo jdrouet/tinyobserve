@@ -2,7 +2,7 @@
 //! Results match the `SQLite` adapter's.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
+use std::fs::File;
 use std::ops::Range;
 
 use parquet::column::reader::{ColumnReaderImpl, get_typed_column_reader};
@@ -17,7 +17,7 @@ use tinyobserve_telemetry::{
 
 use crate::codec::{self, BoundsList, Catalogue, Row, Series, Value};
 use crate::segment::{self, BOUNDS_KEY, SERIES_KEY};
-use crate::{Error, NANOS_PER_DAY, ParquetMetricStore, parquet_file};
+use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
 
 pub(crate) const MAX_ROWS: usize = 2_000_000;
 const BASELINE_DAYS: u64 = 1;
@@ -67,19 +67,7 @@ fn snapshot(
     };
     {
         let inner = store.inner.lock().map_err(|_| Error::Refused)?;
-        let mut paths = Vec::new();
-        for file in fs::read_dir(&inner.dir)? {
-            let path = file?.path();
-            let parsed = path.file_name().and_then(|n| parquet_file(n.to_str()?));
-            if let Some((day, segment)) = parsed
-                && (first.as_str()..=last.as_str()).contains(&day)
-            {
-                paths.push((day.to_string(), segment, path));
-            }
-        }
-        // `None`, the compacted day, sorts before every segment.
-        paths.sort();
-        for (day, _, path) in paths {
+        for (day, _, path) in inner.parquet_files(&first, &last)? {
             entry(&mut days, &day);
             if let Some(data) = days.get_mut(&day) {
                 data.files.push(File::open(path)?);
@@ -180,10 +168,10 @@ fn read_column<T: DataType>(
 }
 
 /// An open segment or day file.
-struct SegmentFile {
+pub(crate) struct SegmentFile {
     reader: SerializedFileReader<File>,
     /// Ascending by id.
-    series: Vec<Series>,
+    pub(crate) series: Vec<Series>,
     bounds: Vec<Vec<u8>>,
     open: Option<(usize, Columns)>,
 }
@@ -195,7 +183,7 @@ struct Piece {
 }
 
 impl SegmentFile {
-    fn open(file: File, name: Option<&str>) -> Result<Self, Error> {
+    pub(crate) fn open(file: File, name: Option<&str>) -> Result<Self, Error> {
         let options = ReadOptionsBuilder::new().with_page_index().build();
         let reader = SerializedFileReader::new_with_options(file.try_clone()?, options)?;
         let metadata = reader.metadata();
@@ -339,7 +327,7 @@ impl SegmentFile {
 }
 
 #[derive(Clone, Copy)]
-enum Order {
+pub(crate) enum Order {
     /// Ascending, from `start` through `last`.
     Forward { start: u64, last: u64 },
     /// Descending, strictly before this time.
@@ -347,7 +335,7 @@ enum Order {
 }
 
 /// The rows of one Series in one file or in the buffer, decoded one page at a time.
-struct Cursor<'a> {
+pub(crate) struct Cursor<'a> {
     ready: VecDeque<Row>,
     file: Option<(&'a mut SegmentFile, i64, VecDeque<Piece>)>,
 }
@@ -429,13 +417,8 @@ fn backward(
     Ok(VecDeque::new())
 }
 
-/// One cursor per source that holds the Series, in arrival order.
-fn cursors<'a>(
-    files: &'a mut [SegmentFile],
-    day: &DayData,
-    id: i64,
-    order: Order,
-) -> Result<Vec<Cursor<'a>>, Error> {
+/// One cursor per file that holds the Series, in the order of `files`.
+pub(crate) fn file_cursors(files: &mut [SegmentFile], id: i64) -> Result<Vec<Cursor<'_>>, Error> {
     let mut cursors = Vec::new();
     for file in files {
         let Some(series) = file.series(id) else {
@@ -447,6 +430,17 @@ fn cursors<'a>(
             file: Some((file, id, pieces)),
         });
     }
+    Ok(cursors)
+}
+
+/// One cursor per source that holds the Series, in arrival order.
+fn cursors<'a>(
+    files: &'a mut [SegmentFile],
+    day: &DayData,
+    id: i64,
+    order: Order,
+) -> Result<Vec<Cursor<'a>>, Error> {
+    let mut cursors = file_cursors(files, id)?;
     if let Some((_, rows)) = day.buffer.get(&id) {
         let ready = match order {
             Order::Forward { start, last } => rows
@@ -468,7 +462,7 @@ fn cursors<'a>(
 
 /// Visits the rows of all cursors in `order` until `visit` returns `false`. Among equal times
 /// the earlier source comes first ascending, the later one descending.
-fn merge(
+pub(crate) fn merge(
     mut cursors: Vec<Cursor<'_>>,
     order: Order,
     mut visit: impl FnMut(Row) -> Result<bool, Error>,
