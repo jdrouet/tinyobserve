@@ -1,0 +1,309 @@
+//! A self-contained Parquet file: the Points, then the Series catalogue, the distinct histogram
+//! bounds and the Batch keys, located by `offset:length` entries in the footer metadata.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
+use std::sync::Arc;
+
+use parquet::basic::{Compression, Encoding, ZstdLevel};
+use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type};
+use parquet::file::metadata::KeyValue;
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
+use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
+use parquet::file::writer::SerializedFileWriter;
+use parquet::schema::parser::parse_message_type;
+use parquet::schema::types::ColumnPath;
+use prost::Message;
+
+use crate::Error;
+use crate::codec::{BoundsList, Catalogue, Keys, Row, Series, Value};
+
+const SCHEMA: &str = "message points {
+    REQUIRED INT64 series;
+    REQUIRED INT64 time;
+    REQUIRED INT64 start_time;
+    REQUIRED INT32 flags;
+    OPTIONAL INT32 bounds;
+    OPTIONAL INT64 int_value;
+    OPTIONAL DOUBLE double_value;
+    OPTIONAL BYTE_ARRAY blob;
+}";
+
+pub(crate) const SERIES_KEY: &str = "tinyobserve.series";
+pub(crate) const BOUNDS_KEY: &str = "tinyobserve.bounds";
+pub(crate) const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
+
+/// Bounds the memory the writer holds, whatever the length of its input.
+const ROW_GROUP_ROWS: usize = 128 * 1024;
+
+/// The values of an optional column and one definition level per row.
+struct Optional<T> {
+    values: Vec<T>,
+    levels: Vec<i16>,
+}
+
+impl<T> Default for Optional<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            levels: Vec::new(),
+        }
+    }
+}
+
+impl<T> Optional<T> {
+    fn push(&mut self, value: Option<T>) {
+        self.levels.push(i16::from(value.is_some()));
+        self.values.extend(value);
+    }
+}
+
+#[derive(Default)]
+struct Columns {
+    series: Vec<i64>,
+    time: Vec<i64>,
+    start_time: Vec<i64>,
+    flags: Vec<i32>,
+    bounds: Optional<i32>,
+    int_value: Optional<i64>,
+    double_value: Optional<f64>,
+    blob: Optional<ByteArray>,
+}
+
+/// Rows must arrive with the rows of one Series next to each other.
+pub(crate) struct SegmentWriter {
+    file: SerializedFileWriter<File>,
+    columns: Columns,
+    catalogue: Catalogue,
+    bounds: BoundsList,
+    bounds_ids: HashMap<Vec<u8>, i32>,
+    rows: u64,
+}
+
+impl SegmentWriter {
+    pub(crate) fn create(path: &Path, page_rows: usize) -> Result<Self, Error> {
+        let mut properties = WriterProperties::builder()
+            .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
+            .set_data_page_row_count_limit(page_rows)
+            .set_write_batch_size(page_rows)
+            .set_statistics_enabled(EnabledStatistics::Page)
+            .set_offset_index_disabled(false)
+            .set_dictionary_enabled(false);
+        for column in ["series", "start_time", "flags", "bounds"] {
+            properties = properties.set_column_dictionary_enabled(ColumnPath::from(column), true);
+        }
+        for column in ["time", "int_value"] {
+            properties = properties
+                .set_column_encoding(ColumnPath::from(column), Encoding::DELTA_BINARY_PACKED);
+        }
+        Ok(Self {
+            file: SerializedFileWriter::new(
+                File::create(path)?,
+                Arc::new(parse_message_type(SCHEMA)?),
+                Arc::new(properties.build()),
+            )?,
+            columns: Columns::default(),
+            catalogue: Catalogue::default(),
+            bounds: BoundsList::default(),
+            bounds_ids: HashMap::new(),
+            rows: 0,
+        })
+    }
+
+    pub(crate) fn push(&mut self, series: &Series, row: Row) -> Result<(), Error> {
+        match self.catalogue.series.last_mut() {
+            Some(last) if last.id == series.id => last.rows += 1,
+            _ => self.catalogue.series.push(Series {
+                first_row: self.rows,
+                rows: 1,
+                ..series.clone()
+            }),
+        }
+        let bounds = match row.bounds {
+            None => None,
+            Some(blob) => Some(match self.bounds_ids.get(&blob) {
+                Some(&id) => id,
+                None => {
+                    let id = i32::try_from(self.bounds.bounds.len())
+                        .map_err(|_| Error::Corrupt("too many histogram bounds"))?;
+                    self.bounds.bounds.push(blob.clone());
+                    self.bounds_ids.insert(blob, id);
+                    id
+                }
+            }),
+        };
+        let (mut int, mut double, mut blob) = (None, None, None);
+        match row.value {
+            Some(Value::Int(v)) => int = Some(v),
+            Some(Value::Double(v)) => double = Some(v),
+            Some(Value::Blob(v)) => blob = Some(ByteArray::from(v)),
+            None => return Err(Error::Corrupt("row without a value")),
+        }
+        let columns = &mut self.columns;
+        columns.series.push(row.series);
+        columns.time.push(row.time.cast_signed());
+        columns.start_time.push(row.start_time.cast_signed());
+        columns.flags.push(row.flags.cast_signed());
+        columns.bounds.push(bounds);
+        columns.int_value.push(int);
+        columns.double_value.push(double);
+        columns.blob.push(blob);
+        self.rows += 1;
+        if columns.series.len() == ROW_GROUP_ROWS {
+            self.write_row_group()?;
+        }
+        Ok(())
+    }
+
+    fn write_row_group(&mut self) -> Result<(), Error> {
+        let columns = std::mem::take(&mut self.columns);
+        let mut group = self.file.next_row_group()?;
+        let mut index = 0;
+        while let Some(mut column) = group.next_column()? {
+            macro_rules! write {
+                ($type:ty, $values:expr, $levels:expr) => {
+                    column
+                        .typed::<$type>()
+                        .write_batch($values, $levels, None)?
+                };
+            }
+            match index {
+                0 => write!(Int64Type, &columns.series, None),
+                1 => write!(Int64Type, &columns.time, None),
+                2 => write!(Int64Type, &columns.start_time, None),
+                3 => write!(Int32Type, &columns.flags, None),
+                4 => write!(
+                    Int32Type,
+                    &columns.bounds.values,
+                    Some(&columns.bounds.levels)
+                ),
+                5 => write!(
+                    Int64Type,
+                    &columns.int_value.values,
+                    Some(&columns.int_value.levels)
+                ),
+                6 => write!(
+                    DoubleType,
+                    &columns.double_value.values,
+                    Some(&columns.double_value.levels)
+                ),
+                _ => write!(
+                    ByteArrayType,
+                    &columns.blob.values,
+                    Some(&columns.blob.levels)
+                ),
+            };
+            column.close()?;
+            index += 1;
+        }
+        group.close()?;
+        Ok(())
+    }
+
+    /// Returns the file for the caller to sync.
+    pub(crate) fn finish(mut self, keys: &[u64]) -> Result<File, Error> {
+        if !self.columns.series.is_empty() {
+            self.write_row_group()?;
+        }
+        let keys = Keys {
+            keys: keys.to_vec(),
+        };
+        for (name, blob) in [
+            (SERIES_KEY, self.catalogue.encode_to_vec()),
+            (BOUNDS_KEY, self.bounds.encode_to_vec()),
+            (BATCH_KEYS_KEY, keys.encode_to_vec()),
+        ] {
+            let location = format!("{}:{}", self.file.bytes_written(), blob.len());
+            self.file.write_all(&blob)?;
+            self.file
+                .append_key_value_metadata(KeyValue::new(name.to_string(), location));
+        }
+        Ok(self.file.into_inner()?)
+    }
+}
+
+/// The blob that the footer entry `name` points to.
+pub(crate) fn embedded<M: Message + Default>(path: &Path, name: &str) -> Result<M, Error> {
+    let file = File::open(path)?;
+    let reader = SerializedFileReader::new(file.try_clone()?)?;
+    let (offset, length) = reader
+        .metadata()
+        .file_metadata()
+        .key_value_metadata()
+        .and_then(|entries| entries.iter().find(|entry| entry.key == name))
+        .and_then(|entry| entry.value.as_deref()?.split_once(':'))
+        .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
+        .ok_or(Error::Corrupt("footer metadata"))?;
+    Ok(M::decode(file.get_bytes(offset, length)?)?)
+}
+
+#[cfg(test)]
+pub(crate) mod test_reader {
+    use parquet::column::reader::get_typed_column_reader;
+    use parquet::data_type::DataType;
+    use parquet::file::reader::RowGroupReader;
+
+    use super::*;
+
+    fn column<T: DataType>(group: &dyn RowGroupReader, index: usize) -> Vec<Option<T::T>> {
+        let rows = usize::try_from(group.metadata().num_rows()).unwrap();
+        let mut reader = get_typed_column_reader::<T>(group.get_column_reader(index).unwrap());
+        let (mut values, mut levels) = (Vec::new(), Vec::new());
+        let max_level = group
+            .metadata()
+            .column(index)
+            .column_descr()
+            .max_def_level();
+        let mut read = 0;
+        while read < rows {
+            read += reader
+                .read_records(rows - read, Some(&mut levels), None, &mut values)
+                .unwrap()
+                .0;
+        }
+        let mut values = values.into_iter();
+        if max_level == 0 {
+            return values.map(Some).collect();
+        }
+        levels
+            .into_iter()
+            .map(|level| (level == 1).then(|| values.next().unwrap()))
+            .collect()
+    }
+
+    /// Every row in file order, with the catalogue.
+    pub(crate) fn read(path: &Path) -> (Vec<Series>, Vec<Row>) {
+        let series = embedded::<Catalogue>(path, SERIES_KEY).unwrap().series;
+        let bounds = embedded::<BoundsList>(path, BOUNDS_KEY).unwrap().bounds;
+        let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+        let mut rows = Vec::new();
+        for index in 0..reader.num_row_groups() {
+            let group = reader.get_row_group(index).unwrap();
+            let group = group.as_ref();
+            let id = column::<Int64Type>(group, 0);
+            let time = column::<Int64Type>(group, 1);
+            let start = column::<Int64Type>(group, 2);
+            let flags = column::<Int32Type>(group, 3);
+            let bound = column::<Int32Type>(group, 4);
+            let int = column::<Int64Type>(group, 5);
+            let double = column::<DoubleType>(group, 6);
+            let blob = column::<ByteArrayType>(group, 7);
+            for i in 0..id.len() {
+                let value = int[i]
+                    .map(Value::Int)
+                    .or(double[i].map(Value::Double))
+                    .or(blob[i].as_ref().map(|b| Value::Blob(b.data().to_vec())));
+                rows.push(Row {
+                    series: id[i].unwrap(),
+                    time: time[i].unwrap().cast_unsigned(),
+                    start_time: start[i].unwrap().cast_unsigned(),
+                    flags: flags[i].unwrap().cast_unsigned(),
+                    bounds: bound[i].map(|b| bounds[usize::try_from(b).unwrap()].clone()),
+                    value,
+                });
+            }
+        }
+        (series, rows)
+    }
+}
