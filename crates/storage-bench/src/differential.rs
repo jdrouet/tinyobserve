@@ -316,7 +316,7 @@ impl Stores {
 
 fn queries(start: u64, end: u64) -> Vec<MetricQuery> {
     use Aggregation::{Avg, Last, Max, Min, P50, P95, Rate, Sum};
-    let numbers = [Sum, Avg, Min, Max, Rate];
+    let numbers = [Sum, Avg, Min, Max, Rate, Last];
     let quantiles = [
         P50,
         P95,
@@ -334,16 +334,9 @@ fn queries(start: u64, end: u64) -> Vec<MetricQuery> {
     ];
     let mut queries = Vec::new();
     for (name, aggregations) in metrics {
-        // `Last` adds up a group in an order that varies from run to run, which shows on
-        // doubles and on integers above 2^53.
-        let last = matches!(name, "big" | "delta").then_some(Last);
-        for aggregation in aggregations.iter().copied().chain(last) {
+        for &aggregation in aggregations {
             for step in [end - start, 7 * SECOND] {
                 for (by, service) in [(false, None), (true, None), (false, Some("b"))] {
-                    // Only one Series per group makes `Last` independent of the summing order.
-                    if aggregation == Last && !by && service.is_none() {
-                        continue;
-                    }
                     queries.push(MetricQuery {
                         name: name.into(),
                         start_unix_nano: start,

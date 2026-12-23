@@ -1,7 +1,7 @@
 //! `verify`: a `SQLite` store and a Parquet store of the same Points give the same answers. Values are
 //! compared through `Debug`, which tells every `f64` apart except one NaN from another.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use tinyobserve_telemetry::{
-    self as telemetry, Aggregation, MetricNameKind, MetricQuery, MetricStore, Number, PointValue,
-    Quantile, QueryError,
+    self as telemetry, Aggregation, MetricNameKind, MetricQuery, MetricStore, Quantile, QueryError,
 };
 use tinyobserve_telemetry_parquet::ParquetMetricStore;
 use tinyobserve_telemetry_sqlite::{SqliteLogStore, SqliteStore};
@@ -163,20 +162,13 @@ fn aggregations(kind: MetricNameKind) -> Result<Vec<Aggregation>, Failure> {
     })
 }
 
-#[derive(Default)]
-struct Scanned {
-    points: u64,
-    /// The metrics that hold a double.
-    doubles: BTreeSet<String>,
-}
-
 /// Compares every Point of one window of both stores, and their number with the source's.
 fn scan_window(
     sqlite: &SqliteStore,
     parquet: &ParquetMetricStore,
     source: Option<&SqliteStore>,
     from: u64,
-    scanned: &mut Scanned,
+    scanned: &mut u64,
 ) -> Result<(), Failure> {
     let (low, high) = (from * NANOS, (from + WINDOW_SECONDS) * NANOS);
     let private = source.is_some();
@@ -192,14 +184,6 @@ fn scan_window(
             };
             let what = format!("Point {index} of the window from {from} s{metric}");
             same(what, &a_text, &b_text, private)?;
-        }
-        if let PointValue::Gauge(Number::Double(_))
-        | PointValue::Sum {
-            value: Number::Double(_),
-            ..
-        } = a.value
-        {
-            scanned.doubles.insert(a.name.to_string());
         }
     }
     same(
@@ -217,7 +201,7 @@ fn scan_window(
             )));
         }
     }
-    scanned.points += left.len() as u64;
+    *scanned += left.len() as u64;
     Ok(())
 }
 
@@ -229,13 +213,13 @@ fn scan(
     source: Option<&Path>,
     start: u64,
     end: u64,
-) -> Result<Scanned, Failure> {
+) -> Result<u64, Failure> {
     let windows = (end - start) / WINDOW_SECONDS + 1;
     let next = AtomicU64::new(0);
-    let worker = || -> Result<Scanned, (u64, Failure)> {
+    let worker = || -> Result<u64, (u64, Failure)> {
         let open = |dir: &Path| SqliteStore::open(dir).map_err(|e| (0, failed(e)));
         let (sqlite, source) = (open(db)?, source.map(open).transpose()?);
-        let mut scanned = Scanned::default();
+        let mut scanned = 0;
         loop {
             let window = next.fetch_add(1, Ordering::Relaxed);
             if window >= windows {
@@ -264,12 +248,11 @@ fn scan(
             })
             .collect()
     });
-    let (mut total, mut first) = (Scanned::default(), None::<(u64, Failure)>);
+    let (mut total, mut first) = (0, None::<(u64, Failure)>);
     for result in results {
         match result {
             Ok(scanned) => {
-                total.points += scanned.points;
-                total.doubles.extend(scanned.doubles);
+                total += scanned;
             }
             Err(error) => {
                 if first.as_ref().is_none_or(|(window, _)| error.0 < *window) {
@@ -328,7 +311,7 @@ pub(crate) async fn verify(
     let parquet = ParquetMetricStore::open(against).map_err(failed)?;
 
     // One window past the end, where neither store may hold anything the other lacks.
-    let Scanned { points, doubles } = scan(db, &parquet, source, start, end)?;
+    let points = scan(db, &parquet, source, start, end)?;
     if !private {
         let expected = dataset_points(&files)?;
         if points != expected {
@@ -365,7 +348,7 @@ pub(crate) async fn verify(
 
     let half = (end - start) / 2;
     let length = half.min(3600);
-    let (mut kinds, mut metrics, mut without_last) = (BTreeMap::new(), Vec::new(), Vec::new());
+    let (mut kinds, mut metrics) = (BTreeMap::new(), Vec::new());
     for metric in names {
         // The first metric of each kind stands for it.
         let listed = kinds.entry(metric.kind).or_insert(0_u64);
@@ -374,12 +357,6 @@ pub(crate) async fn verify(
             continue;
         }
         for aggregation in aggregations(metric.kind)? {
-            // The domain adds the last values of a group in an order that varies, which only
-            // integers below 2^53 survive.
-            if aggregation == Aggregation::Last && doubles.contains(&metric.name) {
-                without_last.push(metric.name.clone());
-                continue;
-            }
             for from in [start, start + half] {
                 for by in [vec![], vec!["service.name".to_string()]] {
                     stores
@@ -414,10 +391,8 @@ pub(crate) async fn verify(
             .collect();
         summary["metrics_per_kind"] = json!(per_kind);
         summary["metrics_compared"] = metrics.len().into();
-        summary["last_not_compared"] = without_last.len().into();
     } else {
         summary["metrics"] = metrics.into();
-        summary["last_not_compared"] = without_last.into();
     }
     Ok(summary)
 }
