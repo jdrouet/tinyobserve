@@ -11,7 +11,7 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - `<sha12>` is the first 12 characters of the measured commit.
 - `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
 - `<size>` is `small`, `6h` (bench only) or `day`. `<mode>` is `cold` or `warm`.
-- A bench on another engine than SQLite adds it to the name: `<name>-<engine>-<size>-<mode>.json`, for example `bench-metrics-rate-parquet-6h-cold.json`.
+- A bench or a load on another engine than SQLite adds it to the name: `<name>-<engine>-<size>-<mode>.json`, for example `bench-metrics-rate-parquet-6h-cold.json` and `load-ingest-parquet-day-warm.json`.
 - Alternated ingest pairs may be committed with an explicit `--out` name that ends in `-pair1`, `-pair2` and so on.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
@@ -35,7 +35,7 @@ Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracl
 
 ```
 scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]
-scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
+scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--engine sqlite|parquet] [--runs N] [--out FILE]
 scripts/oracle2.sh check
 ```
 
@@ -47,6 +47,8 @@ scripts/oracle2.sh check
 | `parquet` | `metrics` only | The bench and its setup ingest with `--engine parquet` |
 | `parquet-merged` | `metrics` only, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
 | `parquet-compacted` | `metrics` queries only | As `parquet`, with a `compact` step after the setup ingest |
+
+For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
 
 `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 

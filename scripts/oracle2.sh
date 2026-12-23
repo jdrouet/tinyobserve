@@ -253,7 +253,7 @@ die() {
 }
 usage() {
   echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]" >&2
-  echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
+  echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--engine sqlite|parquet] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
   echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
   echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
@@ -333,6 +333,14 @@ k6_cpu() {
 
 # Prints "self% total% name" rows from folded stacks, largest total first.
 shares() { x awk "$SHARES" "$1" | x env LC_ALL=C sort -k2,2nr -k3; }
+
+# Takes the ingest token, the API token, the data directory and the metrics engine.
+load_config() {
+  printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s"\n' \
+    "$REMOTE_INGEST" "$1" "$REMOTE_API" "$2" "$3"
+  # SQLite is the default and the key is left out, so that older commits can be measured.
+  [ "$4" = sqlite ] || printf 'metrics = "%s"\n' "$4"
+}
 
 # Takes the commit, the name, the engine, the size and the mode: the default result path without its extension.
 result_stem() {
@@ -506,8 +514,13 @@ run_check() {
     b=$("$repo/scripts/oracle2.sh" "$@" --mode warm --commit "$none" 2>&1) || a=$?
     expect "$want: $*" "$a $(grep -c "$want" <<<"$b")" "2 1"
   }
-  engine_case '^usage:' load ingest --engine sqlite
-  engine_case '^usage:' load ingest --engine parquet
+  engine_case '^usage:' load ingest --engine parquet-compacted
+  engine_case '^usage:' load query --engine parquet-merged
+  engine_case '^usage:' load ingest --engine duckdb
+  engine_case 'commit not found' load ingest --engine sqlite
+  engine_case 'commit not found' load mixed --engine parquet
+  expect "load config" "$(load_config a b /d sqlite | tail -n 2)" $'[storage]\ndata_dir = "/d"'
+  expect "parquet load config" "$(load_config a b /d parquet | tail -n 1)" 'metrics = "parquet"'
   engine_case '^usage:' bench logs ingest --engine parquet
   engine_case '^usage:' bench traces search --engine parquet-compacted
   engine_case '^usage:' bench metrics ingest --engine parquet-compacted
@@ -1106,11 +1119,11 @@ done
 case $mode in cold | warm) ;; *) usage ;; esac
 [ -z "$profile" ] || [ "$cmd" = bench ] || usage
 case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
-[ -z "$engine" ] || [ "$cmd" = bench ] || usage
 engine=${engine:-sqlite}
-case $engine:${store:-}:$scenario in
-  sqlite:*:compact | parquet-merged:metrics:compact | parquet-compacted:metrics:ingest | parquet-compacted:metrics:compact) usage ;;
-  sqlite:* | parquet:metrics:* | parquet-merged:metrics:* | parquet-compacted:metrics:*) ;;
+case $cmd:$engine:${store:-}:$scenario in
+  load:sqlite:* | load:parquet:*) ;;
+  load:* | bench:sqlite:*:compact | bench:parquet-merged:metrics:compact | bench:parquet-compacted:metrics:ingest | bench:parquet-compacted:metrics:compact) usage ;;
+  bench:sqlite:* | bench:parquet:metrics:* | bench:parquet-merged:metrics:* | bench:parquet-compacted:metrics:*) ;;
   *) usage ;;
 esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
@@ -1161,7 +1174,9 @@ printf '%s\n' "$DEV_DOCKERFILE" | docker build --platform linux/amd64 -f - --bui
   --build-arg "PACKAGES=$packages" --output "type=local,dest=$work/bin" "$work/src" >&2
 if [ "$cmd" = load ]; then
   log "building tinyobserve from $sha12"
-  docker build --platform linux/amd64 --output "type=local,dest=$work/release" "$work/src" >&2
+  features=
+  [ "$engine" = sqlite ] || features=parquet
+  docker build --platform linux/amd64 --build-arg "FEATURES=$features" --output "type=local,dest=$work/release" "$work/src" >&2
   load_start=$(($(date +%s) - 86400))
   "$work/bin/tinyobserve-dataset-gen" --out "$work/data" --size "$size" --start "$load_start" >&2
   ingest_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -1174,8 +1189,7 @@ fi
 
 lock_start
 if [ "$cmd" = load ]; then
-  (umask 077 && printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s/store"\n' \
-    "$REMOTE_INGEST" "$ingest_token" "$REMOTE_API" "$api_token" "$run" >"$work/remote/config.toml")
+  (umask 077 && load_config "$ingest_token" "$api_token" "$run/store" "$engine" >"$work/remote/config.toml")
   x cp "$work/release/usr/bin/tinyobserve" "$work/remote/"
 fi
 log "copying to oracle2"
