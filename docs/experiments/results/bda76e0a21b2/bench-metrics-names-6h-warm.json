@@ -1,0 +1,94 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "warm",
+  "commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "runner_commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "invocation": "scripts/oracle2.sh bench metrics names --engine sqlite --mode warm --runs 9 --size 6h --commit bda76e0a21b2599f5c112198a33281c506604fe7",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.48,
+      0.68,
+      0.83
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.50,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 52
+  },
+  "started_at": "2026-12-23T12:35:38Z",
+  "finished_at": "2026-12-23T12:35:39Z",
+  "steal_percent": 26.71,
+  "store": "metrics",
+  "engine": "sqlite",
+  "scenario": "names",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit bda76e0a21b2599f5c112198a33281c506604fe7 --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario names --data data --commit bda76e0a21b2599f5c112198a33281c506604fe7 --db db/run-1 --runs 9",
+      "samples": [
+        3511833,
+        3384482,
+        3391054,
+        3355378,
+        3345148,
+        4243037,
+        3394421,
+        3356269,
+        39857733
+      ],
+      "items": 199,
+      "rusage": {
+        "wall_s": 0.16,
+        "user_s": 0.07,
+        "sys_s": 0.06,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 3391054,
+  "min": 3345148,
+  "max": 39857733,
+  "samples": [
+    3511833,
+    3384482,
+    3391054,
+    3355378,
+    3345148,
+    4243037,
+    3394421,
+    3356269,
+    39857733
+  ],
+  "items": 199,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5448,
+    "min": 5448,
+    "max": 5448
+  },
+  "cpu_percent": {
+    "median": 81.25,
+    "min": 81.25,
+    "max": 81.25
+  }
+}
