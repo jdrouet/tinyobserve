@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tinyobserve_telemetry::{
     self as telemetry, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags, Point,
-    QueryError,
+    QueryError, StoredDay,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -117,7 +117,7 @@ impl ParquetMetricHandle {
     }
 
     /// Each stored day, ascending, and whether it holds data rather than leftovers.
-    pub async fn stored_days(&self) -> Result<Vec<(u64, bool)>, telemetry::Error> {
+    pub async fn stored_days(&self) -> Result<Vec<StoredDay>, telemetry::Error> {
         let root = Arc::clone(&self.root);
         self.read(move |_, _| stored_days(&root))
             .await

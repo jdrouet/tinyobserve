@@ -4,7 +4,7 @@ use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     self as telemetry, AnyValue, KeyValue, MetricKind, Number, Point, PointValue, QueryError,
-    Temporality,
+    Temporality, day_name,
 };
 
 use crate::Error;
@@ -364,25 +364,6 @@ pub(crate) fn new_series(point: &Point, id: i64, resource: &[u8], attributes: Ve
     }
 }
 
-/// `YYYY-MM-DD` of a day counted from the Unix epoch.
-pub(crate) fn day_name(days_since_epoch: u64) -> String {
-    let z = days_since_epoch + 719_468;
-    let era = z / 146_097;
-    let day_of_era = z % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
 pub(crate) fn any_from_wire(value: WireAnyValue) -> AnyValue {
     use any_value::Value;
     match value.value {
@@ -534,9 +515,6 @@ mod tests {
 
     #[test]
     fn day_names() {
-        assert_eq!(day_name(0), "1970-01-01");
-        assert_eq!(day_name(11_016), "2000-02-29");
-        assert_eq!(day_name(20_809), "2026-12-22");
         for index in [0, 11_016, 20_809] {
             assert_eq!(day_index(&day_name(index)), Some(index));
         }

@@ -15,7 +15,7 @@ use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     Aggregator, DEFAULT_METRIC_LIMITS, MAX_TAG_VALUES, MetricKind, MetricName, MetricNameKind,
-    MetricQuery, MetricResult, MetricTags, Point, QueryError, Tag, TagKind, TagValue,
+    MetricQuery, MetricResult, MetricTags, Point, QueryError, Tag, TagKind, TagValue, day_name,
 };
 
 use crate::codec::{self, BoundsList, KeyValueList, Row, Series, Value, WireAnyValue};
@@ -94,7 +94,7 @@ fn snapshot(
     name: Option<&str>,
     rows: Option<(u64, u64)>,
 ) -> Result<Vec<DayData>, Error> {
-    let (first, last) = (codec::day_name(first_day), codec::day_name(last_day));
+    let (first, last) = (day_name(first_day), day_name(last_day));
     let mut days: BTreeMap<String, DayData> = BTreeMap::new();
     let entry = |days: &mut BTreeMap<String, DayData>, day: &str| {
         days.entry(day.to_string()).or_insert_with(|| DayData {
@@ -639,7 +639,7 @@ fn aggregated(
         Some(&query.name),
         Some((0, last)),
     )?;
-    let first_name = codec::day_name(first_day);
+    let first_name = day_name(first_day);
     let split = days.partition_point(|day| day.day < first_name);
     let mut in_range = days.split_off(split);
 
@@ -696,7 +696,7 @@ fn aggregated(
         let order = Order::Backward(start);
         // The day of the start, already open, then the days before it.
         for back in 0..=BASELINE_DAYS {
-            let Some(name) = first_day.checked_sub(back).map(codec::day_name) else {
+            let Some(name) = first_day.checked_sub(back).map(day_name) else {
                 break;
             };
             let mut opened;

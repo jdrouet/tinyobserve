@@ -20,7 +20,8 @@ use std::time::Duration;
 use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
-    KeyValue, MetricName, MetricQuery, MetricResult, MetricTags, Point, QueryError,
+    KeyValue, MetricName, MetricQuery, MetricResult, MetricTags, Point, QueryError, StoredDay,
+    day_name,
 };
 
 use codec::{Record, Row, Series};
@@ -263,7 +264,7 @@ impl ParquetMetricStore {
 
     /// `compact` for the days before the day of index `day`.
     pub(crate) fn compact_before(&self, day: u64) -> Result<(), Error> {
-        self.compact_days(&codec::day_name(day))
+        self.compact_days(&day_name(day))
     }
 
     fn compact_days(&self, before: &str) -> Result<(), Error> {
@@ -305,9 +306,8 @@ impl ParquetMetricStore {
         let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
         // A day half removed must not be appended to, so a failure refuses later writes.
         self.write(|inner| {
-            let name = codec::day_name(day);
-            remove_day(&inner.dir, &name, inner.fault())?;
-            inner.days.remove(&name);
+            remove_day(&inner.dir, day, inner.fault())?;
+            inner.days.remove(&day_name(day));
             Ok(())
         })
     }
@@ -378,7 +378,7 @@ impl Inner {
                 .push(point);
         }
         for (day, points) in by_day {
-            let name = codec::day_name(day);
+            let name = day_name(day);
             let state = self.days.entry(name.clone()).or_default();
             let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
             let mut rows = Vec::with_capacity(points.len());
@@ -485,9 +485,25 @@ impl Inner {
     }
 }
 
-/// Each day with a file in the store under `root`, ascending, and whether it holds data rather
-/// than leftovers. For a store that is not open.
-pub fn stored_days(root: &Path) -> Result<Vec<(u64, bool)>, Error> {
+/// The day of a file this store owns, and whether it holds data rather than leftovers. The
+/// directory is shared with the `SQLite` adapter, so any other name is not ours.
+fn owned_file(name: &str) -> Option<(u64, bool)> {
+    let (stem, data) = match name.strip_suffix(".tmp") {
+        Some(stem) => (stem, false),
+        None => (name, true),
+    };
+    let day = match parquet_file(stem) {
+        Some((day, _)) => day,
+        None => match stem.split('.').collect::<Vec<_>>()[..] {
+            [day, n, "wal"] if data && n.parse::<u64>().is_ok() => day,
+            _ => return None,
+        },
+    };
+    Some((codec::day_index(day)?, data))
+}
+
+/// Each day with a file in the store under `root`, ascending.
+pub fn stored_days(root: &Path) -> Result<Vec<StoredDay>, Error> {
     let entries = match fs::read_dir(root.join("metrics")) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -495,33 +511,36 @@ pub fn stored_days(root: &Path) -> Result<Vec<(u64, bool)>, Error> {
     };
     let mut days: BTreeMap<u64, bool> = BTreeMap::new();
     for entry in entries {
-        let name = entry?.file_name();
-        let Some((day, rest)) = name.to_str().and_then(|name| name.split_once('.')) else {
-            continue;
-        };
-        if let Some(day) = codec::day_index(day) {
-            let data = rest.ends_with("parquet") || rest.ends_with("wal");
+        if let Some((day, data)) = entry?.file_name().to_str().and_then(owned_file) {
             *days.entry(day).or_default() |= data;
         }
     }
-    Ok(days.into_iter().collect())
+    let days = days.into_iter();
+    Ok(days
+        .map(|(day, has_main)| StoredDay { day, has_main })
+        .collect())
 }
 
 /// Deletes a day of the store under `root`, which must not be open.
 pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
-    remove_day(&root.join("metrics"), &codec::day_name(day), || Ok(()))
+    remove_day(&root.join("metrics"), day, || Ok(()))
 }
 
 /// Removes the WALs and segments of a day, then `D.parquet`. The sync between them keeps a
 /// crash from bringing back a file that only `D.parquet` marks as already merged.
-fn remove_day(dir: &Path, day: &str, fault: Fault) -> Result<(), Error> {
-    let day_file = dir.join(format!("{day}.parquet"));
-    let prefix = format!("{day}.");
+fn remove_day(dir: &Path, day: u64, fault: Fault) -> Result<(), Error> {
+    let day_file = dir.join(format!("{}.parquet", day_name(day)));
     let remove = |path: &Path| fault().and_then(|()| fs::remove_file(path));
-    for entry in fs::read_dir(dir)? {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    for entry in entries {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
-        if name.is_some_and(|name| name.starts_with(&prefix)) && path != day_file {
+        let owned = name.and_then(owned_file);
+        if owned.is_some_and(|(of, _)| of == day) && path != day_file {
             remove(&path)?;
         }
     }

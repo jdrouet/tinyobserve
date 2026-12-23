@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
     self as telemetry, Aggregation, AnyValue, Buckets, Histogram, KeyValue, MetricStore, Number,
-    PointValue, Summary, Temporality,
+    PointValue, StoredDay, Summary, Temporality,
 };
 
 use super::*;
@@ -1141,7 +1141,11 @@ fn the_handle_stores_lists_and_drops_a_day() {
         assert_eq!(handle.tags("g".into(), 0, 10).await.unwrap().series, 1);
         let sum = query("g", Aggregation::Sum, 0, 10);
         assert_eq!(handle.aggregate(sum).await.unwrap().groups.len(), 1);
-        assert_eq!(handle.stored_days().await.unwrap(), [(0, true)]);
+        let day = StoredDay {
+            day: 0,
+            has_main: true,
+        };
+        assert_eq!(handle.stored_days().await.unwrap(), [day]);
         handle.drop_day(0).await.unwrap();
         assert_eq!(handle.stored_days().await.unwrap(), []);
     });
@@ -1334,19 +1338,38 @@ fn a_drop_cut_between_removals_neither_duplicates_nor_corrupts() {
 fn days_are_listed_and_dropped_without_an_open_store() {
     let dir = temp_dir("plain");
     assert_eq!(stored_days(&dir.0).unwrap(), []);
+    drop_day(&dir.0, 0).unwrap();
     let store = open(&dir);
     store
         .append(vec![gauge(1, 1), gauge(NANOS_PER_DAY, 1)])
         .unwrap();
     drop(store);
     fs::write(dir.0.join("metrics/1970-01-03.parquet.tmp"), b"half").unwrap();
-    assert_eq!(
-        stored_days(&dir.0).unwrap(),
-        [(0, true), (1, true), (2, false)]
+    // Files of the SQLite adapter, in the same directory.
+    let others = ["1970-01-01.sqlite", "1970-01-04.sqlite-wal", "notes.wal"];
+    for name in others {
+        fs::write(dir.0.join("metrics").join(name), b"x").unwrap();
+    }
+    assert_eq!(listed(&dir), [(0, true), (1, true), (2, false)]);
+    for day in 0..4 {
+        drop_day(&dir.0, day).unwrap();
+        if day == 0 {
+            assert_eq!(listed(&dir), [(1, true), (2, false)]);
+        }
+    }
+    assert_eq!(listed(&dir), []);
+    let left = files(&dir);
+    assert!(
+        others
+            .iter()
+            .all(|name| left.contains(&(*name).to_string())),
+        "{left:?}"
     );
-    drop_day(&dir.0, 0).unwrap();
-    drop_day(&dir.0, 2).unwrap();
-    assert_eq!(stored_days(&dir.0).unwrap(), [(1, true)]);
+}
+
+fn listed(dir: &TempDir) -> Vec<(u64, bool)> {
+    let days = stored_days(&dir.0).unwrap().into_iter();
+    days.map(|stored| (stored.day, stored.has_main)).collect()
 }
 
 thread_local! {
