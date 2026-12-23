@@ -288,3 +288,24 @@ fn retention_and_the_disk_cap_delete_days_of_the_unselected_engine() {
         assert_eq!(server.names(), ["temp"], "{engine}");
     }
 }
+
+#[test]
+fn a_corrupt_parquet_file_is_named_when_it_stops_the_start() {
+    let server = Server::start(common::tmp("parquet_corrupt"), "parquet");
+    let file = server
+        .metrics_dir()
+        .join(format!("{}.parquet", day_name(now_nanos() / DAY)));
+    let dir = server.kill();
+    fs::write(&file, b"x").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tinyobserve"))
+        .arg("--config")
+        .arg(dir.join("config.toml"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        log.contains(&format!("cannot read {}: ", file.display())),
+        "{log}"
+    );
+}

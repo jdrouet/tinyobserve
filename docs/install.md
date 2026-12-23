@@ -636,6 +636,8 @@ sudo find /var/lib/tinyobserve/metrics -maxdepth 1 \( -name '*.parquet' -o -name
 sudo systemctl start tinyobserve
 ```
 
+With the `parquet` engine, a corrupt Parquet file stops tinyobserve from starting, and the line `cannot read <path>: <error>` names it. Stop the service, move the files of that day out of `/var/lib/tinyobserve/metrics`, and start it again. The metrics of that day are then missing.
+
 ### Monitors and Connectors
 
 The `[alerting]` section declares Monitors and the Connectors that receive their alerts. A Connector is an ntfy topic or a webhook URL. tinyobserve evaluates the Monitors and records their Alerts and notifies the Connectors of each Monitor. A config without `[alerting]` is valid.

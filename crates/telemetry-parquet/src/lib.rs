@@ -146,6 +146,11 @@ fn parquet_file(name: &str) -> Option<(&str, Option<u64>)> {
     }
 }
 
+/// Names the file that keeps the store from opening, for the operator to move away.
+fn unreadable(path: &Path) -> impl Fn(&Error) {
+    move |err| eprintln!("cannot read {}: {err}", path.display())
+}
+
 fn sync_dir(dir: &Path) -> Result<(), Error> {
     Ok(File::open(dir)?.sync_all()?)
 }
@@ -165,7 +170,8 @@ impl ParquetMetricStore {
                 continue;
             };
             if let Some((day, segment)) = parquet_file(name) {
-                let (keys, through) = segment::keys_and_through(&path)?;
+                let (keys, through) =
+                    segment::keys_and_through(&path).inspect_err(unreadable(&path))?;
                 let state = days.entry(day.to_string()).or_default();
                 state.keys.extend(keys);
                 state.through = state.through.max(through);
@@ -205,7 +211,7 @@ impl ParquetMetricStore {
                 fs::remove_file(&path)?;
                 continue;
             }
-            let (file, records) = wal::replay(&path)?;
+            let (file, records) = wal::replay(&path).inspect_err(unreadable(&path))?;
             let state = days.entry(day).or_default();
             if state.wal.is_some() {
                 return Err(Error::Corrupt("two live WALs for one day"));

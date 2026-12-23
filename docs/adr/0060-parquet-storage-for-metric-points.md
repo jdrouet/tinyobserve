@@ -19,7 +19,7 @@ A second engine for metric points, next to the SQLite day files, to gain ingest 
 
 - A write waits while a segment is written, and a query waits for it too. A query holds up writes while it copies the buffer.
 - Segments and day files are not changed in place. A late point of an old day goes to a new segment, which the next merge or compaction takes in.
-- A crash loses no acknowledged Batch. Opening the store reads every file footer and log.
+- A crash loses no acknowledged Batch. Opening the store reads every file footer and log, so with the `parquet` engine selected, one corrupt file of any day stops tinyobserve from starting until an operator moves it away.
 - Sending the same rows with a receipt time again stores them twice, as with SQLite (ADR 0016).
 
 ## Considered Options

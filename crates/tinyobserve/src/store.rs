@@ -143,42 +143,27 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-/// A day of either engine. A listing that fails is logged, so that it does not hide the days of
-/// the other engine.
+/// The days of either engine.
 #[cfg(feature = "parquet")]
-fn union(
-    sqlite: Result<Vec<StoredDay>, Error>,
-    parquet: Result<Vec<StoredDay>, Error>,
-) -> Result<Vec<StoredDay>, Error> {
-    let (mut days, other) = match (sqlite, parquet) {
-        (Ok(sqlite), Ok(parquet)) => (sqlite, parquet),
-        (Ok(days), Err(err)) => {
-            eprintln!("listing the parquet metric days failed: {err}");
-            return Ok(days);
-        }
-        (Err(err), Ok(days)) => {
-            eprintln!("listing the sqlite metric days failed: {err}");
-            return Ok(days);
-        }
-        (Err(err), Err(_)) => return Err(err),
-    };
+fn union(mut days: Vec<StoredDay>, other: Vec<StoredDay>) -> Vec<StoredDay> {
     for stored in other {
         match days.iter_mut().find(|day| day.day == stored.day) {
             Some(day) => day.has_main |= stored.has_main,
             None => days.push(stored),
         }
     }
-    Ok(days)
+    days
 }
 
 impl PartitionStore for Store {
     async fn stored_days(&self, signal: Signal) -> Result<Vec<StoredDay>, Error> {
-        let sqlite = self.sqlite.stored_days(signal).await;
+        let sqlite = self.sqlite.stored_days(signal).await?;
+        // Both or neither: the deletion rules are wrong on a part of the days.
         #[cfg(feature = "parquet")]
         if signal == Signal::Metrics {
-            return union(sqlite, self.parquet_days().await);
+            return Ok(union(sqlite, self.parquet_days().await?));
         }
-        sqlite
+        Ok(sqlite)
     }
 
     async fn drop_day(&self, signal: Signal, day: u64) -> Result<(), Error> {
@@ -307,27 +292,18 @@ impl MetricStore for Store {
 mod tests {
     use super::*;
 
-    fn days(days: &[(u64, bool)]) -> Result<Vec<StoredDay>, Error> {
+    fn days(days: &[(u64, bool)]) -> Vec<StoredDay> {
         let days = days.iter();
-        Ok(days
-            .map(|&(day, has_main)| StoredDay { day, has_main })
-            .collect())
+        days.map(|&(day, has_main)| StoredDay { day, has_main })
+            .collect()
     }
 
     #[test]
-    fn a_day_of_either_engine_is_listed_and_a_failed_listing_hides_nothing() {
+    fn a_day_of_either_engine_is_listed_once() {
         let both = union(
             days(&[(1, false), (2, true)]),
             days(&[(1, true), (3, false)]),
         );
-        assert_eq!(
-            both.unwrap(),
-            days(&[(1, true), (2, true), (3, false)]).unwrap()
-        );
-        let failed = || Err(Error::StorageUnavailable);
-        let one = days(&[(1, true)]).unwrap();
-        assert_eq!(union(failed(), days(&[(1, true)])).unwrap(), one);
-        assert_eq!(union(days(&[(1, true)]), failed()).unwrap(), one);
-        assert!(union(failed(), failed()).is_err());
+        assert_eq!(both, days(&[(1, true), (2, true), (3, false)]));
     }
 }
