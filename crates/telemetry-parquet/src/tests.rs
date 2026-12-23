@@ -935,3 +935,30 @@ fn merges_a_day_once_it_has_enough_segments() {
     assert_eq!(files(&dir), [DAY_FILE]);
     assert_eq!(scanned(&store, 0, 10), gauges(1..7));
 }
+
+#[test]
+fn rows_of_a_page_longer_than_a_chunk_are_all_read() {
+    use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
+
+    let dir = temp_dir("chunks");
+    let store = open(&dir);
+    let points: Vec<Point> = (0..3000).map(|time| gauge(time, 1)).collect();
+    store.append(points.clone()).unwrap();
+    store.compact().unwrap();
+    let scanned = store.scan_metrics(700, 2900).unwrap();
+    assert_eq!(debug(&scanned), debug(&points[700..2900]));
+
+    let file = File::open(dir.0.join("metrics/1970-01-01.parquet")).unwrap();
+    let mut shared = SharedSeries::new();
+    let mut files = [SegmentFile::open(file, None, &mut shared).unwrap()];
+    let id = *shared.keys().next().unwrap();
+    let order = Order::Backward(2900);
+    let mut times = Vec::new();
+    let cursors = file_cursors(&mut files, id, codec::metric_kind(&shared[&id]).unwrap()).unwrap();
+    merge(cursors, order, |row| {
+        times.push(row.time);
+        Ok(true)
+    })
+    .unwrap();
+    assert!(times.into_iter().eq((0..2900).rev()));
+}

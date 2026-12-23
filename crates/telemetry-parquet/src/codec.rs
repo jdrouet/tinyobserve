@@ -1,6 +1,7 @@
 //! The private prost types of the WAL and the segment footer blobs (ADR 0003).
 
 use prost::Message;
+use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     self as telemetry, AnyValue, KeyValue, MetricKind, Number, Point, PointValue, QueryError,
     Temporality,
@@ -126,8 +127,8 @@ pub(crate) struct Row {
     pub start_time: u64,
     #[prost(uint32, tag = "4")]
     pub flags: u32,
-    #[prost(bytes = "vec", optional, tag = "5")]
-    pub bounds: Option<Vec<u8>>,
+    #[prost(bytes = "bytes", optional, tag = "5")]
+    pub bounds: Option<Bytes>,
     #[prost(oneof = "Value", tags = "6, 7, 8")]
     pub value: Option<Value>,
 }
@@ -138,8 +139,8 @@ pub(crate) enum Value {
     Int(i64),
     #[prost(double, tag = "7")]
     Double(f64),
-    #[prost(bytes, tag = "8")]
-    Blob(Vec<u8>),
+    #[prost(bytes = "bytes", tag = "8")]
+    Blob(Bytes),
 }
 
 /// One WAL record: a Batch's part for one day, and the Series the WAL has not defined yet.
@@ -161,8 +162,8 @@ pub(crate) struct Catalogue {
 
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct BoundsList {
-    #[prost(bytes = "vec", repeated, tag = "1")]
-    pub bounds: Vec<Vec<u8>>,
+    #[prost(bytes = "bytes", repeated, tag = "1")]
+    pub bounds: Vec<Bytes>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -283,7 +284,8 @@ pub(crate) fn encode_point(point: &Point, resource: &[u8]) -> (Row, Vec<u8>) {
                         explicit_bounds: explicit_bounds.to_vec(),
                         ..Default::default()
                     }
-                    .encode_to_vec(),
+                    .encode_to_vec()
+                    .into(),
                 );
             }
             Value::Blob(
@@ -295,7 +297,8 @@ pub(crate) fn encode_point(point: &Point, resource: &[u8]) -> (Row, Vec<u8>) {
                     min: histogram.min,
                     max: histogram.max,
                 }
-                .encode_to_vec(),
+                .encode_to_vec()
+                .into(),
             )
         }
         PointValue::Summary(summary) => Value::Blob(
@@ -308,7 +311,8 @@ pub(crate) fn encode_point(point: &Point, resource: &[u8]) -> (Row, Vec<u8>) {
                     .map(|&(quantile, value)| ValueAtQuantile { quantile, value })
                     .collect(),
             }
-            .encode_to_vec(),
+            .encode_to_vec()
+            .into(),
         ),
     };
     let row = Row {
@@ -413,7 +417,7 @@ pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<Po
         _ => Err(Error::Corrupt("value")),
     };
     let blob = || match &row.value {
-        Some(Value::Blob(blob)) => Ok(blob.as_slice()),
+        Some(Value::Blob(blob)) => Ok(blob.as_ref()),
         _ => Err(Error::Corrupt("value")),
     };
     Ok(match kind {
@@ -427,10 +431,15 @@ pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<Po
             temporality,
         },
         MetricKind::Histogram { temporality } => {
-            let mut histogram = Histogram::decode(blob()?)?;
-            if let Some(bounds) = &row.bounds {
-                histogram.merge(bounds.as_slice())?;
-            }
+            let (blob, bounds) = (blob()?, row.bounds.as_deref().unwrap_or_default());
+            // Sized up front: prost grows a list value by value, which is slow under musl.
+            let mut histogram = Histogram {
+                bucket_counts: Vec::with_capacity(blob.len() / size_of::<u64>()),
+                explicit_bounds: Vec::with_capacity(bounds.len() / size_of::<f64>()),
+                ..Histogram::default()
+            };
+            histogram.merge(blob)?;
+            histogram.merge(bounds)?;
             PointValue::Histogram {
                 histogram: telemetry::Histogram {
                     count: histogram.count,

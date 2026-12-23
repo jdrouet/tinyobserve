@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use prost::Message;
+use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     self as telemetry, KeyValue, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags,
     Point, QueryError,
@@ -31,8 +32,8 @@ const FLUSH_BYTES: usize = 16 * 1024 * 1024;
 const SEGMENT_PAGE_ROWS: usize = 1024;
 const COMPACT_PAGE_ROWS: usize = 4096;
 /// A row group is cut at either limit.
-const GROUP_ROWS: usize = 128 * 1024;
-const GROUP_BYTES: usize = 16 * 1024 * 1024;
+const GROUP_ROWS: usize = 64 * 1024;
+const GROUP_BYTES: usize = 8 * 1024 * 1024;
 
 /// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
@@ -88,7 +89,7 @@ impl Day {
                 Some(codec::Value::Blob(blob)) => blob.len(),
                 _ => 0,
             };
-            self.bytes += size_of::<Row>() + blob + row.bounds.as_ref().map_or(0, Vec::len);
+            self.bytes += size_of::<Row>() + blob + row.bounds.as_ref().map_or(0, Bytes::len);
         }
         self.rows.extend(record.points);
         self.keys.insert(record.key);
@@ -355,24 +356,25 @@ impl Inner {
         if day.rows.is_empty() {
             return Ok(());
         }
-        let Day { series, rows, .. } = day;
-        // Stable, so equal keys keep their arrival order.
-        rows.sort_by(|a, b| {
-            (&series[&a.series].name, a.series, a.time).cmp(&(
-                &series[&b.series].name,
-                b.series,
-                b.time,
-            ))
-        });
+        let Day { series, rows, .. } = &*day;
+        let mut ordered: Vec<&Series> = series.values().collect();
+        ordered.sort_unstable_by_key(|series| (&series.name, series.id));
+        let ranks: HashMap<i64, usize> = ordered.iter().map(|s| s.id).zip(0..).collect();
+        // The index comes last, so equal times keep their arrival order.
+        let mut sorted = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            let rank = ranks
+                .get(&row.series)
+                .ok_or(Error::Corrupt("row without a Series"))?;
+            sorted.push((*rank, row.time, index));
+        }
+        sorted.sort_unstable();
         let path = self.dir.join(format!("{name}.{}.seg.parquet", day.next));
         let tmp = path.with_extension("parquet.tmp");
         let mut writer =
             SegmentWriter::create(&tmp, self.page_rows, self.group_rows, self.group_bytes)?;
-        for row in rows.iter() {
-            let series = series
-                .get(&row.series)
-                .ok_or(Error::Corrupt("row without a Series"))?;
-            writer.push(series, row.clone())?;
+        for (rank, _, index) in sorted {
+            writer.push(ordered[rank], rows[index].clone())?;
         }
         writer.finish(&day.buffered_keys, None)?.sync_all()?;
         fs::rename(&tmp, &path)?;

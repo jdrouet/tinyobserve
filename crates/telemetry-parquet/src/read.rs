@@ -10,6 +10,7 @@ use parquet::data_type::{ByteArrayType, DataType, DoubleType, Int32Type, Int64Ty
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::serialized_reader::ReadOptionsBuilder;
+use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     Aggregator, DEFAULT_METRIC_LIMITS, MetricKind, MetricName, MetricNameKind, MetricQuery,
     MetricResult, Point, QueryError,
@@ -22,6 +23,9 @@ use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
 pub(crate) const MAX_ROWS: usize = 2_000_000;
 const BASELINE_DAYS: u64 = 1;
 const TIME_COLUMN: usize = 1;
+/// Rows decoded at once. It keeps every buffer of rows under 128 KiB, above which musl maps and
+/// unmaps memory for each one.
+const CHUNK_ROWS: usize = 512;
 
 /// `range` as inclusive bounds, `None` when no time a `SQLite` day file can hold lies in it.
 fn window(range: Range<u64>) -> Option<(u64, u64)> {
@@ -186,7 +190,7 @@ pub(crate) struct SegmentFile {
     reader: SerializedFileReader<File>,
     /// Ascending by id.
     entries: Vec<Entry>,
-    bounds: Vec<Vec<u8>>,
+    bounds: Vec<Bytes>,
     open: Option<(usize, Columns)>,
 }
 
@@ -370,7 +374,7 @@ impl SegmentFile {
                         value: int
                             .map(Value::Int)
                             .or(double.map(Value::Double))
-                            .or(blob.map(|b| Value::Blob(b.data().to_vec()))),
+                            .or(blob.map(|b| Value::Blob(b.data().to_vec().into()))),
                     })
                 },
             )
@@ -386,7 +390,7 @@ pub(crate) enum Order {
     Backward(u64),
 }
 
-/// The rows of one Series in one file or in the buffer, decoded one page at a time.
+/// The rows of one Series in one file or in the buffer, decoded at most `CHUNK_ROWS` at a time.
 pub(crate) struct Cursor<'a> {
     ready: VecDeque<Row>,
     file: Option<FileRows<'a>>,
@@ -415,7 +419,7 @@ impl Cursor<'_> {
 }
 
 impl FileRows<'_> {
-    /// The next page of rows in `start..=last`; times ascend within a Series.
+    /// The next rows in `start..=last`; times ascend within a Series.
     fn forward(&mut self, start: u64, last: u64) -> Result<VecDeque<Row>, Error> {
         let Self {
             file,
@@ -430,11 +434,13 @@ impl FileRows<'_> {
             }
             let group = piece.group;
             let (page, _, max) = file.time_page(group, piece.rows.start)?;
-            let rows = piece.rows.start..page.end.min(piece.rows.end);
-            piece.rows.start = rows.end;
+            let end = page.end.min(piece.rows.end);
             if max.cast_unsigned() < start {
+                piece.rows.start = end;
                 continue;
             }
+            let rows = piece.rows.start..end.min(piece.rows.start + CHUNK_ROWS);
+            piece.rows.start = rows.end;
             let times = file.times(group, rows.clone())?;
             let low = times.partition_point(|&t| t < start);
             let high = times.partition_point(|&t| t <= last);
@@ -448,7 +454,7 @@ impl FileRows<'_> {
         Ok(VecDeque::new())
     }
 
-    /// The previous page of rows before `before`, latest first.
+    /// The previous rows before `before`, latest first.
     fn backward(&mut self, before: u64) -> Result<VecDeque<Row>, Error> {
         let Self {
             file,
@@ -463,11 +469,13 @@ impl FileRows<'_> {
             }
             let group = piece.group;
             let (page, min, _) = file.time_page(group, piece.rows.end - 1)?;
-            let rows = page.start.max(piece.rows.start)..piece.rows.end;
-            piece.rows.end = rows.start;
+            let first = page.start.max(piece.rows.start);
             if min.cast_unsigned() >= before {
+                piece.rows.end = first;
                 continue;
             }
+            let rows = first.max(piece.rows.end.saturating_sub(CHUNK_ROWS))..piece.rows.end;
+            piece.rows.end = rows.start;
             let times = file.times(group, rows.clone())?;
             let count = times.partition_point(|&t| t < before);
             if count > 0 {

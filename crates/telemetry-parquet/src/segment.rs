@@ -15,6 +15,7 @@ use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
 use prost::Message;
+use prost::bytes::Bytes;
 
 use crate::Error;
 use crate::codec::{BoundsList, Catalogue, Keys, Row, Series, Value};
@@ -78,7 +79,7 @@ pub(crate) struct SegmentWriter {
     columns: Columns,
     catalogue: Catalogue,
     bounds: BoundsList,
-    bounds_ids: HashMap<Vec<u8>, i32>,
+    bounds_ids: HashMap<Bytes, i32>,
     rows: u64,
     /// Estimated size of the row group being built.
     bytes: usize,
@@ -98,7 +99,9 @@ impl SegmentWriter {
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
             .set_data_page_row_count_limit(page_rows)
             .set_write_batch_size(page_rows)
-            .set_statistics_enabled(EnabledStatistics::Page)
+            // Queries only use those of `time`, and load the page index of a whole file.
+            .set_statistics_enabled(EnabledStatistics::None)
+            .set_column_statistics_enabled(ColumnPath::from("time"), EnabledStatistics::Page)
             .set_offset_index_disabled(false)
             .set_dictionary_enabled(false);
         for column in ["series", "start_time", "flags", "bounds"] {
@@ -366,7 +369,9 @@ pub(crate) mod test_reader {
                 let value = int[i]
                     .map(Value::Int)
                     .or(double[i].map(Value::Double))
-                    .or(blob[i].as_ref().map(|b| Value::Blob(b.data().to_vec())));
+                    .or(blob[i]
+                        .as_ref()
+                        .map(|b| Value::Blob(b.data().to_vec().into())));
                 rows.push(Row {
                     series: id[i].unwrap(),
                     time: time[i].unwrap().cast_unsigned(),
