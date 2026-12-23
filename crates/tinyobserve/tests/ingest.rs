@@ -779,7 +779,7 @@ fn confirmed_logs_survive_kill_and_restart() {
 }
 
 #[test]
-fn a_full_disk_refuses_a_batch_before_reading_it() {
+fn a_full_disk_refuses_a_batch_without_waiting_for_its_body() {
     const TEST: &str = "disk_full_early";
     let server = Server::start(TEST).restart_with_cap(1);
 
@@ -806,6 +806,39 @@ fn a_refused_unread_body_does_not_poison_a_persistent_connection() {
         !String::from_utf8_lossy(&raw).contains("400 Bad Request"),
         "body bytes were parsed as a request"
     );
+}
+
+/// Sends a whole Batch of the largest size before reading the reply, as an exporter does.
+fn post_largest_body(server: &Server) -> Response {
+    let mut stream = TcpStream::connect(server.addr).unwrap();
+    stream.set_read_timeout(Some(common::TIMEOUT)).unwrap();
+    let head = format!(
+        "POST /v1/logs HTTP/1.1\r\nhost: tinyobserve\r\nauthorization: Bearer secret\r\n\
+         content-type: application/x-protobuf\r\nconnection: close\r\n\
+         content-length: {MAX_BODY_BYTES}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream
+        .write_all(&vec![0xFF; MAX_BODY_BYTES])
+        .expect("the server reads the body it refuses");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    parse(&raw)
+}
+
+#[test]
+fn a_refused_batch_with_a_large_body_gets_its_reply() {
+    let server = Server::start("refused_large_body");
+    let stalled = stall_mid_body(&server, 4);
+    let small = timonier_batch(&[&unique_id()]);
+    eventually(|| (server.post_valid(&small).status == 503).then_some(()));
+    let refused = post_largest_body(&server);
+    assert_eq!(refused.status, 503);
+    assert_eq!(refused.header("retry-after"), Some("1"));
+    drop(stalled);
+
+    let server = server.restart_with_cap(1);
+    assert_disk_full(&post_largest_body(&server));
 }
 
 #[test]
