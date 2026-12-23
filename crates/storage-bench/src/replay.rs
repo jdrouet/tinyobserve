@@ -136,8 +136,9 @@ impl Args {
         if self.batch_points.is_some() && !replaying {
             return Err("only replay takes --batch-points".into());
         }
-        if self.merge_every.is_some() && !(replaying && engine == Engine::Parquet) {
-            return Err("--merge-every goes with replay --engine parquet".into());
+        let appending = replaying || scenario == "ingest";
+        if self.merge_every.is_some() && !(appending && engine == Engine::Parquet) {
+            return Err("--merge-every goes with ingest or replay, --engine parquet".into());
         }
         let queried = ["p95-by-service", "rate", "verify"].contains(&scenario);
         if self.metric.is_some() && !(queried && self.day.is_some()) {
@@ -217,34 +218,75 @@ impl Appended {
     }
 }
 
-/// What the daytime merges of a replay added up to.
+/// What the daytime merges of an ingest or a replay added up to.
 #[derive(Default)]
-struct Merges {
+pub(crate) struct Merges {
     count: usize,
     spent: Duration,
     longest: Duration,
 }
 
-/// Merges days of `every` segments until the sender of `appending` is dropped.
-fn merge_while(
-    store: &ParquetMetricStore,
-    every: usize,
-    appending: &mpsc::Receiver<()>,
-) -> Result<Merges, Failure> {
-    let mut merges = Merges::default();
-    while appending.recv_timeout(MERGE_PAUSE) == Err(mpsc::RecvTimeoutError::Timeout) {
-        let started = Instant::now();
-        let count = store
-            .merge_segments(every)
-            .map_err(|e| Failure::Io(format!("replay: merge: {e}")))?;
-        if count > 0 {
-            let taken = started.elapsed();
-            merges.count += count;
-            merges.spent += taken;
-            merges.longest = merges.longest.max(taken);
-        }
+impl Merges {
+    /// Runs `append`, merging days of `every` segments on another thread until it returns.
+    pub(crate) fn during<T>(
+        &mut self,
+        backend: &Backend,
+        every: Option<usize>,
+        append: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let (Backend::Parquet(store), Some(every)) = (backend, every) else {
+            return append();
+        };
+        thread::scope(|scope| {
+            let (appending, stopped) = mpsc::channel();
+            let running = scope.spawn(move || self.merge_while(store, every, &stopped));
+            let appended = append();
+            drop(appending);
+            // A failed merge can be why an append was refused.
+            running
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            appended
+        })
     }
-    Ok(merges)
+
+    /// Merges until the sender of `appending` is dropped.
+    fn merge_while(
+        &mut self,
+        store: &ParquetMetricStore,
+        every: usize,
+        appending: &mpsc::Receiver<()>,
+    ) -> Result<(), Failure> {
+        while appending.recv_timeout(MERGE_PAUSE) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let started = Instant::now();
+            let count = store
+                .merge_segments(every)
+                .map_err(|e| Failure::Io(format!("merge: {e}")))?;
+            if count > 0 {
+                let taken = started.elapsed();
+                self.count += count;
+                self.spent += taken;
+                self.longest = self.longest.max(taken);
+            }
+        }
+        Ok(())
+    }
+
+    /// The report fields, none without `--merge-every`.
+    pub(crate) fn fields(
+        &self,
+        every: Option<usize>,
+    ) -> Result<Vec<(&'static str, serde_json::Value)>, Failure> {
+        let Some(every) = every else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![
+            ("merge_every", json!(every)),
+            ("merges", json!(self.count)),
+            ("merge_total_ns", json!(nanos(self.spent)?)),
+            ("merge_max_ns", json!(nanos(self.longest)?)),
+        ])
+    }
 }
 
 /// Appends every Point of the day in `source`, read one window at a time.
@@ -273,16 +315,13 @@ async fn append_day(
     Ok(appended)
 }
 
-/// The fields a replay adds to the report.
-type Added = Vec<(&'static str, serde_json::Value)>;
-
 /// Appends the day to a new store in `db/run-1`.
 pub(crate) fn replay(
     runtime: &Runtime,
     args: &Args,
     engine: Engine,
     db: &Path,
-) -> Result<(Measured, Added), Failure> {
+) -> Result<Measured, Failure> {
     let (Some(from), Some(day), Some(limit)) = (&args.from, &args.day, args.batch_points) else {
         unreachable!("replay is parsed with all three")
     };
@@ -291,22 +330,10 @@ pub(crate) fn replay(
         SqliteStore::open(from).map_err(|e| Failure::Io(format!("{}: {e}", from.display())))?;
     let dir = claim(db, 1)?.remove(0);
     let backend = Backend::open(engine, &dir, STATEMENT_DEADLINE)?;
-    let append = || runtime.block_on(append_day(&source, day, limit, &backend));
-    let (appended, merges) = match (&backend, args.merge_every) {
-        (Backend::Parquet(store), Some(every)) => thread::scope(|scope| {
-            let (appending, stopped) = mpsc::channel();
-            let running = scope.spawn(move || merge_while(store, every, &stopped));
-            let appended = append();
-            drop(appending);
-            let merges = running
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            // A failed merge can be why an append was refused.
-            let merges = merges?;
-            Ok::<_, Failure>((appended?, Some(merges)))
-        })?,
-        _ => (append()?, None),
-    };
+    let mut merges = Merges::default();
+    let appended = merges.during(&backend, args.merge_every, || {
+        runtime.block_on(append_day(&source, day, limit, &backend))
+    })?;
     if appended.points == 0 {
         return Err(Failure::Io(format!("{} holds no Points", from.display())));
     }
@@ -315,24 +342,17 @@ pub(crate) fn replay(
         "{sample} ns for {} items in {} Batches",
         appended.points, appended.batches
     );
-    let measured = Measured {
-        samples: vec![sample],
-        items: appended.points,
-        append_max: Some(nanos(appended.slowest)?),
-    };
-    let mut fields = vec![
+    let mut added = vec![
         ("batches", json!(appended.batches)),
         ("batch_points", json!(limit)),
     ];
-    if let Some(merges) = merges {
-        fields.extend([
-            ("merge_every", json!(args.merge_every)),
-            ("merges", json!(merges.count)),
-            ("merge_total_ns", json!(nanos(merges.spent)?)),
-            ("merge_max_ns", json!(nanos(merges.longest)?)),
-        ]);
-    }
-    Ok((measured, fields))
+    added.extend(merges.fields(args.merge_every)?);
+    Ok(Measured {
+        samples: vec![sample],
+        items: appended.points,
+        append_max: Some(nanos(appended.slowest)?),
+        added,
+    })
 }
 
 #[cfg(test)]

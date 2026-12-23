@@ -322,7 +322,7 @@ fn replayed_options_are_refused_where_they_do_not_apply() {
         (
             replay,
             " --batch-points 5 --merge-every 2",
-            "--merge-every goes with replay --engine parquet",
+            "--merge-every goes with ingest or replay, --engine parquet",
         ),
         (
             replay,
@@ -332,7 +332,7 @@ fn replayed_options_are_refused_where_they_do_not_apply() {
         (
             query,
             " --data d --engine parquet --merge-every 2",
-            "--merge-every goes with replay --engine parquet",
+            "--merge-every goes with ingest or replay, --engine parquet",
         ),
         (query, "", "--data is required"),
         (

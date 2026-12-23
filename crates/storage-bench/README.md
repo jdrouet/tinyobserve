@@ -15,7 +15,7 @@ There is no benchmark framework. Timing is `std::time::Instant` and the spread i
 ## Usage
 
 ```
-tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] [--warmup N]
+tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] [--warmup N] [--merge-every N]
 tinyobserve-storage-bench --scenario verify --db DIR --against DIR --data DIR|--from DIR --day DATE [--metric NAME]
 tinyobserve-storage-bench --scenario replay --from DIR --day DATE --batch-points N --db DIR --commit SHA [--engine sqlite|parquet] [--merge-every N]
 ```
@@ -73,7 +73,7 @@ On day data `severity-counts` can be partial: read it as a lower bound, not as a
 - Batch boundaries are not stored. Consecutive Points with the same resource and the same timestamp second form a group, and groups are joined in time order while the Batch holds at most `--batch-points` Points. A larger group is one Batch. Pass the day's Points per Batch: `SELECT (SELECT count(*) FROM points) / (SELECT count(*) FROM batches)` on the day file. Both engines get the same Batches.
 - The rebuilt Batches differ from the original ones in their size and members. The original ones followed the requests of the senders and the order of arrival. The rebuilt ones follow time order, so late Points are never late and a Batch never spans a wide time range. Retried Batches are not replayed.
 - The JSON has the fields of `ingest`, with one sample, the summed time of the `append` calls, and `batches` and `batch_points`.
-- `--merge-every N`, with `--engine parquet`, runs a thread that calls `merge_segments(N)` while the appends go on: a day with at least N segments is merged into its `D.parquet`. Nothing is merged after the last append, so up to N-1 segments stay, or more if they were flushed during the last merge. The JSON adds `merge_every`, `merges`, `merge_total_ns` and `merge_max_ns`.
+- `--merge-every N`, with `--engine parquet`, on `ingest` too, runs a thread that calls `merge_segments(N)` while the appends go on: a day with at least N segments is merged into its `D.parquet`. Nothing is merged after the last append, so up to N-1 segments stay, or more if they were flushed during the last merge. The JSON adds `merge_every`, `merges`, `merge_total_ns` and `merge_max_ns`.
 
 A query on a replayed store takes `--day DATE` instead of `--data`. `p95-by-service` and `rate` cover the last 6 hours of the day, `names` the whole day. `--metric NAME` replaces the metric of `p95-by-service` or `rate`. `compact` takes `--day` too.
 

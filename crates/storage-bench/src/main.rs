@@ -23,7 +23,7 @@ use tinyobserve_telemetry_parquet::ParquetMetricStore;
 
 const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME \
                      --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] \
-                     [--warmup N]\n       tinyobserve-storage-bench --scenario verify --db DIR \
+                     [--warmup N] [--merge-every N]\n       tinyobserve-storage-bench --scenario verify --db DIR \
                      --against DIR --data DIR|--from DIR --day DATE [--metric NAME]\n       \
                      tinyobserve-storage-bench --scenario replay --from DIR --day DATE \
                      --batch-points N --db DIR --commit SHA [--engine sqlite|parquet] \
@@ -413,36 +413,56 @@ struct Measured {
     items: u64,
     /// The slowest single append, for ingest.
     append_max: Option<u64>,
+    /// Fields only this scenario adds to the report.
+    added: Vec<(&'static str, serde_json::Value)>,
 }
 
-/// One sample per directory: the summed time of the `append` calls of every file, in order.
-async fn ingest(
+/// The summed time of the `append` calls of every file in order, the items and the slowest call.
+async fn append_files(
     store: Store,
-    engine: Engine,
+    files: &[PathBuf],
+    backend: &Backend,
+) -> Result<(Duration, u64, Duration), Failure> {
+    let (mut spent, mut count, mut slowest) = (Duration::ZERO, 0, Duration::ZERO);
+    for file in files {
+        let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
+        let bytes = fs::read(file).map_err(|e| at(&e))?;
+        let batch = Batch::load(store, &bytes).map_err(|e| at(&e))?;
+        count += batch.len() as u64;
+        let received = nanos(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default(),
+        )?;
+        let started = Instant::now();
+        batch.append(backend, received).await.map_err(|e| at(&e))?;
+        let taken = started.elapsed();
+        spent += taken;
+        slowest = slowest.max(taken);
+    }
+    Ok((spent, count, slowest))
+}
+
+/// One sample per directory.
+fn ingest(
+    runtime: &tokio::runtime::Runtime,
+    opts: &Opts,
     files: &[PathBuf],
     dirs: &[PathBuf],
 ) -> Result<Measured, Failure> {
     let (mut samples, mut items) = (Vec::new(), 0);
     let mut slowest = Duration::ZERO;
+    #[cfg(feature = "parquet")]
+    let mut merges = replay::Merges::default();
     for (index, dir) in dirs.iter().enumerate() {
-        let backend = Backend::open(engine, dir, STATEMENT_DEADLINE)?;
-        let (mut spent, mut count) = (Duration::ZERO, 0);
-        for file in files {
-            let at = |e: &dyn std::fmt::Display| Failure::Io(format!("{}: {e}", file.display()));
-            let bytes = fs::read(file).map_err(|e| at(&e))?;
-            let batch = Batch::load(store, &bytes).map_err(|e| at(&e))?;
-            count += batch.len() as u64;
-            let received = nanos(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default(),
-            )?;
-            let started = Instant::now();
-            batch.append(&backend, received).await.map_err(|e| at(&e))?;
-            let taken = started.elapsed();
-            spent += taken;
-            slowest = slowest.max(taken);
-        }
+        let backend = Backend::open(opts.engine, dir, STATEMENT_DEADLINE)?;
+        let append = || runtime.block_on(append_files(opts.store, files, &backend));
+        #[cfg(feature = "parquet")]
+        let appended = merges.during(&backend, opts.replayed.merge_every, append)?;
+        #[cfg(not(feature = "parquet"))]
+        let appended = append()?;
+        let (spent, count, longest) = appended;
+        slowest = slowest.max(longest);
         let sample = nanos(spent)?;
         eprintln!(
             "run {}/{}: {sample} ns for {count} items",
@@ -456,6 +476,10 @@ async fn ingest(
         samples,
         items,
         append_max: Some(nanos(slowest)?),
+        #[cfg(feature = "parquet")]
+        added: merges.fields(opts.replayed.merge_every)?,
+        #[cfg(not(feature = "parquet"))]
+        added: Vec::new(),
     })
 }
 
@@ -472,6 +496,7 @@ fn compact(db: &Path) -> Result<Measured, Failure> {
         samples: vec![nanos(spent)?],
         items: 0,
         append_max: None,
+        added: Vec::new(),
     })
 }
 
@@ -726,6 +751,7 @@ async fn query(opts: &Opts, deadline: Duration) -> Result<Measured, Failure> {
         samples,
         items,
         append_max: None,
+        added: Vec::new(),
     })
 }
 
@@ -750,36 +776,27 @@ fn run(
         writeln!(stdout, "{summary}")?;
         return Ok(());
     }
-    #[cfg(feature = "parquet")]
-    let mut added = Vec::new();
     let measured = match opts.scenario.as_str() {
         #[cfg(feature = "parquet")]
         "compact" => compact(&opts.db)?,
         #[cfg(feature = "parquet")]
-        "replay" => {
-            let (measured, fields) =
-                replay::replay(&runtime, &opts.replayed, opts.engine, &opts.db)?;
-            added = fields;
-            measured
-        }
+        "replay" => replay::replay(&runtime, &opts.replayed, opts.engine, &opts.db)?,
         _ => match &opts.data {
             Some(data) if ingesting => {
                 let files = discover(data, opts.store)?;
                 let dirs = claim(&opts.db, opts.runs)?;
-                runtime.block_on(ingest(opts.store, opts.engine, &files, &dirs))?
+                ingest(&runtime, &opts, &files, &dirs)?
             }
             _ => runtime.block_on(query(&opts, deadline))?,
         },
     };
-    #[cfg_attr(not(feature = "parquet"), allow(unused_mut))]
     let mut report = report(
         &opts,
         &measured.samples,
         measured.items,
         measured.append_max,
     );
-    #[cfg(feature = "parquet")]
-    for (field, value) in added {
+    for (field, value) in measured.added {
         report[field] = value;
     }
     writeln!(stdout, "{report}")?;
@@ -1718,7 +1735,13 @@ mod tests {
             let report = execute(list).unwrap();
             assert_eq!(report["engine"], db);
             assert!(report["append_max_ns"].as_u64().unwrap() <= report["max"].as_u64().unwrap());
+            assert!(report.get("merges").is_none());
         }
+        let mut list = ingest_args("metrics", &data, &dir.0.join("merged"), "1");
+        list.extend(["--engine", "parquet", "--merge-every", "4"].map(String::from));
+        let report = execute(list).unwrap();
+        assert_eq!(report["merge_every"], 4);
+        assert_eq!(report["merges"], 0, "too few Points for a segment");
         let (sqlite, store) = (dir.0.join("sqlite/run-1"), dir.0.join("parquet/run-1"));
         let verify = || {
             let list = [
