@@ -5,6 +5,7 @@ Amended by ADR 0016: a retry does not store again the rows a day file already co
 Amended by ADR 0032: a retried log record with no time is stored once when the retry arrives within 60 seconds.
 
 Note: `run` also watches the Alert evaluator, the notification task, the self-metrics task and the reload task (#431). When one of them stops unexpectedly, tinyobserve logs `error: evaluator task stopped`, `error: notification task stopped`, `error: self-metrics task stopped` or `error: reload task stopped` and exits with status 1. Once tinyobserve is serving, every exit with status 1, a storage thread stop included, waits at most 5 seconds for blocking work, such as a reload stuck reading its config file.
+Amended by ADR 0060: the `parquet` engine has its own writer, reader and merger threads. Its writer stops at the first failed write, and a stopped merger also ends the process.
 
 A Batch is acknowledged with 200 only after its transaction is committed. When storage fails, tinyobserve refuses the Batch and, if a storage thread dies, exits so that the service manager brings it back with fresh threads.
 

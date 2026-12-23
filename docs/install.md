@@ -609,6 +609,33 @@ MemoryMax=512M
 
 Then run `sudo systemctl restart tinyobserve`.
 
+### Metrics storage engine
+
+`storage.metrics` selects how metric points are stored: `"sqlite"`, the default, or `"parquet"`. Logs and traces are always in SQLite. `"parquet"` is being evaluated. It needs a binary built with the `parquet` feature, which the release binaries, packages and images do not have:
+
+```sh
+cargo build -p tinyobserve --release --locked --features parquet
+docker build --build-arg FEATURES=parquet -t tinyobserve .
+```
+
+A build without the feature refuses to start with `storage.metrics = "parquet"`, and so does `--check`. A reload does not change the engine: restart the service.
+
+No data is converted. Each engine reads only the days it wrote, so after a change the earlier metrics are hidden from queries, dashboards and Monitors. Changing back shows them again. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are:
+
+```
+metric days of the sqlite engine, which is not selected, kept until retention but not queried: 30
+```
+
+Before you install a version that does not know the `storage.metrics` key, remove the line from the config, or that version refuses to start.
+
+A build without the `parquet` feature never deletes Parquet files. Their space still counts for `disk_cap_percent`, so the disk cap deletes other data in their place. After you return to such a build, stop tinyobserve and remove them by hand. This deletes the metrics that the `parquet` engine stored:
+
+```sh
+sudo systemctl stop tinyobserve
+sudo find /var/lib/tinyobserve/metrics -maxdepth 1 \( -name '*.parquet' -o -name '*.wal' -o -name '*.parquet.tmp' \) -delete
+sudo systemctl start tinyobserve
+```
+
 ### Monitors and Connectors
 
 The `[alerting]` section declares Monitors and the Connectors that receive their alerts. A Connector is an ntfy topic or a webhook URL. tinyobserve evaluates the Monitors and records their Alerts and notifies the Connectors of each Monitor. A config without `[alerting]` is valid.
