@@ -14,11 +14,11 @@ use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
-use prost::Message;
-use prost::bytes::Bytes;
+use prost::bytes::{Buf, Bytes};
+use prost::{Message, decode_length_delimiter};
 
 use crate::Error;
-use crate::codec::{BoundsList, Catalogue, Keys, Row, Series, Value};
+use crate::codec::{BoundsList, Catalogue, Keys, Row, Series, SeriesName, Value};
 
 const SCHEMA: &str = "message points {
     REQUIRED INT64 series;
@@ -263,14 +263,10 @@ pub(crate) fn embedded<M: Message + Default>(
     file: &File,
     name: &str,
 ) -> Result<M, Error> {
-    Ok(M::decode(blob(metadata, file, name)?.as_ref())?)
+    Ok(M::decode(blob(metadata, file, name)?)?)
 }
 
-fn blob(
-    metadata: &ParquetMetaData,
-    file: &File,
-    name: &str,
-) -> Result<impl AsRef<[u8]> + std::ops::Deref<Target = [u8]>, Error> {
+fn blob(metadata: &ParquetMetaData, file: &File, name: &str) -> Result<Bytes, Error> {
     let (offset, length) = footer_entry(metadata, name)
         .and_then(|location| location.split_once(':'))
         .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
@@ -278,20 +274,30 @@ fn blob(
     Ok(file.get_bytes(offset, length)?)
 }
 
-/// The catalogue one entry at a time, so a reader keeps only what it needs of each.
+/// The Series called `name`, or all of them, one at a time so a reader keeps only what it needs.
 pub(crate) fn for_each_series(
     metadata: &ParquetMetaData,
     file: &File,
+    name: Option<&str>,
     mut visit: impl FnMut(Series) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let blob = blob(metadata, file, SERIES_KEY)?;
-    let mut rest: &[u8] = &blob;
+    let mut rest = blob(metadata, file, SERIES_KEY)?;
     while !rest.is_empty() {
         // Every entry is field 1 of `Catalogue`, length-delimited.
-        rest = rest
-            .strip_prefix(&[0x0a])
-            .ok_or(Error::Corrupt("series catalogue"))?;
-        visit(Series::decode_length_delimited(&mut rest)?)?;
+        if rest.get_u8() != 0x0a {
+            return Err(Error::Corrupt("series catalogue"));
+        }
+        let length = decode_length_delimiter(&mut rest)?;
+        if length > rest.len() {
+            return Err(Error::Corrupt("series catalogue"));
+        }
+        let entry = rest.split_to(length);
+        if let Some(name) = name
+            && SeriesName::decode(entry.clone())?.name != name.as_bytes()
+        {
+            continue;
+        }
+        visit(Series::decode(entry)?)?;
     }
     Ok(())
 }

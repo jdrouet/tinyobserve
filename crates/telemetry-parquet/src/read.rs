@@ -26,6 +26,8 @@ const TIME_COLUMN: usize = 1;
 /// Rows decoded at once. It keeps every buffer of rows under 128 KiB, above which musl maps and
 /// unmaps memory for each one.
 const CHUNK_ROWS: usize = 512;
+/// Rows decoded first when reading backwards: a baseline is most often the last row.
+const FIRST_BACKWARD_ROWS: usize = 8;
 
 /// `range` as inclusive bounds, `None` when no time a `SQLite` day file can hold lies in it.
 fn window(range: Range<u64>) -> Option<(u64, u64)> {
@@ -212,15 +214,13 @@ impl SegmentFile {
         let metadata = reader.metadata();
         let narrow = |n: u64| u32::try_from(n).map_err(|_| Error::Corrupt("row number"));
         let mut entries = Vec::new();
-        segment::for_each_series(metadata, &file, |found| {
-            if name.is_none_or(|name| found.name == name) {
-                entries.push(Entry {
-                    id: found.id,
-                    first_row: narrow(found.first_row)?,
-                    rows: narrow(found.rows)?,
-                });
-                series.entry(found.id).or_insert(found);
-            }
+        segment::for_each_series(metadata, &file, name, |found| {
+            entries.push(Entry {
+                id: found.id,
+                first_row: narrow(found.first_row)?,
+                rows: narrow(found.rows)?,
+            });
+            series.entry(found.id).or_insert(found);
             Ok(())
         })?;
         entries.sort_by_key(|entry| entry.id);
@@ -402,6 +402,8 @@ struct FileRows<'a> {
     id: i64,
     kind: MetricKind,
     pieces: VecDeque<Piece>,
+    /// Rows the next backward read decodes at most.
+    backward_rows: usize,
 }
 
 impl Cursor<'_> {
@@ -426,6 +428,7 @@ impl FileRows<'_> {
             id,
             kind,
             pieces,
+            ..
         } = self;
         while let Some(piece) = pieces.front_mut() {
             if piece.rows.is_empty() {
@@ -461,6 +464,7 @@ impl FileRows<'_> {
             id,
             kind,
             pieces,
+            backward_rows,
         } = self;
         while let Some(piece) = pieces.back_mut() {
             if piece.rows.is_empty() {
@@ -475,11 +479,14 @@ impl FileRows<'_> {
                 continue;
             }
             let rows = first.max(piece.rows.end.saturating_sub(CHUNK_ROWS))..piece.rows.end;
-            piece.rows.end = rows.start;
             let times = file.times(group, rows.clone())?;
             let count = times.partition_point(|&t| t < before);
+            let skipped = count.saturating_sub(*backward_rows);
+            piece.rows.end = rows.start + skipped;
             if count > 0 {
-                let mut found = file.rows(*id, *kind, group, rows.start, &times[..count])?;
+                *backward_rows = CHUNK_ROWS;
+                let from = rows.start + skipped;
+                let mut found = file.rows(*id, *kind, group, from, &times[skipped..count])?;
                 found.make_contiguous().reverse();
                 return Ok(found);
             }
@@ -506,6 +513,7 @@ pub(crate) fn file_cursors(
                 id,
                 kind,
                 pieces,
+                backward_rows: FIRST_BACKWARD_ROWS,
             }),
         });
     }
@@ -708,7 +716,7 @@ pub(crate) fn names(
     for day in days {
         for file in day.files {
             let reader = SerializedFileReader::new(file.try_clone()?)?;
-            segment::for_each_series(reader.metadata(), &file, |series| {
+            segment::for_each_series(reader.metadata(), &file, None, |series| {
                 add(series);
                 Ok(())
             })?;

@@ -116,6 +116,13 @@ pub(crate) struct Series {
     pub rows: u64,
 }
 
+/// The name of an encoded `Series`, read without copying or allocating.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct SeriesName {
+    #[prost(bytes = "bytes", tag = "2")]
+    pub name: Bytes,
+}
+
 /// One Point as stored: histogram bounds are kept apart from the value blob.
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct Row {
