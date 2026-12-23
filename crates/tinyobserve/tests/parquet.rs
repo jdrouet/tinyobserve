@@ -77,6 +77,13 @@ impl Server {
         dir
     }
 
+    /// Ends the server cleanly and hands back its folder.
+    fn stop(self) -> common::Tree {
+        let Self { child, dir, .. } = self;
+        drop(child);
+        dir
+    }
+
     fn metrics_dir(&self) -> PathBuf {
         self.dir.join("data/metrics")
     }
@@ -172,9 +179,11 @@ fn points_are_stored_in_parquet_queried_and_kept_once_over_a_retry() {
 
     let server = Server::start(server.kill(), "parquet");
     ingest_metrics(server.ingest, "svc", batch);
+    let tags = server.post("/api/metrics/tags", &body);
+    assert_eq!(tags["series"], 1, "{tags}");
     let data = server.dir.join("data");
     let metrics = server.metrics_dir();
-    let dir = server.kill();
+    let dir = server.stop();
     let store = ParquetMetricStore::open(&data).unwrap();
     assert_eq!(store.scan_metrics(0, u64::MAX).unwrap().len(), 1);
     let mut files = fs::read_dir(metrics).unwrap();
@@ -247,17 +256,17 @@ fn each_engine_shows_its_own_days_again_after_switching_back() {
     assert_eq!(server.unselected(), None);
     ingest_metrics(server.ingest, "svc", vec![gauge("first", now_nanos(), 1)]);
 
-    let server = Server::start(server.kill(), "parquet");
+    let server = Server::start(server.stop(), "parquet");
     assert_eq!(server.unselected(), Some(&*unselected_line("sqlite", 1)));
     assert!(server.names().is_empty());
     ingest_metrics(server.ingest, "svc", vec![gauge("second", now_nanos(), 2)]);
     assert_eq!(server.names(), ["second"]);
 
-    let server = Server::start(server.kill(), "sqlite");
+    let server = Server::start(server.stop(), "sqlite");
     assert_eq!(server.unselected(), Some(&*unselected_line("parquet", 1)));
     assert_eq!(server.names(), ["first"]);
 
-    let server = Server::start(server.kill(), "parquet");
+    let server = Server::start(server.stop(), "parquet");
     assert_eq!(server.names(), ["second"]);
 }
 
@@ -272,7 +281,7 @@ fn retention_and_the_disk_cap_delete_days_of_the_unselected_engine() {
         let metrics = server.metrics_dir();
         let expired = metrics.join(format!("1970-01-01.{ext}"));
         let old = metrics.join(format!("{}.{ext}", day_name(now_nanos() / DAY - 3)));
-        let dir = server.kill();
+        let dir = server.stop();
         fs::write(&expired, b"x").unwrap();
         fs::write(&old, b"x").unwrap();
 
@@ -282,7 +291,7 @@ fn retention_and_the_disk_cap_delete_days_of_the_unselected_engine() {
         assert_eq!(server.unselected(), Some(&*unselected_line(other, 1)));
 
         // A cap of 1 relies on the host disk being more than 1% used.
-        let server = Server::launch(server.kill(), engine, 1, "");
+        let server = Server::launch(server.stop(), engine, 1, "");
         assert!(!old.exists(), "{engine}");
         assert_eq!(server.unselected(), None, "{engine}");
         assert_eq!(server.names(), ["temp"], "{engine}");
@@ -295,7 +304,7 @@ fn a_corrupt_parquet_file_is_named_when_it_stops_the_start() {
     let file = server
         .metrics_dir()
         .join(format!("{}.parquet", day_name(now_nanos() / DAY)));
-    let dir = server.kill();
+    let dir = server.stop();
     fs::write(&file, b"x").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tinyobserve"))
         .arg("--config")
@@ -328,7 +337,7 @@ fn a_second_process_on_the_data_directory_is_refused() {
     ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
     assert_eq!(server.names(), ["temp"]);
     // A killed process leaves no lock behind.
-    let server = Server::start(server.kill(), "parquet");
+    let server = Server::start(server.stop(), "parquet");
     assert_eq!(server.names(), ["temp"]);
 }
 
