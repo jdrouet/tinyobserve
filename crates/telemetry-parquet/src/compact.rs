@@ -132,7 +132,8 @@ impl Merge {
         };
         for series in ordered {
             let kind = codec::metric_kind(series)?;
-            merge(file_cursors(&mut files, series.id, kind)?, order, |row| {
+            let cursors = file_cursors(&mut files, series.id, kind)?;
+            merge(cursors, order, &|| Ok(()), |row| {
                 writer.push(series, row)?;
                 Ok(true)
             })?;

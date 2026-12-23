@@ -368,7 +368,7 @@ pub(crate) fn day_name(days_since_epoch: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn any_from_wire(value: WireAnyValue) -> AnyValue {
+pub(crate) fn any_from_wire(value: WireAnyValue) -> AnyValue {
     use any_value::Value;
     match value.value {
         None => AnyValue::Empty,

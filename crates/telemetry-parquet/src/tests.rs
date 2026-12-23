@@ -956,7 +956,7 @@ fn rows_of_a_page_longer_than_a_chunk_are_all_read() {
     let order = Order::Backward(2900);
     let mut times = Vec::new();
     let cursors = file_cursors(&mut files, id, codec::metric_kind(&shared[&id]).unwrap()).unwrap();
-    merge(cursors, order, |row| {
+    merge(cursors, order, &|| Ok(()), |row| {
         times.push(row.time);
         Ok(true)
     })
@@ -1069,5 +1069,56 @@ fn a_failed_sync_in_a_flush_or_a_merge_loses_no_point() {
         let store = open(&dir);
         store.append(vec![gauge(1, 1)]).unwrap();
         assert_eq!(scanned(&store, 0, 10), gauges(1..3), "{name}");
+    }
+}
+
+/// A store with a Point in a day file, one in a segment and one buffered.
+fn three_sources(dir: &TempDir) -> ParquetMetricStore {
+    let store = open(dir);
+    segments(&store, 1..2);
+    store.compact().unwrap();
+    segments(&store, 2..3);
+    store.append(vec![gauge(3, 1)]).unwrap();
+    store
+}
+
+#[test]
+fn a_read_past_its_deadline_times_out() {
+    let dir = temp_dir("deadline");
+    let store = three_sources(&dir);
+    store.inner.lock().unwrap().deadline = Duration::ZERO;
+    let query = query("g", Aggregation::Sum, 0, 10);
+    let aggregate = run(MetricStore::aggregate(&store, query));
+    assert!(matches!(aggregate, Err(QueryError::TimedOut)));
+    let names = run(store.names(0, 10, 10));
+    assert!(matches!(names, Err(QueryError::TimedOut)));
+    let tags = run(store.tags("g".into(), 0, 10));
+    assert!(matches!(tags, Err(QueryError::TimedOut)));
+}
+
+#[test]
+fn a_cancelled_read_stops_at_its_next_check() {
+    let dir = temp_dir("cancelled");
+    let store = three_sources(&dir);
+    let query = query("g", Aggregation::Sum, 0, 10);
+    // Cancelled from the first check, and once some files were read.
+    for passing in [0, 2] {
+        let checks = Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() > passing
+        };
+        let aggregate = read::aggregate(&store, &query, &cancelled).unwrap();
+        assert!(aggregate.groups.is_empty());
+        assert_eq!(checks.replace(0), passing + 1);
+        assert!(
+            read::names(&store, 0..10, 10, &cancelled)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(checks.replace(0), passing + 1);
+        let tags = read::tags(&store, "g", 0..10, &cancelled).unwrap();
+        assert_eq!(tags, MetricTags::default());
+        assert_eq!(checks.replace(0), passing + 1);
     }
 }

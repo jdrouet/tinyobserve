@@ -15,6 +15,7 @@ use std::fs::{self, File, OpenOptions};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use prost::Message;
 use prost::bytes::Bytes;
@@ -56,6 +57,9 @@ pub enum Error {
     /// Stored data breaks an invariant of the format.
     #[error("corrupt metrics storage: {0}")]
     Corrupt(&'static str),
+    /// The caller of a read stopped waiting. A read answers it with an empty result.
+    #[error("the read was cancelled")]
+    Cancelled,
     /// An earlier write failed, so what is on disk is unknown until the store is reopened.
     #[error("the metric store refuses writes after a failed write")]
     Refused,
@@ -109,6 +113,8 @@ struct Inner {
     group_rows: usize,
     group_bytes: usize,
     max_rows: usize,
+    /// How long one read may take.
+    deadline: Duration,
     failed: bool,
     #[cfg(test)]
     fault: Fault,
@@ -213,6 +219,7 @@ impl ParquetMetricStore {
                 group_rows: GROUP_ROWS,
                 group_bytes: GROUP_BYTES,
                 max_rows: read::MAX_ROWS,
+                deadline: read::DEADLINE,
                 failed: false,
                 #[cfg(test)]
                 fault: || Ok(()),
@@ -430,7 +437,7 @@ impl MetricStore for ParquetMetricStore {
     }
 
     async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
-        read::aggregate(self, &query).map_err(query_error)
+        read::aggregate(self, &query, &|| false).map_err(query_error)
     }
 
     async fn names(
@@ -446,18 +453,18 @@ impl MetricStore for ParquetMetricStore {
                 end: end_unix_nano,
             },
             limit,
+            &|| false,
         )
         .map_err(query_error)
     }
 
     async fn tags(
         &self,
-        _name: String,
-        _start_unix_nano: u64,
-        _end_unix_nano: u64,
+        name: String,
+        start_unix_nano: u64,
+        end_unix_nano: u64,
     ) -> Result<MetricTags, QueryError> {
-        Err(QueryError::ReadFailed(
-            "the parquet metric store does not list tags".into(),
-        ))
+        let range = start_unix_nano..end_unix_nano;
+        read::tags(self, &name, range, &|| false).map_err(query_error)
     }
 }

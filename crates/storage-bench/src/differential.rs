@@ -111,6 +111,39 @@ fn summary(offset: i64, count: u64, sum: f64) -> Point {
     point("s", offset, value)
 }
 
+/// Attributes of every type, with values that tie on their Series count.
+fn tagged(offset: i64) -> Vec<Point> {
+    let values = [
+        None,
+        Some(AnyValue::Empty),
+        Some(AnyValue::String("z".into())),
+        Some(AnyValue::String("a".into())),
+        Some(AnyValue::Bool(true)),
+        Some(AnyValue::Int(-1)),
+        Some(AnyValue::Double(1.5)),
+        Some(AnyValue::Bytes(vec![1])),
+        Some(AnyValue::Array(vec![AnyValue::Int(1)])),
+    ];
+    let mut points = Vec::new();
+    for (index, value) in values.into_iter().enumerate() {
+        let mut point = point("tagged", offset, PointValue::Gauge(Number::Int(1)));
+        point.attributes = vec![KeyValue {
+            key: "kind".into(),
+            value,
+        }];
+        // More values than a tag lists.
+        for id in 0..3 {
+            let mut point = point.clone();
+            point.attributes.push(KeyValue {
+                key: "id".into(),
+                value: Some(AnyValue::Int(i64::try_from(index * 3).unwrap() + id)),
+            });
+            points.push(point);
+        }
+    }
+    points
+}
+
 fn united(offset: i64, unit: &str, value: i64) -> Point {
     let mut point = point("units", offset, PointValue::Gauge(Number::Int(value)));
     point.unit = unit.into();
@@ -259,6 +292,13 @@ impl Stores {
                     format!("{:?}", self.parquet.names(start, end, limit).await),
                 );
             }
+            for name in ["big", "h", "tagged", "missing"] {
+                same(
+                    format!("tags {name} {start}..{end}"),
+                    format!("{:?}", self.sqlite.tags(name.into(), start, end).await),
+                    format!("{:?}", self.parquet.tags(name.into(), start, end).await),
+                );
+            }
             for query in queries(start, end) {
                 same(
                     format!("{query:?}"),
@@ -348,6 +388,7 @@ fn the_engines_answer_alike_in_every_state() {
         let mut found = Vec::new();
         let batches = batches();
 
+        stores.append(&tagged(-20)).await;
         stores.append(&batches[0]).await;
         stores.append(&batches[1]).await;
         // An exact retry.

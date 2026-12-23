@@ -110,6 +110,29 @@ impl Stores {
         )
     }
 
+    async fn tags(&mut self, name: &str, start: u64, end: u64) -> Result<(), Failure> {
+        let sqlite = MetricStore::tags(&self.sqlite, name.into(), start, end).await;
+        let parquet = MetricStore::tags(&self.parquet, name.into(), start, end).await;
+        for result in [&sqlite, &parquet] {
+            if let Err(
+                error @ (QueryError::ReadFailed(_)
+                | QueryError::TimedOut
+                | QueryError::StorageUnavailable),
+            ) = result
+            {
+                return Err(failed(format!("tags of {name}: {error}")));
+            }
+        }
+        self.queries += 1;
+        self.refused += u64::from(sqlite.is_err());
+        same(
+            format!("tags of {name} in {start}..{end}"),
+            &format!("{sqlite:?}"),
+            &format!("{parquet:?}"),
+            self.private,
+        )
+    }
+
     async fn names(&mut self, start: u64, end: u64) -> Result<Vec<telemetry::MetricName>, Failure> {
         let limit = telemetry::MAX_NAMES + 1;
         let sqlite = MetricStore::names(&self.sqlite, start, end, limit)
@@ -374,6 +397,10 @@ pub(crate) async fn verify(
                         .await?;
                 }
             }
+        }
+        for from in [start, start + half] {
+            let (low, high) = (from * NANOS, (from + length) * NANOS);
+            stores.tags(&metric.name, low, high).await?;
         }
         metrics.push(metric.name);
     }

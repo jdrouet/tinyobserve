@@ -4,23 +4,27 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use parquet::column::reader::{ColumnReaderImpl, get_typed_column_reader};
 use parquet::data_type::{ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::serialized_reader::ReadOptionsBuilder;
+use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
-    Aggregator, DEFAULT_METRIC_LIMITS, MetricKind, MetricName, MetricNameKind, MetricQuery,
-    MetricResult, Point, QueryError,
+    Aggregator, DEFAULT_METRIC_LIMITS, MAX_TAG_VALUES, MetricKind, MetricName, MetricNameKind,
+    MetricQuery, MetricResult, MetricTags, Point, QueryError, Tag, TagKind, TagValue,
 };
 
-use crate::codec::{self, BoundsList, Row, Series, Value};
+use crate::codec::{self, BoundsList, KeyValueList, Row, Series, Value, WireAnyValue};
 use crate::segment::{self, BOUNDS_KEY};
 use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
 
 pub(crate) const MAX_ROWS: usize = 2_000_000;
+/// The statement deadline of the `SQLite` adapter, here for a whole read.
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 const BASELINE_DAYS: u64 = 1;
 const TIME_COLUMN: usize = 1;
 /// Rows decoded at once. It keeps every buffer of rows under 128 KiB, above which musl maps and
@@ -33,6 +37,23 @@ const FIRST_BACKWARD_ROWS: usize = 8;
 fn window(range: Range<u64>) -> Option<(u64, u64)> {
     let end = range.end.min(i64::MAX as u64 + 1);
     (range.start < end).then(|| (range.start, end - 1))
+}
+
+/// Says whether a read has to stop.
+pub(crate) type Check<'a> = &'a dyn Fn() -> Result<(), Error>;
+
+/// Fails once the caller is gone, or `limit` from now.
+fn watch(limit: Duration, cancelled: &dyn Fn() -> bool) -> impl Fn() -> Result<(), Error> {
+    let end = Instant::now() + limit;
+    move || {
+        if cancelled() {
+            Err(Error::Cancelled)
+        } else if Instant::now() >= end {
+            Err(QueryError::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// What one day held when the query started.
@@ -52,10 +73,14 @@ impl DayData {
         &mut self,
         name: Option<&str>,
         series: &mut SharedSeries,
+        check: Check<'_>,
     ) -> Result<Vec<SegmentFile>, Error> {
         std::mem::take(&mut self.files)
             .into_iter()
-            .map(|file| SegmentFile::open(file, name, series))
+            .map(|file| {
+                check()?;
+                SegmentFile::open(file, name, series)
+            })
             .collect()
     }
 }
@@ -407,13 +432,13 @@ struct FileRows<'a> {
 }
 
 impl Cursor<'_> {
-    fn peek(&mut self, order: Order) -> Result<Option<u64>, Error> {
+    fn peek(&mut self, order: Order, check: Check<'_>) -> Result<Option<u64>, Error> {
         if self.ready.is_empty()
             && let Some(rows) = &mut self.file
         {
             self.ready = match order {
-                Order::Forward { start, last } => rows.forward(start, last)?,
-                Order::Backward(before) => rows.backward(before)?,
+                Order::Forward { start, last } => rows.forward(start, last, check)?,
+                Order::Backward(before) => rows.backward(before, check)?,
             };
         }
         Ok(self.ready.front().map(|row| row.time))
@@ -422,7 +447,7 @@ impl Cursor<'_> {
 
 impl FileRows<'_> {
     /// The next rows in `start..=last`; times ascend within a Series.
-    fn forward(&mut self, start: u64, last: u64) -> Result<VecDeque<Row>, Error> {
+    fn forward(&mut self, start: u64, last: u64, check: Check<'_>) -> Result<VecDeque<Row>, Error> {
         let Self {
             file,
             id,
@@ -444,6 +469,7 @@ impl FileRows<'_> {
             }
             let rows = piece.rows.start..end.min(piece.rows.start + CHUNK_ROWS);
             piece.rows.start = rows.end;
+            check()?;
             let times = file.times(group, rows.clone())?;
             let low = times.partition_point(|&t| t < start);
             let high = times.partition_point(|&t| t <= last);
@@ -458,7 +484,7 @@ impl FileRows<'_> {
     }
 
     /// The previous rows before `before`, latest first.
-    fn backward(&mut self, before: u64) -> Result<VecDeque<Row>, Error> {
+    fn backward(&mut self, before: u64, check: Check<'_>) -> Result<VecDeque<Row>, Error> {
         let Self {
             file,
             id,
@@ -479,6 +505,7 @@ impl FileRows<'_> {
                 continue;
             }
             let rows = first.max(piece.rows.end.saturating_sub(CHUNK_ROWS))..piece.rows.end;
+            check()?;
             let times = file.times(group, rows.clone())?;
             let count = times.partition_point(|&t| t < before);
             let skipped = count.saturating_sub(*backward_rows);
@@ -553,12 +580,13 @@ fn cursors<'a>(
 pub(crate) fn merge(
     mut cursors: Vec<Cursor<'_>>,
     order: Order,
+    check: Check<'_>,
     mut visit: impl FnMut(Row) -> Result<bool, Error>,
 ) -> Result<(), Error> {
     loop {
         let mut next: Option<(u64, usize)> = None;
         for (index, cursor) in cursors.iter_mut().enumerate() {
-            let Some(time) = cursor.peek(order)? else {
+            let Some(time) = cursor.peek(order, check)? else {
                 continue;
             };
             let wins = next.is_none_or(|(best, _)| match order {
@@ -581,12 +609,28 @@ pub(crate) fn merge(
 pub(crate) fn aggregate(
     store: &ParquetMetricStore,
     query: &MetricQuery,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<MetricResult, Error> {
+    match aggregated(store, query, cancelled) {
+        Err(Error::Cancelled) => Ok(Aggregator::new(query, DEFAULT_METRIC_LIMITS)?.finish()),
+        result => result,
+    }
+}
+
+fn aggregated(
+    store: &ParquetMetricStore,
+    query: &MetricQuery,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<MetricResult, Error> {
     let mut aggregator = Aggregator::new(query, DEFAULT_METRIC_LIMITS)?;
     let Some((start, last)) = window(query.start_unix_nano..query.end_unix_nano) else {
         return Ok(aggregator.finish());
     };
-    let max_rows = store.inner.lock().map_err(|_| Error::Refused)?.max_rows;
+    let (max_rows, deadline) = {
+        let inner = store.inner.lock().map_err(|_| Error::Refused)?;
+        (inner.max_rows, inner.deadline)
+    };
+    let check = watch(deadline, cancelled);
     let first_day = start / NANOS_PER_DAY;
     let mut days = snapshot(
         store,
@@ -603,7 +647,7 @@ pub(crate) fn aggregate(
     let mut tracked: Vec<(Vec<SegmentFile>, Vec<i64>)> = Vec::new();
     let mut shared = SharedSeries::new();
     for day in &mut in_range {
-        let files = day.open(Some(&query.name), &mut shared)?;
+        let files = day.open(Some(&query.name), &mut shared, &check)?;
         let present: BTreeSet<i64> = files
             .iter()
             .flat_map(|file| file.entries.iter().map(|entry| entry.id))
@@ -611,6 +655,7 @@ pub(crate) fn aggregate(
             .collect();
         let mut ids = Vec::new();
         for id in present {
+            check()?;
             let series = match day.buffer.get(&id) {
                 Some((series, _)) => series,
                 None => &shared[&id],
@@ -661,7 +706,7 @@ pub(crate) fn aggregate(
                     let Some(day) = days.iter_mut().find(|day| day.day == name) else {
                         continue;
                     };
-                    opened = day.open(Some(&query.name), &mut shared)?;
+                    opened = day.open(Some(&query.name), &mut shared, &check)?;
                     (&mut opened, &*day)
                 }
             };
@@ -669,12 +714,18 @@ pub(crate) fn aggregate(
                 if aggregator.has_baseline(id) {
                     continue;
                 }
+                check()?;
                 let kind = kinds[&id];
                 let id = id.cast_signed();
-                merge(cursors(files, day, id, kind, order)?, order, |row| {
-                    feed(&mut aggregator, id, row)?;
-                    Ok(!aggregator.has_baseline(id.cast_unsigned()))
-                })?;
+                merge(
+                    cursors(files, day, id, kind, order)?,
+                    order,
+                    &check,
+                    |row| {
+                        feed(&mut aggregator, id, row)?;
+                        Ok(!aggregator.has_baseline(id.cast_unsigned()))
+                    },
+                )?;
             }
         }
     }
@@ -682,8 +733,10 @@ pub(crate) fn aggregate(
     let order = Order::Forward { start, last };
     for (day, (mut files, ids)) in in_range.iter().zip(tracked) {
         for id in ids {
+            check()?;
             let kind = kinds[&id.cast_unsigned()];
-            merge(cursors(&mut files, day, id, kind, order)?, order, |row| {
+            let cursors = cursors(&mut files, day, id, kind, order)?;
+            merge(cursors, order, &check, |row| {
                 feed(&mut aggregator, id, row)?;
                 Ok(true)
             })?;
@@ -696,10 +749,24 @@ pub(crate) fn names(
     store: &ParquetMetricStore,
     range: Range<u64>,
     limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<MetricName>, Error> {
+    match named(store, range, limit, cancelled) {
+        Err(Error::Cancelled) => Ok(Vec::new()),
+        result => result,
+    }
+}
+
+fn named(
+    store: &ParquetMetricStore,
+    range: Range<u64>,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<MetricName>, Error> {
     let Some((start, last)) = window(range).filter(|_| limit != 0) else {
         return Ok(Vec::new());
     };
+    let check = watch(deadline(store)?, cancelled);
     let days = snapshot(
         store,
         start / NANOS_PER_DAY,
@@ -715,13 +782,18 @@ pub(crate) fn names(
     };
     for day in days {
         for file in day.files {
+            check()?;
             let reader = SerializedFileReader::new(file.try_clone()?)?;
             segment::for_each_series(reader.metadata(), &file, None, |series| {
+                check()?;
                 add(series);
                 Ok(())
             })?;
         }
-        day.buffer.into_values().for_each(|(series, _)| add(series));
+        for (series, _) in day.buffer.into_values() {
+            check()?;
+            add(series);
+        }
     }
     entries
         .into_iter()
@@ -745,6 +817,134 @@ pub(crate) fn names(
         .collect()
 }
 
+fn deadline(store: &ParquetMetricStore) -> Result<Duration, Error> {
+    Ok(store.inner.lock().map_err(|_| Error::Refused)?.deadline)
+}
+
+/// Series of the metric per tag value, as the `SQLite` adapter counts and orders them.
+pub(crate) fn tags(
+    store: &ParquetMetricStore,
+    name: &str,
+    range: Range<u64>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<MetricTags, Error> {
+    match tagged(store, name, range, cancelled) {
+        Err(Error::Cancelled) => Ok(MetricTags::default()),
+        result => result,
+    }
+}
+
+/// The Series counted per tag and encoded value.
+#[derive(Default)]
+struct Counts {
+    seen: HashSet<i64>,
+    values: HashMap<(TagKind, String), HashMap<Vec<u8>, u64>>,
+    bytes: usize,
+}
+
+impl Counts {
+    fn add(&mut self, series: &Series) -> Result<(), Error> {
+        if !self.seen.insert(series.id) {
+            return Ok(());
+        }
+        self.bytes += 16;
+        for (kind, blob) in [
+            (TagKind::Resource, &series.resource),
+            (TagKind::Point, &series.attributes),
+        ] {
+            for kv in KeyValueList::decode(blob.as_slice())?.values {
+                let encoded = kv.value.unwrap_or_default().encode_to_vec();
+                let key_len = kv.key.len();
+                let entry = self.values.entry((kind, kv.key)).or_default();
+                if let Some(count) = entry.get_mut(&encoded) {
+                    *count += 1;
+                    continue;
+                }
+                self.bytes += key_len + encoded.len() + 64;
+                entry.insert(encoded, 1);
+            }
+        }
+        if self.bytes > DEFAULT_METRIC_LIMITS.bytes {
+            return Err(QueryError::InvalidQuery(
+                "metric has too many series or tag values to list over this range, pick a shorter range",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<MetricTags, Error> {
+        let mut tags = Vec::with_capacity(self.values.len());
+        for ((kind, key), values) in self.values {
+            let value_count = values.len() as u64;
+            let mut entries: Vec<_> = values.into_iter().collect();
+            entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            entries.truncate(MAX_TAG_VALUES);
+            let values = entries
+                .into_iter()
+                .map(|(encoded, series)| {
+                    let value = WireAnyValue::decode(encoded.as_slice())?;
+                    Ok(TagValue {
+                        value: codec::any_from_wire(value),
+                        series,
+                    })
+                })
+                .collect::<Result<_, Error>>()?;
+            tags.push(Tag {
+                key,
+                kind,
+                value_count,
+                values,
+            });
+        }
+        tags.sort_by(|a, b| {
+            b.value_count
+                .cmp(&a.value_count)
+                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| a.kind.cmp(&b.kind))
+        });
+        Ok(MetricTags {
+            series: self.seen.len() as u64,
+            tags,
+        })
+    }
+}
+
+fn tagged(
+    store: &ParquetMetricStore,
+    name: &str,
+    range: Range<u64>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<MetricTags, Error> {
+    let Some((start, last)) = window(range) else {
+        return Ok(MetricTags::default());
+    };
+    let check = watch(deadline(store)?, cancelled);
+    let days = snapshot(
+        store,
+        start / NANOS_PER_DAY,
+        last / NANOS_PER_DAY,
+        Some(name),
+        None,
+    )?;
+    let mut counts = Counts::default();
+    for day in days {
+        for file in day.files {
+            check()?;
+            let reader = SerializedFileReader::new(file.try_clone()?)?;
+            segment::for_each_series(reader.metadata(), &file, Some(name), |series| {
+                check()?;
+                counts.add(&series)
+            })?;
+        }
+        for (series, _) in day.buffer.values() {
+            check()?;
+            counts.add(series)?;
+        }
+    }
+    counts.finish()
+}
+
 pub(crate) fn scan(store: &ParquetMetricStore, range: Range<u64>) -> Result<Vec<Point>, Error> {
     let Some((start, last)) = window(range) else {
         return Ok(Vec::new());
@@ -761,7 +961,7 @@ pub(crate) fn scan(store: &ParquetMetricStore, range: Range<u64>) -> Result<Vec<
     let mut shared = SharedSeries::new();
     for mut day in days {
         let mut found: Vec<(u64, i64, Point)> = Vec::new();
-        for mut file in day.open(None, &mut shared)? {
+        for mut file in day.open(None, &mut shared, &|| Ok(()))? {
             // File order, so the column readers only move forward.
             for id in file.ids_in_row_order() {
                 let series = &shared[&id];
@@ -770,7 +970,7 @@ pub(crate) fn scan(store: &ParquetMetricStore, range: Range<u64>) -> Result<Vec<
                     id,
                     codec::metric_kind(series)?,
                 )?;
-                merge(cursors, order, |row| {
+                merge(cursors, order, &|| Ok(()), |row| {
                     found.push((row.time, id, codec::decode_point(series, &row)?));
                     Ok(true)
                 })?;
