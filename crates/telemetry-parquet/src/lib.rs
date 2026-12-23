@@ -35,6 +35,9 @@ const COMPACT_PAGE_ROWS: usize = 4096;
 const GROUP_ROWS: usize = 64 * 1024;
 const GROUP_BYTES: usize = 8 * 1024 * 1024;
 
+/// Runs before each sync of a write, so that a test can fail it.
+type Fault = fn() -> std::io::Result<()>;
+
 /// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -107,6 +110,8 @@ struct Inner {
     group_bytes: usize,
     max_rows: usize,
     failed: bool,
+    #[cfg(test)]
+    fault: Fault,
 }
 
 /// The metric store. Calls block and are serialised, except that they go on during a merge.
@@ -209,6 +214,8 @@ impl ParquetMetricStore {
                 group_bytes: GROUP_BYTES,
                 max_rows: read::MAX_ROWS,
                 failed: false,
+                #[cfg(test)]
+                fault: || Ok(()),
             }),
             merging: Mutex::new(()),
             #[cfg(test)]
@@ -258,6 +265,14 @@ impl ParquetMetricStore {
 }
 
 impl Inner {
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    fn fault(&self) -> Fault {
+        #[cfg(test)]
+        return self.fault;
+        #[cfg(not(test))]
+        return || Ok(());
+    }
+
     /// The live segment and day files of the days from `first` to `last`, in arrival order.
     fn parquet_files(
         &self,
@@ -283,6 +298,7 @@ impl Inner {
     }
 
     fn append(&mut self, points: &[Point]) -> Result<(), Error> {
+        let fault = self.fault();
         let mut by_day: BTreeMap<u64, Vec<&Point>> = BTreeMap::new();
         for point in points {
             by_day
@@ -331,7 +347,7 @@ impl Inner {
                     none.insert(file)
                 }
             };
-            wal::append(wal, &record)?;
+            wal::append(wal, &record, fault)?;
             state.buffer(record);
         }
         while self.days.values().map(|day| day.bytes).sum::<usize>() >= self.flush_bytes {
@@ -350,6 +366,7 @@ impl Inner {
     }
 
     fn flush_day(&mut self, name: &str) -> Result<(), Error> {
+        let fault = self.fault();
         let Some(day) = self.days.get_mut(name) else {
             return Ok(());
         };
@@ -376,11 +393,14 @@ impl Inner {
         for (rank, _, index) in sorted {
             writer.push(ordered[rank], rows[index].clone())?;
         }
-        writer.finish(&day.buffered_keys, None)?.sync_all()?;
+        let segment = writer.finish(&day.buffered_keys, None)?;
+        fault()?;
+        segment.sync_all()?;
         fs::rename(&tmp, &path)?;
         // Readers now find the segment, so the buffer must not hold the same rows.
         day.series.clear();
         day.rows = Vec::new();
+        fault()?;
         sync_dir(&self.dir)?;
         let wal = self.dir.join(format!("{name}.{}.wal", day.next));
         day.next += 1;

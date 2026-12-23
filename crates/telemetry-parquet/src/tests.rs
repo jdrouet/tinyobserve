@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::io::Write;
 use std::ops::Range;
 use std::pin::pin;
@@ -961,4 +962,112 @@ fn rows_of_a_page_longer_than_a_chunk_are_all_read() {
     })
     .unwrap();
     assert!(times.into_iter().eq((0..2900).rev()));
+}
+
+thread_local! {
+    /// Syncs that pass before the failing ones, and how many then fail.
+    static FAILING_SYNCS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+fn fail_syncs(store: &ParquetMetricStore, after: u32, times: u32) {
+    FAILING_SYNCS.set((after, times));
+    store.inner.lock().unwrap().fault = || match FAILING_SYNCS.get() {
+        (0, 0) => Ok(()),
+        (0, times) => {
+            FAILING_SYNCS.set((0, times - 1));
+            Err(std::io::Error::other("injected sync failure"))
+        }
+        (after, times) => {
+            FAILING_SYNCS.set((after - 1, times));
+            Ok(())
+        }
+    };
+}
+
+fn wal_length(dir: &TempDir) -> u64 {
+    fs::metadata(dir.0.join("metrics/1970-01-01.0.wal"))
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn a_record_whose_sync_failed_is_cut_and_its_retry_stored_once() {
+    let dir = temp_dir("sync_failed");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    let durable = wal_length(&dir);
+    fail_syncs(&store, 0, 1);
+    assert!(matches!(store.append(vec![gauge(2, 1)]), Err(Error::Io(_))));
+    assert_eq!(wal_length(&dir), durable, "the record was not cut");
+    assert!(matches!(
+        store.append(vec![gauge(3, 1)]),
+        Err(Error::Refused)
+    ));
+    drop(store);
+    let store = open(&dir);
+    store.append(vec![gauge(2, 1)]).unwrap();
+    store.append(vec![gauge(2, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..3));
+}
+
+#[test]
+fn a_store_whose_cut_also_failed_stays_refused() {
+    let dir = temp_dir("cut_failed");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    fail_syncs(&store, 0, 2);
+    assert!(matches!(store.append(vec![gauge(2, 1)]), Err(Error::Io(_))));
+    assert!(matches!(
+        store.append(vec![gauge(2, 1)]),
+        Err(Error::Refused)
+    ));
+    assert!(matches!(store.flush(), Err(Error::Refused)));
+    drop(store);
+    let store = open(&dir);
+    store.append(vec![gauge(2, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..3));
+}
+
+#[test]
+fn a_retried_batch_with_a_nan_payload_is_stored_once() {
+    let dir = temp_dir("nan_retry");
+    let nan = f64::from_bits(0x7ff8_0000_0000_0001);
+    let batch = vec![point("g", 1, PointValue::Gauge(Number::Double(nan)))];
+    let store = open(&dir);
+    fail_syncs(&store, 0, 1);
+    assert!(store.append(batch.clone()).is_err());
+    drop(store);
+    let store = open(&dir);
+    store.append(batch.clone()).unwrap();
+    drop(store);
+    let store = open(&dir);
+    store.append(batch.clone()).unwrap();
+    assert_eq!(scanned(&store, 0, 10).len(), 1);
+}
+
+#[test]
+fn a_failed_sync_in_a_flush_or_a_merge_loses_no_point() {
+    // The sync of the written file, then the one of the directory.
+    for (name, after) in [("flush_file", 0), ("flush_dir", 1)] {
+        let dir = temp_dir(name);
+        let store = open(&dir);
+        store.append(vec![gauge(1, 1)]).unwrap();
+        fail_syncs(&store, after, 1);
+        assert!(store.flush().is_err(), "{name}");
+        drop(store);
+        let store = open(&dir);
+        store.append(vec![gauge(1, 1)]).unwrap();
+        assert_eq!(scanned(&store, 0, 10), gauges(1..2), "{name}");
+    }
+    for (name, after) in [("merge_file", 0), ("merge_dir", 1)] {
+        let dir = temp_dir(name);
+        let store = open(&dir);
+        segments(&store, 1..3);
+        fail_syncs(&store, after, 1);
+        assert!(store.merge_segments(2).is_err(), "{name}");
+        drop(store);
+        let store = open(&dir);
+        store.append(vec![gauge(1, 1)]).unwrap();
+        assert_eq!(scanned(&store, 0, 10), gauges(1..3), "{name}");
+    }
 }

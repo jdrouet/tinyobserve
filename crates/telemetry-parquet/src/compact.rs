@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::codec::{self, Series};
 use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use crate::segment::SegmentWriter;
-use crate::{Error, ParquetMetricStore, sync_dir};
+use crate::{Error, Fault, ParquetMetricStore, sync_dir};
 
 /// What the merge of one day needs, copied from the store so that it runs unlocked.
 struct Merge {
@@ -22,6 +22,7 @@ struct Merge {
     page_rows: usize,
     group_rows: usize,
     group_bytes: usize,
+    fault: Fault,
 }
 
 impl ParquetMetricStore {
@@ -76,6 +77,7 @@ impl ParquetMetricStore {
                 page_rows: inner.compact_page_rows,
                 group_rows: inner.group_rows,
                 group_bytes: inner.group_bytes,
+                fault: inner.fault(),
             })
         });
         Ok(merges.collect())
@@ -91,6 +93,7 @@ impl ParquetMetricStore {
         // Committed: a failure from here on leaves the store refusing writes.
         inner.failed = true;
         inner.days.entry(merge.day.clone()).or_default().through = Some(merge.through);
+        (merge.fault)()?;
         sync_dir(&inner.dir)?;
         for (segment, path) in &merge.inputs {
             if segment.is_some() {
@@ -134,7 +137,9 @@ impl Merge {
                 Ok(true)
             })?;
         }
-        writer.finish(&self.keys, Some(self.through))?.sync_all()?;
+        let file = writer.finish(&self.keys, Some(self.through))?;
+        (self.fault)()?;
+        file.sync_all()?;
         Ok(())
     }
 }
