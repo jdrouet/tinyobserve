@@ -4,6 +4,36 @@ use crate::{Error, PartitionStore, Signal};
 
 const NANOS_PER_DAY: u64 = 86_400_000_000_000;
 
+/// The UTC day of a timestamp, in days since the Unix epoch.
+pub(crate) fn day_of(time_unix_nano: u64) -> u64 {
+    time_unix_nano / NANOS_PER_DAY
+}
+
+/// The `YYYY-MM-DD` name of a day.
+#[must_use]
+pub fn day_name(days_since_epoch: u64) -> String {
+    let (year, month, day) = civil_from_days(days_since_epoch.cast_signed());
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
 /// Retention and disk cap settings of the `telemetry` config section.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -71,7 +101,14 @@ pub enum ConfigError {
     DiskCapOutOfRange,
 }
 
-/// Drops each signal's partitions older than its retention period.
+/// Outcome of one signal's pass. `Refused` means every day had expired, so nothing was deleted.
+#[derive(Debug, PartialEq, Eq)]
+enum Dropped {
+    Days(usize),
+    Refused,
+}
+
+/// Drops each signal's days older than its retention period.
 pub struct Retention<S> {
     store: S,
     config: Config,
@@ -87,86 +124,71 @@ impl<S: PartitionStore> Retention<S> {
     pub async fn run(&self, now_unix_nano: u64) -> Result<(), Error> {
         let mut first = None;
         for signal in Signal::ALL {
-            let cutoff = self.config.cutoff(signal, now_unix_nano);
-            if let Err(err) = self
-                .store
-                .drop_partitions_before(signal, cutoff, now_unix_nano)
-                .await
-            {
-                first.get_or_insert(err);
+            match self.drop_expired(signal, now_unix_nano).await {
+                Ok(Dropped::Refused) => eprintln!(
+                    "retention refused for {}: every day file is expired, check the clock",
+                    signal.as_str()
+                ),
+                Ok(Dropped::Days(_)) => {}
+                Err(err) => {
+                    if let Error::WriteFailed(cause) = &err {
+                        eprintln!("retention failed for {}: {cause}", signal.as_str());
+                    }
+                    first.get_or_insert(err);
+                }
             }
         }
         first.map_or(Ok(()), Err)
+    }
+
+    /// Deletes whole days of `signal` older than the cutoff. Compares day indices only, and
+    /// refuses when that would leave no main file, which points at a wrong clock.
+    async fn drop_expired(&self, signal: Signal, now_unix_nano: u64) -> Result<Dropped, Error> {
+        let today = day_of(now_unix_nano);
+        let cut = day_of(self.config.cutoff(signal, now_unix_nano));
+        let mut days = self.store.stored_days(signal).await?;
+        days.retain(|stored| stored.day <= today);
+
+        let mut expired: Vec<u64> = days.iter().map(|stored| stored.day).collect();
+        expired.retain(|day| *day < cut);
+        if expired.is_empty() {
+            return Ok(Dropped::Days(0));
+        }
+        let mut mains = days.iter().filter(|stored| stored.has_main);
+        if mains.clone().next().is_some() && mains.all(|stored| stored.day < cut) {
+            return Ok(Dropped::Refused);
+        }
+
+        expired.sort_unstable();
+        for day in &expired {
+            self.store.drop_day(signal, *day).await?;
+        }
+        Ok(Dropped::Days(expired.len()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::poll_ready;
-    use std::sync::Mutex;
+    use crate::test_support::{Days, poll_ready};
 
     const DAY: u64 = NANOS_PER_DAY;
 
-    type Calls = Vec<(Signal, u64, u64)>;
-
-    #[derive(Default)]
-    struct Fake {
-        calls: Mutex<Vec<(Signal, u64, u64)>>,
-        fail: Option<Signal>,
-    }
-
-    impl PartitionStore for Fake {
-        fn drop_partitions_before(
-            &self,
-            signal: Signal,
-            cutoff_unix_nano: u64,
-            now_unix_nano: u64,
-        ) -> impl Future<Output = Result<(), Error>> + Send {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((signal, cutoff_unix_nano, now_unix_nano));
-            std::future::ready(if self.fail == Some(signal) {
-                Err(Error::StorageUnavailable)
-            } else {
-                Ok(())
-            })
-        }
-
-        fn drop_oldest_day(
-            &self,
-            _now_unix_nano: u64,
-        ) -> impl Future<Output = Result<bool, Error>> + Send {
-            std::future::ready(Ok(false))
-        }
-    }
-
-    fn run(config: Config, fail: Option<Signal>, now: u64) -> (Result<(), Error>, Calls) {
-        let retention = Retention::new(
-            Fake {
-                fail,
-                ..Fake::default()
-            },
-            config,
-        );
-        let result = poll_ready(retention.run(now));
-        (result, retention.store.calls.into_inner().unwrap())
+    /// Keeps logs from day `cut` on at `now`.
+    fn drop_logs(store: &Days, cut: u64, now: u64) -> Dropped {
+        let config = Config {
+            logs_retention_days: u32::try_from(day_of(now) - cut).unwrap(),
+            ..Config::default()
+        };
+        let retention = Retention::new(store, config);
+        poll_ready(retention.drop_expired(Signal::Logs, now)).unwrap()
     }
 
     #[test]
     fn cutoffs_follow_each_signal_days() {
         let now = 40 * DAY + 5;
-        let (result, calls) = run(Config::default(), None, now);
-        result.unwrap();
-        assert_eq!(
-            calls,
-            vec![
-                (Signal::Logs, 33 * DAY + 5, now),
-                (Signal::Metrics, 10 * DAY + 5, now),
-                (Signal::Traces, 33 * DAY + 5, now),
-            ]
-        );
+        let cutoffs = Signal::ALL.map(|signal| Config::default().cutoff(signal, now));
+        assert_eq!(cutoffs, [33 * DAY + 5, 10 * DAY + 5, 33 * DAY + 5]);
     }
 
     #[test]
@@ -175,8 +197,7 @@ mod tests {
             logs_retention_days: u32::MAX,
             ..Config::default()
         };
-        let (_, calls) = run(config, None, 40 * DAY);
-        assert_eq!(calls[0].1, 0);
+        assert_eq!(config.cutoff(Signal::Logs, 40 * DAY), 0);
     }
 
     #[test]
@@ -185,16 +206,65 @@ mod tests {
             logs_retention_days: 0,
             ..Config::default()
         };
-        let (_, calls) = run(config, None, 40 * DAY);
-        assert_eq!(calls[0].1, 39 * DAY);
+        assert_eq!(config.cutoff(Signal::Logs, 40 * DAY), 39 * DAY);
     }
 
     #[test]
     fn failure_does_not_stop_other_signals() {
-        let (result, calls) = run(Config::default(), Some(Signal::Logs), 40 * DAY);
+        let store = Days::with(&[(Signal::Metrics, &[0, 40]), (Signal::Traces, &[0, 40])]);
+        store.fail(Signal::Logs);
+        let result = poll_ready(Retention::new(&store, Config::default()).run(40 * DAY));
         assert!(matches!(result, Err(Error::StorageUnavailable)));
-        let signals: Vec<_> = calls.iter().map(|call| call.0).collect();
-        assert_eq!(signals, Signal::ALL);
+        assert_eq!(store.days(Signal::Metrics), [40]);
+        assert_eq!(store.days(Signal::Traces), [40]);
+    }
+
+    #[test]
+    fn drop_boundary_is_the_cutoff_day() {
+        let store = Days::with(&[(Signal::Logs, &[0, 1, 2, 3, 4, 5, 10])]);
+        assert_eq!(drop_logs(&store, 3, 10 * DAY), Dropped::Days(3));
+        assert_eq!(store.days(Signal::Logs), [3, 4, 5, 10]);
+        assert_eq!(drop_logs(&store, 3, 11 * DAY - 1), Dropped::Days(0));
+        assert_eq!(drop_logs(&store, 4, 10 * DAY), Dropped::Days(1));
+        assert_eq!(store.days(Signal::Logs), [4, 5, 10]);
+    }
+
+    #[test]
+    fn all_expired_is_refused_and_deletes_nothing() {
+        let store = Days::with(&[(Signal::Logs, &[0, 1, 2])]);
+        store.sidecars(Signal::Logs, 3);
+        assert_eq!(drop_logs(&store, 100, 200 * DAY), Dropped::Refused);
+        assert_eq!(store.days(Signal::Logs), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn future_stray_does_not_shield_stale_days() {
+        let store = Days::with(&[(Signal::Logs, &[0, 1, 500])]);
+        assert_eq!(drop_logs(&store, 100, 200 * DAY), Dropped::Refused);
+        assert_eq!(store.days(Signal::Logs), [0, 1, 500]);
+    }
+
+    #[test]
+    fn future_stray_is_never_deleted() {
+        let store = Days::with(&[(Signal::Logs, &[0, 1, 200, 500])]);
+        assert_eq!(drop_logs(&store, 100, 200 * DAY), Dropped::Days(2));
+        assert_eq!(store.days(Signal::Logs), [200, 500]);
+    }
+
+    #[test]
+    fn orphan_sidecars_are_cleaned_when_other_days_remain() {
+        let store = Days::with(&[(Signal::Logs, &[10])]);
+        store.sidecars(Signal::Logs, 0);
+        assert_eq!(drop_logs(&store, 5, 10 * DAY), Dropped::Days(1));
+        assert_eq!(store.days(Signal::Logs), [10]);
+    }
+
+    #[test]
+    fn orphans_alone_are_cleaned_not_refused() {
+        let store = Days::default();
+        store.sidecars(Signal::Logs, 0);
+        assert_eq!(drop_logs(&store, 5, 10 * DAY), Dropped::Days(1));
+        assert!(store.days(Signal::Logs).is_empty());
     }
 
     #[test]

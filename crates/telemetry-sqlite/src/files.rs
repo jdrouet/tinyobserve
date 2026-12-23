@@ -8,50 +8,57 @@ use tokio::sync::oneshot;
 
 #[cfg(all(feature = "fault-injection", debug_assertions))]
 use crate::FAKE_DISK_USAGE;
-use crate::days::{day_index, day_name, day_of};
+use crate::days::{day_index, day_name};
 use crate::read::layout;
 use crate::schema::{
     BATCHES_SCHEMA, METRICS_SCHEMA, RECEIPTS_SCHEMA, SCHEMA, SERIES_INDEXES,
     SPANS_START_TIME_INDEX, TRACES_SCHEMA,
 };
-use crate::{Dropped, DroppedOldest, Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
-use tinyobserve_telemetry::{self as telemetry, Signal};
+use crate::{Error, Job, STATEMENT_DEADLINE, SqliteLogStore, SqliteStore};
+use tinyobserve_telemetry::{self as telemetry, Signal, StoredDay};
 
 pub(crate) const MAIN_EXT: &str = "sqlite";
 // `sqlite-new` is a day file being set up, renamed into place once it has all its tables.
 pub(crate) const SIDECAR_EXTS: [&str; 4] =
     ["sqlite-wal", "sqlite-shm", "sqlite-journal", "sqlite-new"];
 
-impl telemetry::PartitionStore for SqliteLogStore {
-    async fn drop_partitions_before(
+impl SqliteLogStore {
+    /// Queues a job for the writer, waiting while its queue is full.
+    async fn write_job<T>(
         &self,
-        signal: Signal,
-        cutoff_unix_nano: u64,
-        now_unix_nano: u64,
-    ) -> Result<(), telemetry::Error> {
+        job: impl FnOnce(oneshot::Sender<Result<T, Error>>) -> Job,
+    ) -> Result<T, telemetry::Error> {
         let (reply, done) = oneshot::channel();
         self.jobs
-            .send(Job::Drop(signal, cutoff_unix_nano, now_unix_nano, reply))
+            .send(job(reply))
             .await
             .map_err(|_| telemetry::Error::StorageUnavailable)?;
         match done.await {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(value)) => Ok(value),
             Ok(Err(err)) => Err(telemetry::Error::WriteFailed(err.into())),
             Err(_) => Err(telemetry::Error::WriteFailed("writer stopped".into())),
         }
     }
 
-    async fn drop_oldest_day(&self, now_unix_nano: u64) -> Result<bool, telemetry::Error> {
+    /// Adds the Series indexes that older metrics day files lack. Run it at startup, before the
+    /// disk cap's first reading, so that the reading includes the index bytes.
+    pub async fn index_old_series(&self) {
         let (reply, done) = oneshot::channel();
-        self.jobs
-            .send(Job::DropOldest(now_unix_nano, reply))
-            .await
-            .map_err(|_| telemetry::Error::StorageUnavailable)?;
-        match done.await {
-            Ok(Ok(dropped)) => Ok(dropped),
-            Ok(Err(err)) => Err(telemetry::Error::WriteFailed(err.into())),
-            Err(_) => Err(telemetry::Error::WriteFailed("writer stopped".into())),
+        if self.jobs.send(Job::IndexSeries(reply)).await.is_ok() {
+            // A dead writer ends the process elsewhere.
+            let _ = done.await;
         }
+    }
+}
+
+impl telemetry::PartitionStore for SqliteLogStore {
+    async fn stored_days(&self, signal: Signal) -> Result<Vec<StoredDay>, telemetry::Error> {
+        self.write_job(|reply| Job::Days(signal, reply)).await
+    }
+
+    async fn drop_day(&self, signal: Signal, day: u64) -> Result<(), telemetry::Error> {
+        self.write_job(|reply| Job::DropDay(signal, day, reply))
+            .await
     }
 }
 
@@ -70,11 +77,8 @@ fn owned_file(name: &str) -> Option<(u64, &'static str)> {
     Some((day_index(stem)?, ext))
 }
 
-/// Owned days up to `today`, mapped to the extensions of their owned files.
-pub(crate) fn owned_days(
-    dir: &Path,
-    today: u64,
-) -> Result<BTreeMap<u64, Vec<&'static str>>, Error> {
+/// Owned days, mapped to the extensions of their owned files.
+pub(crate) fn owned_days(dir: &Path) -> Result<BTreeMap<u64, Vec<&'static str>>, Error> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
@@ -92,9 +96,7 @@ pub(crate) fn owned_days(
         let Some((index, ext)) = owned_file(&name) else {
             continue;
         };
-        if index <= today {
-            days.entry(index).or_default().push(ext);
-        }
+        days.entry(index).or_default().push(ext);
     }
     Ok(days)
 }
@@ -276,81 +278,35 @@ impl SqliteStore {
         Ok(bytes)
     }
 
-    /// Deletes whole days of `signal` older than the cutoff. Compares day indices only, and
-    /// refuses when that would leave no day file, which points at a wrong clock.
-    pub fn drop_before(
-        &mut self,
-        signal: Signal,
-        cutoff_unix_nano: u64,
-        now_unix_nano: u64,
-    ) -> Result<Dropped, Error> {
+    /// Every owned day of `signal`, oldest first, future-dated ones included.
+    pub fn stored_days(&self, signal: Signal) -> Result<Vec<StoredDay>, Error> {
+        let _guard = lock(&self.files);
+        let days = owned_days(&self.root.join(signal.as_str()))?;
+        Ok(days
+            .into_iter()
+            .map(|(day, owned)| StoredDay {
+                day,
+                has_main: owned.contains(&MAIN_EXT),
+            })
+            .collect())
+    }
+
+    /// Deletes the owned files of one day of `signal`, if any.
+    pub fn drop_day(&mut self, signal: Signal, day: u64) -> Result<(), Error> {
         let files = Arc::clone(&self.files);
         let _guard = lock(&files);
         let dir = self.root.join(signal.as_str());
-        let today = day_of(now_unix_nano);
-        let cut = day_of(cutoff_unix_nano);
-        let days = owned_days(&dir, today)?;
-
-        let expired: Vec<u64> = days.keys().copied().filter(|index| *index < cut).collect();
-        if expired.is_empty() {
-            return Ok(Dropped::Days(0));
+        if let Some(owned) = owned_days(&dir)?.get(&day) {
+            self.connections.clear();
+            remove_day(&dir, day, owned)?;
         }
-        let mut eligible = days.iter().filter(|(_, owned)| owned.contains(&MAIN_EXT));
-        if eligible.clone().next().is_some() && eligible.all(|(index, _)| *index < cut) {
-            return Ok(Dropped::Refused);
-        }
-
-        self.connections.clear();
-        for index in &expired {
-            remove_day(&dir, *index, &days[index])?;
-        }
-        Ok(Dropped::Days(expired.len()))
-    }
-
-    /// Deletes the oldest day before today across all signals, from every signal that has it.
-    /// Refuses when that day is the newest stored day and more than 1 day behind today, which
-    /// points at a wrong clock.
-    pub fn drop_oldest(&mut self, now_unix_nano: u64) -> Result<DroppedOldest, Error> {
-        let files = Arc::clone(&self.files);
-        let _guard = lock(&files);
-        let today = day_of(now_unix_nano);
-        let mut inventories = Vec::new();
-        for signal in Signal::ALL {
-            let dir = self.root.join(signal.as_str());
-            let days = owned_days(&dir, today)?;
-            inventories.push((dir, days));
-        }
-        let Some(oldest) = inventories
-            .iter()
-            .filter_map(|(_, days)| days.keys().next().copied())
-            .filter(|index| *index < today)
-            .min()
-        else {
-            return Ok(DroppedOldest::Nothing);
-        };
-        let newest = inventories
-            .iter()
-            .flat_map(|(_, days)| days.iter())
-            .filter(|(_, owned)| owned.contains(&MAIN_EXT))
-            .map(|(index, _)| *index)
-            .max();
-        if newest == Some(oldest) && today - oldest > 1 {
-            return Ok(DroppedOldest::Refused(oldest));
-        }
-
-        self.connections.clear();
-        for (dir, days) in &inventories {
-            if let Some(owned) = days.get(&oldest) {
-                remove_day(dir, oldest, owned)?;
-            }
-        }
-        Ok(DroppedOldest::Day(oldest))
+        Ok(())
     }
 
     // Day files written before the index existed get it here, once; ADR 0031.
     pub(crate) fn index_old_series(&self) {
         let dir = self.root.join(Signal::Metrics.as_str());
-        let days = match owned_days(&dir, u64::MAX) {
+        let days = match owned_days(&dir) {
             Ok(days) => days,
             Err(err) => {
                 eprintln!("Series indexes failed: {err}");

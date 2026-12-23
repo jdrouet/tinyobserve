@@ -16,16 +16,16 @@ use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
 use crate::codec::{any_to_wire, encode_attributes, encode_sorted, series_id};
-use crate::days::day_name;
 #[cfg(test)]
-use crate::days::{Window, day, day_index};
+use crate::days::{Window, day, day_index, day_name};
 #[cfg(test)]
 use crate::files::{SIDECAR_EXTS, statvfs_usage, usage_from_counters};
 #[cfg(test)]
 use crate::read::{Deadline, open_read_only};
 use tinyobserve_telemetry::{
     self as telemetry, Cursor, FilterCounts, LogCount, LogCountQuery, LogRecord, MetricQuery,
-    MetricResult, Page, Point, Query, QueryError, Signal, Span, Trace, TracePage, TraceQuery,
+    MetricResult, Page, Point, Query, QueryError, Signal, Span, StoredDay, Trace, TracePage,
+    TraceQuery,
 };
 #[cfg(test)]
 use tinyobserve_telemetry::{
@@ -135,8 +135,9 @@ enum Job {
     Append(Vec<LogRecord>, u64, Reply),
     AppendMetrics(Vec<Point>, Reply),
     AppendTraces(Vec<Span>, Reply),
-    Drop(Signal, u64, u64, Reply),
-    DropOldest(u64, oneshot::Sender<Result<bool, Error>>),
+    Days(Signal, oneshot::Sender<Result<Vec<StoredDay>, Error>>),
+    DropDay(Signal, u64, Reply),
+    IndexSeries(oneshot::Sender<()>),
 }
 
 type ReadJob = Box<dyn FnOnce(&SqliteStore) + Send>;
@@ -179,82 +180,44 @@ impl SqliteLogStore {
                 }
             })?;
         let (jobs, mut queue) = mpsc::channel::<Job>(QUEUE_DEPTH);
-        thread::Builder::new().name("storage-writer".into()).spawn(move || {
-            let mut failures = 0;
-            let mut cap_refused = false;
-            let mut indexed = false;
-            while let Some(job) = queue.blocking_recv() {
-                match job {
-                    Job::Append(records, received, reply) => {
-                        if !reply_write(
-                            store.append_received(&records, received),
-                            &mut failures,
-                            reply,
-                        ) {
-                            break;
-                        }
-                    }
-                    Job::AppendMetrics(points, reply) => {
-                        if !reply_write(store.append_metrics(&points), &mut failures, reply) {
-                            break;
-                        }
-                    }
-                    Job::AppendTraces(spans, reply) => {
-                        if !reply_write(store.append_traces(&spans), &mut failures, reply) {
-                            break;
-                        }
-                    }
-                    Job::Drop(signal, cutoff, now, reply) => {
-                        let result = match store.drop_before(signal, cutoff, now) {
-                            Ok(Dropped::Refused) => {
-                                eprintln!(
-                                    "retention refused for {}: every day file is expired, check the clock",
-                                    signal.as_str()
-                                );
-                                Ok(())
+        thread::Builder::new()
+            .name("storage-writer".into())
+            .spawn(move || {
+                let mut failures = 0;
+                while let Some(job) = queue.blocking_recv() {
+                    match job {
+                        Job::Append(records, received, reply) => {
+                            if !reply_write(
+                                store.append_received(&records, received),
+                                &mut failures,
+                                reply,
+                            ) {
+                                break;
                             }
-                            Ok(Dropped::Days(_)) => Ok(()),
-                            Err(err) => {
-                                eprintln!("retention failed for {}: {err}", signal.as_str());
-                                Err(err)
+                        }
+                        Job::AppendMetrics(points, reply) => {
+                            if !reply_write(store.append_metrics(&points), &mut failures, reply) {
+                                break;
                             }
-                        };
-                        // Startup retention queues a Drop per signal; indexing here, before
-                        // its reply, puts the index bytes in the disk cap's first reading.
-                        if signal == Signal::Metrics && !indexed {
-                            indexed = true;
+                        }
+                        Job::AppendTraces(spans, reply) => {
+                            if !reply_write(store.append_traces(&spans), &mut failures, reply) {
+                                break;
+                            }
+                        }
+                        Job::Days(signal, reply) => {
+                            let _ = reply.send(store.stored_days(signal));
+                        }
+                        Job::DropDay(signal, day, reply) => {
+                            let _ = reply.send(store.drop_day(signal, day));
+                        }
+                        Job::IndexSeries(reply) => {
                             store.index_old_series();
+                            let _ = reply.send(());
                         }
-                        let _ = reply.send(result);
-                    }
-                    Job::DropOldest(now, reply) => {
-                        let result = match store.drop_oldest(now) {
-                            Ok(DroppedOldest::Day(day)) => {
-                                cap_refused = false;
-                                eprintln!("disk cap deleted {}", day_name(day));
-                                Ok(true)
-                            }
-                            Ok(DroppedOldest::Nothing) => Ok(false),
-                            Ok(DroppedOldest::Refused(day)) => {
-                                if !cap_refused {
-                                    eprintln!(
-                                        "disk cap refused for {}: it is the newest stored day and more than 1 day behind today, check the clock",
-                                        day_name(day)
-                                    );
-                                }
-                                cap_refused = true;
-                                Ok(false)
-                            }
-                            Err(err) => {
-                                eprintln!("disk cap failed: {err}");
-                                Err(err)
-                            }
-                        };
-                        let _ = reply.send(result);
                     }
                 }
-            }
-        })?;
+            })?;
         Ok(Self {
             jobs,
             reads,
@@ -421,23 +384,6 @@ impl telemetry::TraceStore for SqliteLogStore {
         self.read(move |reader, cancelled| reader.trace(&trace_id, cancelled))
             .await
     }
-}
-
-/// Outcome of `SqliteStore::drop_before`. `Refused` means every partition had expired,
-/// so nothing was deleted.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Dropped {
-    Days(usize),
-    Refused,
-}
-
-/// Outcome of `SqliteStore::drop_oldest`. `Refused` holds the newest stored day, which was
-/// the oldest day before today and more than 1 day behind it, so nothing was deleted.
-#[derive(Debug, PartialEq, Eq)]
-pub enum DroppedOldest {
-    Day(u64),
-    Nothing,
-    Refused(u64),
 }
 
 pub struct SqliteStore {

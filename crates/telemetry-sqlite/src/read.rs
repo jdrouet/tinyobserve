@@ -138,7 +138,7 @@ impl SqliteStore {
         let _guard = lock(&self.files);
         let dir = self.root.join(Signal::Traces.as_str());
         let mut out = Vec::new();
-        for (index, owned) in owned_days(&dir, u64::MAX)? {
+        for (index, owned) in owned_days(&dir)? {
             if !owned.contains(&MAIN_EXT) {
                 continue;
             }
@@ -167,7 +167,7 @@ impl SqliteStore {
     ) -> Result<Option<Vec<Connection>>, Error> {
         let dir = self.root.join(Signal::Traces.as_str());
         let mut conns = Vec::new();
-        for (index, owned) in owned_days(&dir, u64::MAX)? {
+        for (index, owned) in owned_days(&dir)? {
             if !owned.contains(&MAIN_EXT) {
                 continue;
             }
