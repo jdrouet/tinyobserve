@@ -29,6 +29,7 @@ impl ParquetMetricStore {
     /// The caller holds `merging`, so no other call removes the files of a `Merge`.
     pub(crate) fn merge_days(&self, at_least: usize, before: &str) -> Result<usize, Error> {
         let merges = self.merges(at_least, before)?;
+        let mut first = Ok(());
         for merge in &merges {
             let path = merge.dir.join(format!("{}.parquet", merge.day));
             let tmp = path.with_extension("parquet.tmp");
@@ -37,13 +38,24 @@ impl ParquetMetricStore {
                 self.pause();
                 self.commit(merge, &tmp, &path)
             });
-            if committed.is_err() {
-                // Best effort: `open` removes what stays. A renamed file is no longer there.
-                let _ = fs::remove_file(&tmp);
+            let Err(err) = committed else {
+                continue;
+            };
+            // Best effort: `open` removes what stays. A renamed file is no longer there.
+            let _ = fs::remove_file(&tmp);
+            let inputs = merge
+                .inputs
+                .iter()
+                .map(|(_, path)| path.display().to_string());
+            let inputs = inputs.collect::<Vec<_>>().join(", ");
+            eprintln!("cannot merge {inputs}: {err}");
+            first = first.and(Err(err));
+            // A day that cannot be merged does not keep the others from it.
+            if self.failed() {
+                break;
             }
-            committed?;
         }
-        Ok(merges.len())
+        first.map(|()| merges.len())
     }
 
     fn merges(&self, at_least: usize, before: &str) -> Result<Vec<Merge>, Error> {

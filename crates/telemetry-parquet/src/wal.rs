@@ -49,6 +49,14 @@ pub(crate) fn replay(path: &Path) -> Result<(File, Vec<Record>), Error> {
         records.push(Record::decode(payload)?);
         tail = rest;
     }
+    if !tail.is_empty() {
+        // A torn last record, or a damaged one with the records after it.
+        eprintln!(
+            "cut {} bytes after the last intact record of {}",
+            tail.len(),
+            path.display()
+        );
+    }
     file.set_len((bytes.len() - tail.len()) as u64)?;
     // A record whose sync failed must be durable before its retry is answered as a duplicate.
     file.sync_data()?;

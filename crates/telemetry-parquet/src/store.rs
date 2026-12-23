@@ -32,7 +32,7 @@ pub(crate) type Clock = fn() -> u64;
 type Reply = oneshot::Sender<Result<(), Error>>;
 type ReadJob = Box<dyn FnOnce(&ParquetMetricStore) + Send>;
 
-enum Command {
+pub(crate) enum Command {
     Flushed,
     Drop(u64, Reply),
 }
@@ -49,7 +49,7 @@ fn system_clock() -> u64 {
 pub struct ParquetMetricHandle {
     pub(crate) jobs: mpsc::Sender<(Vec<Point>, Reply)>,
     pub(crate) reads: mpsc::Sender<ReadJob>,
-    commands: commands::Sender<Command>,
+    pub(crate) commands: commands::Sender<Command>,
     /// The merger holds the receiver until its thread ends.
     merger: mpsc::Sender<Infallible>,
     root: Arc<Path>,
@@ -264,9 +264,12 @@ impl Merger {
         }
     }
 
-    fn run(&mut self, received: &commands::Receiver<Command>) {
-        loop {
-            self.tick();
+    /// Ends once the store is failed, which ends the process: with the disk gate closed, no
+    /// append would find it out.
+    pub(crate) fn run(&mut self, received: &commands::Receiver<Command>) {
+        // Nothing compacts before the first command or tick, and nothing right after a deletion:
+        // on a full disk a compaction fails, and the days queued at start have to go first.
+        while !self.store.failed() {
             match received.recv_timeout(TICK) {
                 // A failed merge is tried again after the next flush.
                 Ok(Command::Flushed) => {
@@ -280,9 +283,13 @@ impl Merger {
                         eprintln!("retention failed for metrics: {err}");
                     }
                     let _ = reply.send(result);
+                    continue;
                 }
                 Err(commands::RecvTimeoutError::Timeout) => {}
                 Err(commands::RecvTimeoutError::Disconnected) => break,
+            }
+            if !self.store.failed() {
+                self.tick();
             }
         }
     }

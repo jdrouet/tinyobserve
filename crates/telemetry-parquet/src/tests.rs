@@ -55,6 +55,7 @@ fn files(dir: &TempDir) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir.0.join("metrics"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "lock")
         .collect();
     names.sort();
     names
@@ -679,12 +680,15 @@ fn retry_after_compaction_is_stored_once() {
     let both = debug(&[gauge(1, 1), gauge(2, 2)]);
     let store = stored(&dir, &[first.clone(), second.clone()], &[0]);
     store.compact().unwrap();
-    for store in [store, open(&dir)] {
+    let retried = |store: &ParquetMetricStore| {
         store.append(first.clone()).unwrap();
         store.append(second.clone()).unwrap();
-        assert!(buffered(&store).is_empty());
-        assert_eq!(scanned(&store, 0, 10), both);
-    }
+        assert!(buffered(store).is_empty());
+        assert_eq!(scanned(store, 0, 10), both);
+    };
+    retried(&store);
+    drop(store);
+    retried(&open(&dir));
 }
 
 #[test]
@@ -1453,4 +1457,153 @@ fn days_before_today_are_compacted_once_a_day_from_one_o_clock() {
     assert!(!at(day(2) + HOUR + 1).contains(&"1970-01-02.parquet".to_string()));
     let both = ["1970-01-01.parquet", "1970-01-02.parquet"];
     assert_eq!(at(day(2) + 2 * HOUR), both);
+}
+
+#[test]
+fn a_second_open_is_refused_and_leaves_the_first_alone() {
+    let dir = temp_dir("locked");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    let wal = wal_length(&dir);
+    for _ in 0..2 {
+        let second = ParquetMetricStore::open(&dir.0);
+        assert!(matches!(second, Err(Error::Locked(_))));
+        assert!(matches!(drop_day(&dir.0, 0), Err(Error::Locked(_))));
+    }
+    assert_eq!(wal_length(&dir), wal);
+    store.append(vec![gauge(2, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..3));
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 10), gauges(1..3));
+    drop_day(&dir.0, 0).unwrap();
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn a_failed_deletion_stops_the_merger() {
+    let dir = temp_dir("merger_drop");
+    let (store, handle) = handle(&dir);
+    store.inner.lock().unwrap().fault = || Err(std::io::Error::other("injected"));
+    wait(async {
+        let dropped = handle.drop_day(0).await;
+        assert!(matches!(dropped, Err(telemetry::Error::WriteFailed(_))));
+        handle.merger_stopped().await;
+    });
+}
+
+/// A handle on day 1, after 01:00.
+fn late_handle(dir: &TempDir) -> (Arc<ParquetMetricStore>, ParquetMetricHandle) {
+    let store = Arc::new(open(dir));
+    let clock = || NANOS_PER_DAY + 2 * 3_600 * 1_000_000_000;
+    let handle = ParquetMetricHandle::spawn(Arc::clone(&store), dir.0.clone(), clock).unwrap();
+    (store, handle)
+}
+
+#[test]
+fn a_failed_compaction_flush_stops_the_merger() {
+    let dir = temp_dir("merger_flush");
+    let (store, handle) = late_handle(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    fs::create_dir(dir.0.join("metrics/1970-01-01.0.seg.parquet.tmp")).unwrap();
+    handle.commands.send(store::Command::Flushed).unwrap();
+    wait(handle.merger_stopped());
+    assert!(store.failed());
+}
+
+#[test]
+fn a_merge_that_fails_before_its_commit_keeps_the_merger() {
+    let dir = temp_dir("merger_merge");
+    let (store, handle) = self::handle(&dir);
+    segments(&store, 1..5);
+    fs::create_dir(dir.0.join("metrics/1970-01-01.parquet.tmp")).unwrap();
+    handle.commands.send(store::Command::Flushed).unwrap();
+    // Answered after the merge, so the merger outlived it.
+    wait(handle.drop_day(7)).unwrap();
+    assert!(!store.failed());
+    assert!(!files(&dir).contains(&"1970-01-01.parquet".to_string()));
+}
+
+#[test]
+fn a_deletion_queued_at_start_runs_before_the_compaction() {
+    let dir = temp_dir("merger_order");
+    let store = Arc::new(open(&dir));
+    store
+        .append(vec![gauge(1, 1), gauge(NANOS_PER_DAY, 1)])
+        .unwrap();
+    let mut merger = store::Merger::new(Arc::clone(&store), || 2 * NANOS_PER_DAY - 1);
+    let (commands, received) = std::sync::mpsc::channel();
+    let (reply, _dropped) = tokio::sync::oneshot::channel();
+    commands.send(store::Command::Drop(1, reply)).unwrap();
+    drop(commands);
+    merger.run(&received);
+    // A compaction would have turned the log of day 0 into a day file.
+    assert_eq!(files(&dir), ["1970-01-01.0.wal"]);
+}
+
+#[test]
+fn a_damaged_record_loses_it_and_the_records_after_it() {
+    let dir = temp_dir("damaged");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    let first = wal_length(&dir);
+    store.append(vec![gauge(2, 1)]).unwrap();
+    store.append(vec![gauge(3, 1)]).unwrap();
+    drop(store);
+    let path = dir.0.join("metrics/1970-01-01.0.wal");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[usize::try_from(first).unwrap() + 14] ^= 0xff;
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(scanned(&open(&dir), 0, 10), gauges(1..2));
+    assert_eq!(wal_length(&dir), first);
+}
+
+#[test]
+fn a_corrupt_day_does_not_keep_the_next_one_from_its_merge() {
+    let dir = temp_dir("corrupt_merge");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    segments(&store, NANOS_PER_DAY + 1..NANOS_PER_DAY + 3);
+    fs::write(dir.0.join("metrics/1970-01-01.0.seg.parquet"), b"x").unwrap();
+    assert!(store.merge_segments(2).is_err());
+    assert!(files(&dir).contains(&"1970-01-02.parquet".to_string()));
+    assert!(!store.failed());
+}
+
+#[test]
+fn foreign_files_survive_an_open() {
+    let dir = temp_dir("foreign");
+    let metrics = dir.0.join("metrics");
+    fs::create_dir_all(&metrics).unwrap();
+    let foreign = [
+        "1970-01-01.sqlite-wal",
+        "1970-13-01.0.wal",
+        "notes.parquet",
+        "notes.parquet.tmp",
+        "notes.tmp",
+        "x.1.wal",
+    ];
+    for name in foreign {
+        fs::write(metrics.join(name), b"not ours").unwrap();
+    }
+    let store = open(&dir);
+    store.compact().unwrap();
+    assert_eq!(files(&dir), foreign);
+    for name in foreign {
+        assert_eq!(fs::read(metrics.join(name)).unwrap(), b"not ours", "{name}");
+    }
+}
+
+#[test]
+fn a_batch_whose_second_day_failed_is_stored_once_per_day_by_its_retry() {
+    let dir = temp_dir("two_days");
+    let batch = vec![gauge(1, 1), gauge(NANOS_PER_DAY + 1, 1)];
+    let store = open(&dir);
+    let obstacle = dir.0.join("metrics/1970-01-02.0.wal");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(store.append(batch.clone()).is_err());
+    drop(store);
+    fs::remove_dir(&obstacle).unwrap();
+    let store = open(&dir);
+    store.append(batch.clone()).unwrap();
+    assert_eq!(scanned(&store, 0, 2 * NANOS_PER_DAY), debug(&batch));
 }

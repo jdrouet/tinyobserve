@@ -12,7 +12,7 @@ mod tests;
 mod wal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -65,6 +65,9 @@ pub enum Error {
     /// The caller of a read stopped waiting. A read answers it with an empty result.
     #[error("the read was cancelled")]
     Cancelled,
+    /// Two processes would merge and remove each other's files.
+    #[error("another process has the metric store in {} open", .0.display())]
+    Locked(PathBuf),
     /// An earlier write failed, so what is on disk is unknown until the store is reopened.
     #[error("the metric store refuses writes after a failed write")]
     Refused,
@@ -132,6 +135,8 @@ pub struct ParquetMetricStore {
     inner: Mutex<Inner>,
     /// Held by the one merge that runs. Always taken before `inner`, never after it.
     merging: Mutex<()>,
+    /// Locked for the life of the store.
+    _lock: File,
     /// Runs once in a merge, before its commit.
     #[cfg(test)]
     paused: Mutex<Option<fn(&Self)>>,
@@ -143,6 +148,18 @@ fn parquet_file(name: &str) -> Option<(&str, Option<u64>)> {
         [day, "parquet"] => Some((day, None)),
         [day, n, "seg", "parquet"] => Some((day, Some(n.parse().ok()?))),
         _ => None,
+    }
+    .filter(|(day, _)| codec::day_index(day).is_some())
+}
+
+/// Takes the lock of the one process that may change the files of `dir`, until it is closed.
+fn lock(dir: &Path) -> Result<File, Error> {
+    let path = dir.join("lock");
+    let file = OpenOptions::new().append(true).create(true).open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::Locked(dir.to_owned())),
+        Err(TryLockError::Error(err)) => Err(err.into()),
     }
 }
 
@@ -160,6 +177,7 @@ impl ParquetMetricStore {
     pub fn open(root: &Path) -> Result<Self, Error> {
         let dir = root.join("metrics");
         fs::create_dir_all(&dir)?;
+        let lock = lock(&dir)?;
         sync_dir(root)?;
         let mut days: BTreeMap<String, Day> = BTreeMap::new();
         let mut wals = Vec::new();
@@ -169,6 +187,14 @@ impl ParquetMetricStore {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
+            // Anything else in the directory is not ours to change.
+            if owned_file(name).is_none() {
+                continue;
+            }
+            if name.strip_suffix(".tmp").is_some() {
+                fs::remove_file(&path)?;
+                continue;
+            }
             if let Some((day, segment)) = parquet_file(name) {
                 let (keys, through) =
                     segment::keys_and_through(&path).inspect_err(unreadable(&path))?;
@@ -183,14 +209,10 @@ impl ParquetMetricStore {
                 }
                 continue;
             }
-            match name.split('.').collect::<Vec<_>>()[..] {
-                [.., "tmp"] => fs::remove_file(&path)?,
-                [day, n, "wal"] => {
-                    if let Ok(n) = n.parse::<u64>() {
-                        wals.push((day.to_string(), n, path.clone()));
-                    }
-                }
-                _ => {}
+            if let [day, n, "wal"] = name.split('.').collect::<Vec<_>>()[..]
+                && let Ok(n) = n.parse::<u64>()
+            {
+                wals.push((day.to_string(), n, path.clone()));
             }
         }
         // A file must be durably named before the files it replaces are deleted.
@@ -239,6 +261,7 @@ impl ParquetMetricStore {
                 fault: || Ok(()),
             }),
             merging: Mutex::new(()),
+            _lock: lock,
             #[cfg(test)]
             paused: Mutex::new(None),
         })
@@ -247,6 +270,11 @@ impl ParquetMetricStore {
     /// Stores a Batch. On `Ok` it is durable, and an exact retry is not stored again.
     pub fn append(&self, points: Vec<Point>) -> Result<(), Error> {
         self.write(|inner| inner.append(&points))
+    }
+
+    /// Whether a write failed, or panicked, so that no more are taken.
+    pub(crate) fn failed(&self) -> bool {
+        self.inner.lock().map_or(true, |inner| inner.failed)
     }
 
     /// `append`, saying whether it wrote a segment.
@@ -550,9 +578,18 @@ pub fn stored_bytes(root: &Path) -> Result<u64, Error> {
     Ok(bytes)
 }
 
-/// Deletes a day of the store under `root`, which must not be open.
+/// Deletes a day of the store under `root`, which must not be open. Fails with `Error::Locked`
+/// while another process has it open.
 pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
-    remove_day(&root.join("metrics"), day, || Ok(()))
+    // The lock refuses a second caller of this process too.
+    static DROPPING: Mutex<()> = Mutex::new(());
+    let _dropping = DROPPING.lock().map_err(|_| Error::Refused)?;
+    let dir = root.join("metrics");
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    let _lock = lock(&dir)?;
+    remove_day(&dir, day, || Ok(()))
 }
 
 /// Removes the WALs and segments of a day, then `D.parquet`. The sync between them keeps a
@@ -560,12 +597,7 @@ pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
 fn remove_day(dir: &Path, day: u64, fault: Fault) -> Result<(), Error> {
     let day_file = dir.join(format!("{}.parquet", day_name(day)));
     let remove = |path: &Path| fault().and_then(|()| fs::remove_file(path));
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err.into()),
-    };
-    for entry in entries {
+    for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
         let owned = name.and_then(owned_file);

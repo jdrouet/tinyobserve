@@ -309,3 +309,45 @@ fn a_corrupt_parquet_file_is_named_when_it_stops_the_start() {
         "{log}"
     );
 }
+
+#[test]
+fn a_second_process_on_the_data_directory_is_refused() {
+    let server = Server::start(common::tmp("parquet_second"), "parquet");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(server.dir.join("config.toml"));
+    let (mut second, lines) = common::spawn(command);
+    let refused = format!(
+        "another process has the metric store in {} open",
+        server.metrics_dir().display()
+    );
+    common::wait_for(&lines, common::TIMEOUT, |line| {
+        line.ends_with(&refused).then_some(())
+    })
+    .expect("the second process did not say why it stopped");
+    assert_eq!(common::wait_for_exit(&mut second), 1);
+    ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
+    assert_eq!(server.names(), ["temp"]);
+    // A killed process leaves no lock behind.
+    let server = Server::start(server.kill(), "parquet");
+    assert_eq!(server.names(), ["temp"]);
+}
+
+#[test]
+fn a_reload_keeps_the_engine() {
+    let server = Server::start(common::tmp("parquet_reload"), "parquet");
+    let config = server.dir.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("\"parquet\"", "\"sqlite\"")).unwrap();
+    let pid = server.child.id().to_string();
+    let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+    assert!(sent.success());
+    common::wait_for(&server.lines, common::TIMEOUT, |line| {
+        line.starts_with("config reloaded (").then_some(())
+    })
+    .expect("no reload");
+    ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
+    assert_eq!(server.names(), ["temp"]);
+    let files = fs::read_dir(server.metrics_dir()).unwrap();
+    let mut names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert!(names.all(|name| !name.ends_with(".sqlite")));
+}
