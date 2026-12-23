@@ -27,8 +27,8 @@ struct Merge {
 
 impl ParquetMetricStore {
     /// The caller holds `merging`, so no other call removes the files of a `Merge`.
-    pub(crate) fn merge_days(&self, at_least: usize) -> Result<usize, Error> {
-        let merges = self.merges(at_least)?;
+    pub(crate) fn merge_days(&self, at_least: usize, before: &str) -> Result<usize, Error> {
+        let merges = self.merges(at_least, before)?;
         for merge in &merges {
             let path = merge.dir.join(format!("{}.parquet", merge.day));
             let tmp = path.with_extension("parquet.tmp");
@@ -46,7 +46,7 @@ impl ParquetMetricStore {
         Ok(merges.len())
     }
 
-    fn merges(&self, at_least: usize) -> Result<Vec<Merge>, Error> {
+    fn merges(&self, at_least: usize, before: &str) -> Result<Vec<Merge>, Error> {
         let inner = self.inner.lock().map_err(|_| Error::Refused)?;
         if inner.failed {
             return Err(Error::Refused);
@@ -58,7 +58,7 @@ impl ParquetMetricStore {
         }
         let merges = days.into_iter().filter_map(|(day, inputs)| {
             let segments = inputs.iter().filter(|(segment, _)| segment.is_some());
-            if segments.count() < at_least {
+            if day.as_str() >= before || segments.count() < at_least {
                 return None;
             }
             // The last input is the highest segment.

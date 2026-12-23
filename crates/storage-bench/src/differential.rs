@@ -289,14 +289,14 @@ impl Stores {
                 same(
                     format!("names {start}..{end} limit {limit}"),
                     format!("{:?}", self.sqlite.names(start, end, limit).await),
-                    format!("{:?}", self.parquet.names(start, end, limit).await),
+                    format!("{:?}", self.parquet.names(start, end, limit)),
                 );
             }
             for name in ["big", "h", "tagged", "missing"] {
                 same(
                     format!("tags {name} {start}..{end}"),
                     format!("{:?}", self.sqlite.tags(name.into(), start, end).await),
-                    format!("{:?}", self.parquet.tags(name.into(), start, end).await),
+                    format!("{:?}", self.parquet.tags(name, start, end)),
                 );
             }
             for query in queries(start, end) {
@@ -306,10 +306,7 @@ impl Stores {
                         "{:?}",
                         MetricStore::aggregate(&self.sqlite, query.clone()).await
                     ),
-                    format!(
-                        "{:?}",
-                        MetricStore::aggregate(&self.parquet, query.clone()).await
-                    ),
+                    format!("{:?}", self.parquet.aggregate(&query)),
                 );
             }
         }

@@ -179,6 +179,21 @@ pub(crate) struct Keys {
     pub keys: Vec<u64>,
 }
 
+/// The day whose name is `name`.
+pub(crate) fn day_index(name: &str) -> Option<u64> {
+    let mut parts = name.splitn(3, '-').map(|part| part.parse::<u64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // The inverse of `day_name`, with the year starting in March.
+    let year = year - u64::from(month <= 2);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year % 400 * 365 + year % 400 / 4 - year % 400 / 100 + day_of_year;
+    let index = (year / 400 * 146_097 + day_of_era).checked_sub(719_468)?;
+    (day_name(index) == name).then_some(index)
+}
+
 fn any_to_wire(value: &AnyValue) -> WireAnyValue {
     use any_value::Value;
     WireAnyValue {
@@ -522,5 +537,11 @@ mod tests {
         assert_eq!(day_name(0), "1970-01-01");
         assert_eq!(day_name(11_016), "2000-02-29");
         assert_eq!(day_name(20_809), "2026-12-22");
+        for index in [0, 11_016, 20_809] {
+            assert_eq!(day_index(&day_name(index)), Some(index));
+        }
+        for name in ["2027-02-29", "2026-1-01", "today", "1969-12-31"] {
+            assert_eq!(day_index(name), None, "{name}");
+        }
     }
 }

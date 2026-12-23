@@ -380,7 +380,9 @@ impl Batch {
             },
             #[cfg(feature = "parquet")]
             Backend::Parquet(store) => match self {
-                Self::Metrics(items) => telemetry::MetricStore::append(store, items).await,
+                Self::Metrics(items) => store
+                    .append(items)
+                    .map_err(|err| telemetry::Error::WriteFailed(err.into())),
                 _ => unreachable!("the parquet engine is parsed for metrics only"),
             },
         }
@@ -404,6 +406,44 @@ impl Backend {
             #[cfg(feature = "parquet")]
             Engine::Parquet => Self::Parquet(ParquetMetricStore::open(dir).map_err(|e| at(&e))?),
         })
+    }
+}
+
+/// The queries of the Parquet store on the calling thread, without the handle of its port.
+#[cfg(feature = "parquet")]
+struct Direct<'a>(&'a ParquetMetricStore);
+
+#[cfg(feature = "parquet")]
+impl telemetry::MetricStore for Direct<'_> {
+    async fn append(&self, points: Vec<telemetry::Point>) -> Result<(), telemetry::Error> {
+        self.0
+            .append(points)
+            .map_err(|err| telemetry::Error::WriteFailed(err.into()))
+    }
+
+    async fn aggregate(
+        &self,
+        query: telemetry::MetricQuery,
+    ) -> Result<telemetry::MetricResult, telemetry::QueryError> {
+        self.0.aggregate(&query)
+    }
+
+    async fn names(
+        &self,
+        start: u64,
+        end: u64,
+        limit: usize,
+    ) -> Result<Vec<telemetry::MetricName>, telemetry::QueryError> {
+        self.0.names(start, end, limit)
+    }
+
+    async fn tags(
+        &self,
+        name: String,
+        start: u64,
+        end: u64,
+    ) -> Result<telemetry::MetricTags, telemetry::QueryError> {
+        self.0.tags(&name, start, end)
     }
 }
 
@@ -597,7 +637,7 @@ impl Call {
         let sqlite = match backend {
             Backend::Sqlite(sqlite) => sqlite,
             #[cfg(feature = "parquet")]
-            Backend::Parquet(parquet) => return self.run_metrics(parquet).await,
+            Backend::Parquet(parquet) => return self.run_metrics(&Direct(parquet)).await,
         };
         Ok(match self {
             Self::Aggregate(_) | Self::Names(..) => return self.run_metrics(sqlite).await,

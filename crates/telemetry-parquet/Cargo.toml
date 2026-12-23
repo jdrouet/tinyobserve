@@ -12,6 +12,10 @@ parquet = { workspace = true }
 prost = { workspace = true }
 thiserror = { workspace = true }
 tinyobserve-telemetry = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true

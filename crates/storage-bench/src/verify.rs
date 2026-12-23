@@ -89,7 +89,7 @@ struct Stores {
 impl Stores {
     async fn aggregate(&mut self, query: MetricQuery) -> Result<(), Failure> {
         let sqlite = MetricStore::aggregate(&self.sqlite, query.clone()).await;
-        let parquet = MetricStore::aggregate(&self.parquet, query.clone()).await;
+        let parquet = self.parquet.aggregate(&query);
         for result in [&sqlite, &parquet] {
             if let Err(
                 error @ (QueryError::ReadFailed(_)
@@ -112,7 +112,7 @@ impl Stores {
 
     async fn tags(&mut self, name: &str, start: u64, end: u64) -> Result<(), Failure> {
         let sqlite = MetricStore::tags(&self.sqlite, name.into(), start, end).await;
-        let parquet = MetricStore::tags(&self.parquet, name.into(), start, end).await;
+        let parquet = self.parquet.tags(name, start, end);
         for result in [&sqlite, &parquet] {
             if let Err(
                 error @ (QueryError::ReadFailed(_)
@@ -138,9 +138,7 @@ impl Stores {
         let sqlite = MetricStore::names(&self.sqlite, start, end, limit)
             .await
             .map_err(failed)?;
-        let parquet = MetricStore::names(&self.parquet, start, end, limit)
-            .await
-            .map_err(failed)?;
+        let parquet = self.parquet.names(start, end, limit).map_err(failed)?;
         self.queries += 1;
         same(
             "names",

@@ -6,13 +6,13 @@ mod codec;
 mod compact;
 mod read;
 mod segment;
+mod store;
 #[cfg(test)]
 mod tests;
 mod wal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,12 +20,13 @@ use std::time::Duration;
 use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
-    self as telemetry, KeyValue, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags,
-    Point, QueryError,
+    KeyValue, MetricName, MetricQuery, MetricResult, MetricTags, Point, QueryError,
 };
 
 use codec::{Record, Row, Series};
 use segment::SegmentWriter;
+
+pub use store::ParquetMetricHandle;
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
@@ -36,7 +37,10 @@ const COMPACT_PAGE_ROWS: usize = 4096;
 const GROUP_ROWS: usize = 64 * 1024;
 const GROUP_BYTES: usize = 8 * 1024 * 1024;
 
-/// Runs before each sync of a write, so that a test can fail it.
+/// Sorts after every day name.
+const ALL_DAYS: &str = ":";
+
+/// Runs before each sync and removal of a write, so that a test can fail it.
 type Fault = fn() -> std::io::Result<()>;
 
 /// Why the store could not open, append, flush or read.
@@ -113,6 +117,8 @@ struct Inner {
     group_rows: usize,
     group_bytes: usize,
     max_rows: usize,
+    /// Segments written since the store opened.
+    flushes: u64,
     /// How long one read may take.
     deadline: Duration,
     failed: bool,
@@ -219,6 +225,7 @@ impl ParquetMetricStore {
                 group_rows: GROUP_ROWS,
                 group_bytes: GROUP_BYTES,
                 max_rows: read::MAX_ROWS,
+                flushes: 0,
                 deadline: read::DEADLINE,
                 failed: false,
                 #[cfg(test)]
@@ -235,24 +242,81 @@ impl ParquetMetricStore {
         self.write(|inner| inner.append(&points))
     }
 
+    /// `append`, saying whether it wrote a segment.
+    pub(crate) fn append_flushing(&self, points: &[Point]) -> Result<bool, Error> {
+        self.write(|inner| {
+            let before = inner.flushes;
+            inner.append(points)?;
+            Ok(inner.flushes != before)
+        })
+    }
+
     /// Writes every buffered day to a segment.
     pub fn flush(&self) -> Result<(), Error> {
-        self.write(Inner::flush_days)
+        self.write(|inner| inner.flush_days(ALL_DAYS))
     }
 
     /// Flushes, then merges the segments of each day into its `D.parquet`.
     pub fn compact(&self) -> Result<(), Error> {
+        self.compact_days(ALL_DAYS)
+    }
+
+    /// `compact` for the days before the day of index `day`.
+    pub(crate) fn compact_before(&self, day: u64) -> Result<(), Error> {
+        self.compact_days(&codec::day_name(day))
+    }
+
+    fn compact_days(&self, before: &str) -> Result<(), Error> {
         let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
-        self.write(Inner::flush_days)?;
-        self.merge_days(1)?;
+        self.write(|inner| inner.flush_days(before))?;
+        self.merge_days(1, before)?;
         Ok(())
+    }
+
+    /// `MetricStore::aggregate` on the calling thread. The port is on the handle.
+    pub fn aggregate(&self, query: &MetricQuery) -> Result<MetricResult, QueryError> {
+        read::aggregate(self, query, &|| false).map_err(query_error)
+    }
+
+    /// `MetricStore::names` on the calling thread.
+    pub fn names(
+        &self,
+        start_unix_nano: u64,
+        end_unix_nano: u64,
+        limit: usize,
+    ) -> Result<Vec<MetricName>, QueryError> {
+        let range = start_unix_nano..end_unix_nano;
+        read::names(self, range, limit, &|| false).map_err(query_error)
+    }
+
+    /// `MetricStore::tags` on the calling thread.
+    pub fn tags(
+        &self,
+        name: &str,
+        start_unix_nano: u64,
+        end_unix_nano: u64,
+    ) -> Result<MetricTags, QueryError> {
+        let range = start_unix_nano..end_unix_nano;
+        read::tags(self, name, range, &|| false).map_err(query_error)
+    }
+
+    /// Deletes a day. No merge runs meanwhile, so none can write it back.
+    pub(crate) fn drop_day(&self, day: u64) -> Result<(), Error> {
+        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        // A day half removed must not be appended to, so a failure refuses later writes.
+        self.write(|inner| {
+            let name = codec::day_name(day);
+            remove_day(&inner.dir, &name, inner.fault())?;
+            inner.days.remove(&name);
+            Ok(())
+        })
     }
 
     /// Merges, without flushing, each day that has at least `at_least` segments, and at least
     /// one, into its `D.parquet`. Returns the number of merges. Other calls go on meanwhile.
     pub fn merge_segments(&self, at_least: usize) -> Result<usize, Error> {
         let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
-        self.merge_days(at_least.max(1))
+        self.merge_days(at_least.max(1), ALL_DAYS)
     }
 
     /// Every Point with a time in `start..end`, ordered by time, signed Series id and arrival.
@@ -260,7 +324,7 @@ impl ParquetMetricStore {
         read::scan(self, start..end)
     }
 
-    fn write(&self, run: impl FnOnce(&mut Inner) -> Result<(), Error>) -> Result<(), Error> {
+    fn write<T>(&self, run: impl FnOnce(&mut Inner) -> Result<T, Error>) -> Result<T, Error> {
         let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
         if inner.failed {
             return Err(Error::Refused);
@@ -367,8 +431,9 @@ impl Inner {
         Ok(())
     }
 
-    fn flush_days(&mut self) -> Result<(), Error> {
-        let days: Vec<String> = self.days.keys().cloned().collect();
+    fn flush_days(&mut self, before: &str) -> Result<(), Error> {
+        let days = self.days.keys().filter(|day| day.as_str() < before);
+        let days: Vec<String> = days.cloned().collect();
         days.iter().try_for_each(|day| self.flush_day(day))
     }
 
@@ -415,8 +480,59 @@ impl Inner {
         day.buffered_keys.clear();
         day.bytes = 0;
         fs::remove_file(wal)?;
+        self.flushes += 1;
         Ok(())
     }
+}
+
+/// Each day with a file in the store under `root`, ascending, and whether it holds data rather
+/// than leftovers. For a store that is not open.
+pub fn stored_days(root: &Path) -> Result<Vec<(u64, bool)>, Error> {
+    let entries = match fs::read_dir(root.join("metrics")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut days: BTreeMap<u64, bool> = BTreeMap::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let Some((day, rest)) = name.to_str().and_then(|name| name.split_once('.')) else {
+            continue;
+        };
+        if let Some(day) = codec::day_index(day) {
+            let data = rest.ends_with("parquet") || rest.ends_with("wal");
+            *days.entry(day).or_default() |= data;
+        }
+    }
+    Ok(days.into_iter().collect())
+}
+
+/// Deletes a day of the store under `root`, which must not be open.
+pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
+    remove_day(&root.join("metrics"), &codec::day_name(day), || Ok(()))
+}
+
+/// Removes the WALs and segments of a day, then `D.parquet`. The sync between them keeps a
+/// crash from bringing back a file that only `D.parquet` marks as already merged.
+fn remove_day(dir: &Path, day: &str, fault: Fault) -> Result<(), Error> {
+    let day_file = dir.join(format!("{day}.parquet"));
+    let prefix = format!("{day}.");
+    let remove = |path: &Path| fault().and_then(|()| fs::remove_file(path));
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|name| name.to_str());
+        if name.is_some_and(|name| name.starts_with(&prefix)) && path != day_file {
+            remove(&path)?;
+        }
+    }
+    fault()?;
+    sync_dir(dir)?;
+    if day_file.try_exists()? {
+        remove(&day_file)?;
+        fault()?;
+        sync_dir(dir)?;
+    }
+    Ok(())
 }
 
 fn query_error(err: Error) -> QueryError {
@@ -424,47 +540,5 @@ fn query_error(err: Error) -> QueryError {
         Error::Query(err) => err,
         Error::Refused => QueryError::StorageUnavailable,
         err => QueryError::ReadFailed(err.into()),
-    }
-}
-
-/// The futures do their blocking work when polled.
-impl MetricStore for ParquetMetricStore {
-    async fn append(&self, points: Vec<Point>) -> Result<(), telemetry::Error> {
-        Self::append(self, points).map_err(|err| match err {
-            Error::Refused => telemetry::Error::StorageUnavailable,
-            err => telemetry::Error::WriteFailed(err.into()),
-        })
-    }
-
-    async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
-        read::aggregate(self, &query, &|| false).map_err(query_error)
-    }
-
-    async fn names(
-        &self,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-        limit: usize,
-    ) -> Result<Vec<MetricName>, QueryError> {
-        read::names(
-            self,
-            Range {
-                start: start_unix_nano,
-                end: end_unix_nano,
-            },
-            limit,
-            &|| false,
-        )
-        .map_err(query_error)
-    }
-
-    async fn tags(
-        &self,
-        name: String,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-    ) -> Result<MetricTags, QueryError> {
-        let range = start_unix_nano..end_unix_nano;
-        read::tags(self, &name, range, &|| false).map_err(query_error)
     }
 }

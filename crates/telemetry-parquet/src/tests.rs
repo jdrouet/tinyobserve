@@ -1,12 +1,15 @@
 use std::cell::Cell;
 use std::io::Write;
 use std::ops::Range;
+use std::pin::Pin;
 use std::pin::pin;
+use std::sync::Barrier;
 use std::task::{Context, Poll, Waker};
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
-    Aggregation, AnyValue, Buckets, Histogram, KeyValue, Number, PointValue, Summary, Temporality,
+    self as telemetry, Aggregation, AnyValue, Buckets, Histogram, KeyValue, MetricStore, Number,
+    PointValue, Summary, Temporality,
 };
 
 use super::*;
@@ -323,13 +326,6 @@ fn every_kind_round_trips() {
 const SECOND: u64 = 1_000_000_000;
 
 /// The store's futures finish on their first poll.
-fn run<T>(future: impl Future<Output = T>) -> T {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(value) => value,
-        Poll::Pending => panic!("pending"),
-    }
-}
-
 fn query(name: &str, aggregation: Aggregation, start: u64, end: u64) -> MetricQuery {
     MetricQuery {
         name: name.into(),
@@ -343,10 +339,7 @@ fn query(name: &str, aggregation: Aggregation, start: u64, end: u64) -> MetricQu
 }
 
 fn aggregate(store: &ParquetMetricStore, query: &MetricQuery) -> String {
-    format!(
-        "{:?}",
-        run(MetricStore::aggregate(store, query.clone())).unwrap()
-    )
+    format!("{:?}", store.aggregate(query).unwrap())
 }
 
 fn scanned(store: &ParquetMetricStore, start: u64, end: u64) -> Vec<String> {
@@ -440,10 +433,7 @@ fn answers(store: &ParquetMetricStore) -> Vec<String> {
         }
         answers.extend(scanned(store, start, end));
         for limit in [3, 100] {
-            answers.push(format!(
-                "{:?}",
-                run(store.names(start, end, limit)).unwrap()
-            ));
+            answers.push(format!("{:?}", store.names(start, end, limit).unwrap()));
         }
     }
     answers
@@ -584,7 +574,7 @@ fn filters_group_and_cap_rows() {
     q.step_nanos = 100;
     q.by = vec!["host".into()];
     let groups = |q: &MetricQuery| -> Vec<(Option<AnyValue>, Option<f64>)> {
-        let result = run(MetricStore::aggregate(&store, q.clone())).unwrap();
+        let result = store.aggregate(q).unwrap();
         result
             .groups
             .into_iter()
@@ -602,7 +592,7 @@ fn filters_group_and_cap_rows() {
     assert_eq!(groups(&q).len(), 1, "two matching rows are within the cap");
     store.inner.lock().unwrap().max_rows = 1;
     assert!(matches!(
-        run(MetricStore::aggregate(&store, q)),
+        store.aggregate(&q),
         Err(QueryError::InvalidQuery(message)) if message.starts_with("query reads too many")
     ));
 }
@@ -1088,11 +1078,11 @@ fn a_read_past_its_deadline_times_out() {
     let store = three_sources(&dir);
     store.inner.lock().unwrap().deadline = Duration::ZERO;
     let query = query("g", Aggregation::Sum, 0, 10);
-    let aggregate = run(MetricStore::aggregate(&store, query));
+    let aggregate = store.aggregate(&query);
     assert!(matches!(aggregate, Err(QueryError::TimedOut)));
-    let names = run(store.names(0, 10, 10));
+    let names = store.names(0, 10, 10);
     assert!(matches!(names, Err(QueryError::TimedOut)));
-    let tags = run(store.tags("g".into(), 0, 10));
+    let tags = store.tags("g", 0, 10);
     assert!(matches!(tags, Err(QueryError::TimedOut)));
 }
 
@@ -1121,4 +1111,275 @@ fn a_cancelled_read_stops_at_its_next_check() {
         assert_eq!(tags, MetricTags::default());
         assert_eq!(checks.replace(0), passing + 1);
     }
+}
+
+fn wait<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn poll<T>(future: Pin<&mut impl Future<Output = T>>) -> Poll<T> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// A handle whose clock stays before 01:00, so it never compacts on its own.
+fn handle(dir: &TempDir) -> (Arc<ParquetMetricStore>, ParquetMetricHandle) {
+    let store = Arc::new(open(dir));
+    let handle = ParquetMetricHandle::spawn(Arc::clone(&store), dir.0.clone(), || 0).unwrap();
+    (store, handle)
+}
+
+#[test]
+fn the_handle_stores_lists_and_drops_a_day() {
+    let dir = temp_dir("handle");
+    let (_, handle) = handle(&dir);
+    wait(async {
+        handle.append(vec![gauge(1, 1)]).await.unwrap();
+        assert_eq!(handle.names(0, 10, 10).await.unwrap().len(), 1);
+        assert_eq!(handle.tags("g".into(), 0, 10).await.unwrap().series, 1);
+        let sum = query("g", Aggregation::Sum, 0, 10);
+        assert_eq!(handle.aggregate(sum).await.unwrap().groups.len(), 1);
+        assert_eq!(handle.stored_days().await.unwrap(), [(0, true)]);
+        handle.drop_day(0).await.unwrap();
+        assert_eq!(handle.stored_days().await.unwrap(), []);
+    });
+}
+
+#[test]
+fn the_handle_merges_after_flushes() {
+    let dir = temp_dir("handle_merge");
+    let (store, handle) = handle(&dir);
+    store.inner.lock().unwrap().flush_bytes = 1;
+    wait(async {
+        for time in 1..5 {
+            handle.append(vec![gauge(time, 1)]).await.unwrap();
+        }
+    });
+    while files(&dir) != [DAY_FILE] {
+        std::thread::yield_now();
+    }
+    assert_eq!(scanned(&store, 0, 10), gauges(1..5));
+}
+
+#[test]
+fn a_full_write_queue_refuses() {
+    let dir = temp_dir("full_writes");
+    let (store, handle) = handle(&dir);
+    let held = store.inner.lock().unwrap();
+    let mut first = pin!(handle.append(vec![gauge(1, 1)]));
+    assert!(poll(first.as_mut()).is_pending());
+    // Until the writer holds the first one.
+    while handle.jobs.capacity() < store::QUEUE_DEPTH {
+        std::thread::yield_now();
+    }
+    let mut queued: Vec<_> = (2..6)
+        .map(|time| Box::pin(handle.append(vec![gauge(time, 1)])))
+        .collect();
+    for append in &mut queued {
+        assert!(poll(append.as_mut()).is_pending());
+    }
+    let refused = wait(handle.append(vec![gauge(6, 1)]));
+    assert!(matches!(refused, Err(telemetry::Error::StorageUnavailable)));
+    drop(held);
+    wait(async {
+        first.await.unwrap();
+        for append in queued {
+            append.await.unwrap();
+        }
+    });
+    assert_eq!(scanned(&store, 0, 10), gauges(1..6));
+}
+
+#[test]
+fn a_full_read_queue_refuses() {
+    let dir = temp_dir("full_reads");
+    let (store, handle) = handle(&dir);
+    let held = store.inner.lock().unwrap();
+    let mut first = pin!(handle.names(0, 10, 10));
+    assert!(poll(first.as_mut()).is_pending());
+    while handle.reads.capacity() < store::READ_QUEUE_DEPTH {
+        std::thread::yield_now();
+    }
+    let mut queued: Vec<_> = (0..store::READ_QUEUE_DEPTH)
+        .map(|_| Box::pin(handle.names(0, 10, 10)))
+        .collect();
+    for read in &mut queued {
+        assert!(poll(read.as_mut()).is_pending());
+    }
+    let refused = wait(handle.names(0, 10, 10));
+    assert!(matches!(refused, Err(QueryError::StorageUnavailable)));
+    drop(held);
+    wait(async {
+        first.await.unwrap();
+        for read in queued {
+            read.await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_failed_or_panicking_write_stops_the_writer() {
+    let faults: [(&str, Fault); 2] = [
+        ("writer_failed", || Err(std::io::Error::other("injected"))),
+        ("writer_panic", || panic!("injected")),
+    ];
+    for (name, fault) in faults {
+        let dir = temp_dir(name);
+        let (store, handle) = handle(&dir);
+        store.inner.lock().unwrap().fault = fault;
+        wait(async {
+            let failed = handle.append(vec![gauge(1, 1)]).await;
+            assert!(
+                matches!(failed, Err(telemetry::Error::WriteFailed(_))),
+                "{name}"
+            );
+            handle.writer_stopped().await;
+            let after = handle.append(vec![gauge(2, 1)]).await;
+            assert!(
+                matches!(after, Err(telemetry::Error::StorageUnavailable)),
+                "{name}"
+            );
+        });
+    }
+}
+
+#[test]
+fn a_panicking_read_stops_the_reader() {
+    let dir = temp_dir("reader_panic");
+    let (_, handle) = handle(&dir);
+    wait(async {
+        let failed = handle.read(|_, _| -> Result<(), Error> { panic!("injected") });
+        assert!(matches!(failed.await, Err(QueryError::ReadFailed(_))));
+        handle.reader_stopped().await;
+    });
+}
+
+#[test]
+fn a_drop_waits_for_the_merge_that_runs() {
+    static PAUSE: Barrier = Barrier::new(2);
+    let dir = temp_dir("drop_merge");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    *store.paused.lock().unwrap() = Some(|_| {
+        PAUSE.wait();
+        PAUSE.wait();
+    });
+    std::thread::scope(|scope| {
+        let merging = scope.spawn(|| store.merge_segments(2));
+        PAUSE.wait();
+        let (done, dropped) = std::sync::mpsc::channel();
+        let store = &store;
+        scope.spawn(move || done.send(store.drop_day(0)));
+        // A drop that did not wait would be done well within this.
+        let early = dropped.recv_timeout(Duration::from_millis(200));
+        PAUSE.wait();
+        assert!(early.is_err(), "the day was dropped during its merge");
+        dropped.recv().unwrap().unwrap();
+        merging.join().unwrap().unwrap();
+    });
+    assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn a_late_point_of_a_dropped_day_starts_it_again() {
+    let dir = temp_dir("drop_late");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    store.compact().unwrap();
+    store.drop_day(0).unwrap();
+    assert!(files(&dir).is_empty());
+    // Its keys went with the day.
+    store.append(vec![gauge(1, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..2));
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 10), gauges(1..2));
+}
+
+#[test]
+fn a_drop_cut_between_removals_neither_duplicates_nor_corrupts() {
+    let mut cuts = 0;
+    loop {
+        let dir = temp_dir(&format!("drop_cut_{cuts}"));
+        let store = open(&dir);
+        segments(&store, 1..3);
+        store.compact().unwrap();
+        segments(&store, 3..5);
+        store.append(vec![gauge(5, 1)]).unwrap();
+        fail_syncs(&store, cuts, 1);
+        if store.drop_day(0).is_ok() {
+            break;
+        }
+        assert!(matches!(
+            store.append(vec![gauge(9, 1)]),
+            Err(Error::Refused)
+        ));
+        drop(store);
+        let store = open(&dir);
+        let left = scanned(&store, 0, 10);
+        let all = gauges(1..6);
+        assert!(left.iter().all(|point| all.contains(point)), "cut {cuts}");
+        let unique: HashSet<&String> = left.iter().collect();
+        assert_eq!(unique.len(), left.len(), "cut {cuts} duplicated a Point");
+        store.drop_day(0).unwrap();
+        assert!(files(&dir).is_empty(), "cut {cuts}");
+        cuts += 1;
+    }
+    // Three files, the sync, the day file and the last sync.
+    assert_eq!(cuts, 6);
+}
+
+#[test]
+fn days_are_listed_and_dropped_without_an_open_store() {
+    let dir = temp_dir("plain");
+    assert_eq!(stored_days(&dir.0).unwrap(), []);
+    let store = open(&dir);
+    store
+        .append(vec![gauge(1, 1), gauge(NANOS_PER_DAY, 1)])
+        .unwrap();
+    drop(store);
+    fs::write(dir.0.join("metrics/1970-01-03.parquet.tmp"), b"half").unwrap();
+    assert_eq!(
+        stored_days(&dir.0).unwrap(),
+        [(0, true), (1, true), (2, false)]
+    );
+    drop_day(&dir.0, 0).unwrap();
+    drop_day(&dir.0, 2).unwrap();
+    assert_eq!(stored_days(&dir.0).unwrap(), [(1, true)]);
+}
+
+thread_local! {
+    static NOW: Cell<u64> = const { Cell::new(0) };
+}
+
+#[test]
+fn days_before_today_are_compacted_once_a_day_from_one_o_clock() {
+    const HOUR: u64 = 3_600 * 1_000_000_000;
+    let dir = temp_dir("daily");
+    let store = Arc::new(open(&dir));
+    let day = |n: u64| n * NANOS_PER_DAY;
+    store.append(vec![gauge(1, 1), gauge(day(1), 1)]).unwrap();
+    let mut merger = store::Merger::new(Arc::clone(&store), || NOW.get());
+    let mut at = |now: u64| {
+        NOW.set(now);
+        merger.tick();
+        files(&dir)
+    };
+    let before = files(&dir);
+    assert_eq!(at(day(1) + HOUR - 1), before);
+    let first = ["1970-01-01.parquet", "1970-01-02.0.wal"];
+    assert_eq!(at(day(1) + HOUR), first);
+    // Once a day: a late Point stays until the next one.
+    store.append(vec![gauge(2, 1)]).unwrap();
+    assert_eq!(at(day(1) + 2 * HOUR).len(), 3);
+    // A failed merge is tried again, but not at once.
+    let obstacle = dir.0.join("metrics/1970-01-02.parquet.tmp");
+    fs::create_dir(&obstacle).unwrap();
+    let failed = at(day(2) + HOUR);
+    assert!(!failed.contains(&"1970-01-02.parquet".to_string()));
+    fs::remove_dir(&obstacle).unwrap();
+    assert!(!at(day(2) + HOUR + 1).contains(&"1970-01-02.parquet".to_string()));
+    let both = ["1970-01-01.parquet", "1970-01-02.parquet"];
+    assert_eq!(at(day(2) + 2 * HOUR), both);
 }
