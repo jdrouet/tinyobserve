@@ -1500,6 +1500,9 @@ fn files_not_owned_are_untouched() {
     }
     let mut expected = names(&dir);
     expected.retain(|name| name != "1970-01-01.sqlite");
+    let days = store.stored_days(Signal::Logs).unwrap();
+    let days: Vec<_> = days.iter().map(|stored| stored.day).collect();
+    assert_eq!(days, [0, 10]);
     drop_logs(&mut store, 0);
     assert_eq!(names(&dir), expected);
     assert!(dir.join("1970-01-02.sqlite").is_dir());
@@ -1853,6 +1856,8 @@ fn port_drops_yesterday_right_after_midnight() {
 
     let now = 10 * DAY + 5;
     cap_pass(&store, now);
+
+    assert!(scan_days(&store, 11 * DAY).unwrap().records.is_empty());
 }
 
 #[test]
