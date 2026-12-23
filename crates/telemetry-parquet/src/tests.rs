@@ -1388,6 +1388,17 @@ fn days_are_listed_and_dropped_without_an_open_store() {
         fs::write(dir.0.join("metrics").join(name), b"x").unwrap();
     }
     assert_eq!(listed(&dir), [(0, true), (1, true), (2, false)]);
+    let own = |name: &String| !others.contains(&name.as_str());
+    let own: u64 = files(&dir)
+        .into_iter()
+        .filter(own)
+        .map(|name| {
+            fs::metadata(dir.0.join("metrics").join(name))
+                .unwrap()
+                .len()
+        })
+        .sum();
+    assert_eq!(stored_bytes(&dir.0).unwrap(), own);
     for day in 0..4 {
         drop_day(&dir.0, day).unwrap();
         if day == 0 {

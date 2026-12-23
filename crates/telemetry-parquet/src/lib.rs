@@ -521,6 +521,29 @@ pub fn stored_days(root: &Path) -> Result<Vec<StoredDay>, Error> {
         .collect())
 }
 
+/// Bytes of the files of the store under `root`.
+pub fn stored_bytes(root: &Path) -> Result<u64, Error> {
+    let entries = match fs::read_dir(root.join("metrics")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err.into()),
+    };
+    let mut bytes = 0;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str().and_then(owned_file).is_none() {
+            continue;
+        }
+        match entry.metadata() {
+            Ok(meta) => bytes += meta.len(),
+            // A flush or a merge removed it.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(bytes)
+}
+
 /// Deletes a day of the store under `root`, which must not be open.
 pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
     remove_day(&root.join("metrics"), day, || Ok(()))

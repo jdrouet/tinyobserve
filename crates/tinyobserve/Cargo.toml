@@ -25,6 +25,7 @@ systemd-units = { unit-scripts = "../../deploy", enable = true, start = true, re
 default = ["ui"]
 ui = ["dep:tinyobserve-telemetry-ui"]
 fault-injection = ["tinyobserve-telemetry-sqlite/fault-injection"]
+parquet = ["dep:tinyobserve-telemetry-parquet"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -37,6 +38,7 @@ tinyobserve-alerting-webhook = { workspace = true }
 tinyobserve-telemetry = { workspace = true }
 tinyobserve-telemetry-api = { workspace = true }
 tinyobserve-telemetry-otlp = { workspace = true }
+tinyobserve-telemetry-parquet = { workspace = true, optional = true }
 tinyobserve-telemetry-sqlite = { workspace = true }
 tinyobserve-telemetry-ui = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "macros", "signal", "sync"] }

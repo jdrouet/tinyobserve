@@ -1,4 +1,5 @@
 mod config;
+mod store;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -6,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
+use crate::store::Store;
 use tinyobserve_alerting::{
     AlertStore, Connector, Dispatched, Error, Evaluator, KEEP, Notification, Notifier, Outbox,
     dispatch,
@@ -16,7 +18,6 @@ use tinyobserve_alerting_webhook::WebhookNotifier;
 use tinyobserve_telemetry::{
     DiskCap, DiskSpace, Ingest, PartitionStore, Retention, Search, SelfMetrics,
 };
-use tinyobserve_telemetry_sqlite::SqliteLogStore;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
@@ -144,9 +145,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     });
 
     let data_dir = &config.storage.data_dir;
-    let store = SqliteLogStore::start(data_dir).map_err(|err| {
-        anyhow::anyhow!("cannot use storage.data_dir {}: {err}", data_dir.display())
-    })?;
+    let store = Store::start(&config.storage)?;
     let cap_percent = config.telemetry.disk_cap_percent;
     let retention = Retention::new(store.clone(), config.telemetry.clone());
     runtime.block_on(apply_retention(&retention));
@@ -164,6 +163,8 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     let gate = cap.gate();
     let mut was_full = false;
     runtime.block_on(enforce_cap(&cap, &mut was_full));
+    #[cfg(feature = "parquet")]
+    runtime.block_on(store.report_unselected_days());
     let mut disk_cap_task = runtime.spawn(async move {
         let period = interval(DISK_CAP_INTERVAL);
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
@@ -286,6 +287,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
             result = servers => result,
             () = watched.writer_stopped() => Err(anyhow::anyhow!("storage writer stopped")),
             () = watched.reader_stopped() => Err(anyhow::anyhow!("storage reader stopped")),
+            () = watched.merger_stopped() => Err(anyhow::anyhow!("storage merger stopped")),
             _ = &mut retention_task => Err(anyhow::anyhow!("retention task stopped")),
             _ = &mut disk_cap_task => Err(anyhow::anyhow!("disk cap task stopped")),
             _ = &mut evaluator_task => Err(anyhow::anyhow!("evaluator task stopped")),
