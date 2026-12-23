@@ -34,7 +34,7 @@ A round report cites a result by its path and by its `commit` field, the full 40
 Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The measured commit must exist in the local checkout.
 
 ```
-scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-compacted] [--runs N] [--out FILE] [--profile]
+scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]
 scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
 scripts/oracle2.sh check
 ```
@@ -45,6 +45,7 @@ scripts/oracle2.sh check
 |---|---|---|
 | `sqlite` | Every pair but `metrics compact` | The bench without `--engine` |
 | `parquet` | `metrics` only | The bench and its setup ingest with `--engine parquet` |
+| `parquet-merged` | `metrics` only, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
 | `parquet-compacted` | `metrics` queries only | As `parquet`, with a `compact` step after the setup ingest |
 
 `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
@@ -123,8 +124,9 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `setup_command` | The untimed ingest that built the store a query reads, followed by `&&` and the compaction for `parquet-compacted`. For `compact`, the ingest of the first run. Null for `ingest`. |
 | `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. |
 | `runs[].append_max_ns` | As the bench reports it: only for an `ingest` on a commit whose bench has the field |
+| `runs[].merge_every`, `merges`, `merge_total_ns`, `merge_max_ns` | As the bench reports them, only for an `ingest` with `parquet-merged` |
 | `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included |
-| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest` and `compact` only; null for queries. |
+| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact` and the queries of `parquet-merged` only; null for other queries. |
 | `unit` | `ns` |
 | `median`, `min`, `max` | Over all samples. An even count takes the lower middle value plus half the gap, floored to an integer. Null if any sample is null. |
 | `samples` | All samples, in run order |

@@ -252,7 +252,7 @@ die() {
   exit "${2:-1}"
 }
 usage() {
-  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-compacted] [--runs N] [--out FILE] [--profile]" >&2
+  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
   echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
@@ -513,7 +513,10 @@ run_check() {
   engine_case '^usage:' bench metrics ingest --engine parquet-compacted
   engine_case '^usage:' bench metrics compact
   engine_case '^usage:' bench metrics compact --engine parquet-compacted
+  engine_case '^usage:' bench metrics compact --engine parquet-merged
+  engine_case '^usage:' bench logs ingest --engine parquet-merged
   engine_case '^usage:' bench metrics rate --engine duckdb
+  engine_case 'commit not found' bench metrics ingest --engine parquet-merged
   engine_case 'commit not found' bench logs ingest --engine sqlite
   engine_case 'commit not found' bench metrics ingest --engine parquet
   engine_case 'commit not found' bench metrics rate --engine parquet-compacted
@@ -530,6 +533,7 @@ run_check() {
       case $c in rm*) return 0 ;; esac
       case $c in *"--runs 2"*) s=1,2 ;; esac
       case $c in *"--scenario ingest"*"--engine parquet"*) extra=',"append_max_ns":7' ;; esac
+      case $c in *--merge-every*) extra=$extra',"merges":3' ;; esac
       printf '{"commit":"abc","samples":[%s],"items":1%s}\n' "$s" "$extra"
     }
     # shellcheck disable=SC2329
@@ -563,6 +567,17 @@ rm -rf ingest-1
 $in --commit abc $p --db ingest-2 --runs 1
 rm -rf ingest-2
 [\"parquet\",null,[7,7]]"
+  expect "merged ingest commands" "$(bench_case ingest parquet-merged warm)" "$in --commit abc $p --db ingest-1 --runs 1 --merge-every 4
+rm -rf ingest-1
+$in --commit abc $p --db ingest-2 --runs 1 --merge-every 4
+rm -rf ingest-2
+[\"parquet-merged\",null,[7,7]]"
+  expect "merged query commands" "$(bench_case rate parquet-merged warm)" "$in --db db --commit abc --runs 1 $p --merge-every 4
+$q $p --db db/run-1 --runs 2
+[\"parquet-merged\",\"./tinyobserve-storage-bench $in --db db --commit abc --runs 1 $p --merge-every 4\",[\"absent\"]]"
+  expect "merges are recorded" "$(jq -c '[.runs[].merges]' "$t/bc/result.json")" '[null]'
+  bench_case ingest parquet-merged warm >/dev/null
+  expect "ingest merges are recorded" "$(jq -c '[.runs[].merges]' "$t/bc/result.json")" '[3,3]'
   expect "compact commands" "$(bench_case compact parquet cold)" "$in --db compact-1 --commit abc --runs 1 $p
 drop
 $co --commit abc $p --db compact-1/run-1 --runs 1
@@ -880,7 +895,7 @@ bench_one() {
     files=$(files_json "$work/files") || die "cannot read the store files of run $2"
   fi
   x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" \
-    '{command: $c, samples, items, rusage: $u, store_files: $f} + (if .append_max_ns == null then {} else {append_max_ns} end)' "$work/b.out" >>"$work/runs.jsonl"
+    '{command: $c, samples, items, rusage: $u, store_files: $f} + with_entries(select((.key | test("^(append_max|merge)")) and .value != null))' "$work/b.out" >>"$work/runs.jsonl"
 }
 
 # Turns the perf data of the bench runs into the folded stacks and the shares file; perf runs under the lock, inside the admission wrapper (ADR 0052).
@@ -907,12 +922,18 @@ profile_report() {
 }
 
 # Takes a scenario and a --db directory: the command of an untimed step.
-untimed() { echo "./tinyobserve-storage-bench --store $store --scenario $1 --data data --db $2 --commit $sha --runs 1$flag"; }
+untimed() {
+  local every=
+  [ "$1" != ingest ] || every=$merging
+  echo "./tinyobserve-storage-bench --store $store --scenario $1 --data data --db $2 --commit $sha --runs 1$flag$every"
+}
 
 run_bench() {
-  local i compaction
-  flag=
+  local i compaction stored=
+  flag='' merging=''
   [ "$engine" = sqlite ] || flag=" --engine parquet"
+  # The files a query opens depend on when the last merge ran, so they are recorded.
+  if [ "$engine" = parquet-merged ]; then merging=" --merge-every 4" stored=db/run-1; fi
   base="./tinyobserve-storage-bench --store $store --scenario $scenario --data data --commit $sha$flag"
   setup=
   case $scenario in
@@ -935,7 +956,7 @@ run_bench() {
   : >"$work/runs.jsonl"
   if [ "$scenario" = ingest ]; then
     for ((i = 1; i <= runs; i++)); do
-      bench_one "--db ingest-$i --runs 1" "$i" 1 "ingest-$i"
+      bench_one "--db ingest-$i --runs 1$merging" "$i" 1 "ingest-$i"
       wrapped "rm -rf ingest-$i" || die "cannot remove ingest-$i"
     done
   elif [ "$scenario" = compact ]; then
@@ -945,9 +966,9 @@ run_bench() {
       wrapped "rm -rf compact-$i" || die "cannot remove compact-$i"
     done
   elif [ "$mode" = warm ]; then
-    bench_one "--db db/run-1 --runs $runs" 1 "$runs"
+    bench_one "--db db/run-1 --runs $runs" 1 "$runs" "$stored"
   else
-    for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1; done
+    for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1 "$stored"; done
   fi
   if [ -n "$profile" ]; then profile_report; return 0; fi
   cpu_mark 1
@@ -1088,8 +1109,8 @@ case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
 [ -z "$engine" ] || [ "$cmd" = bench ] || usage
 engine=${engine:-sqlite}
 case $engine:${store:-}:$scenario in
-  sqlite:*:compact | parquet-compacted:metrics:ingest | parquet-compacted:metrics:compact) usage ;;
-  sqlite:* | parquet:metrics:* | parquet-compacted:metrics:*) ;;
+  sqlite:*:compact | parquet-merged:metrics:compact | parquet-compacted:metrics:ingest | parquet-compacted:metrics:compact) usage ;;
+  sqlite:* | parquet:metrics:* | parquet-merged:metrics:* | parquet-compacted:metrics:*) ;;
   *) usage ;;
 esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
