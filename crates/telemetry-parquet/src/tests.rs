@@ -1261,6 +1261,43 @@ fn a_panicking_read_stops_the_reader() {
 }
 
 #[test]
+fn a_panicking_merger_is_reported() {
+    let dir = temp_dir("merger_panic");
+    let (store, handle) = handle(&dir);
+    store.inner.lock().unwrap().fault = || panic!("injected");
+    wait(async {
+        let dropped = handle.drop_day(0).await;
+        assert!(matches!(dropped, Err(telemetry::Error::WriteFailed(_))));
+        handle.merger_stopped().await;
+    });
+}
+
+#[test]
+fn a_listing_waits_for_a_place_in_the_read_queue() {
+    let dir = temp_dir("list_waits");
+    let (store, handle) = handle(&dir);
+    let held = store.inner.lock().unwrap();
+    let mut first = pin!(handle.names(0, 10, 10));
+    assert!(poll(first.as_mut()).is_pending());
+    while handle.reads.capacity() < store::READ_QUEUE_DEPTH {
+        std::thread::yield_now();
+    }
+    let mut queued: Vec<_> = (0..store::READ_QUEUE_DEPTH)
+        .map(|_| Box::pin(handle.names(0, 10, 10)))
+        .collect();
+    for read in &mut queued {
+        assert!(poll(read.as_mut()).is_pending());
+    }
+    let mut listed = pin!(handle.stored_days());
+    assert!(
+        poll(listed.as_mut()).is_pending(),
+        "the listing was refused"
+    );
+    drop(held);
+    wait(async { assert_eq!(listed.await.unwrap(), []) });
+}
+
+#[test]
 fn a_drop_waits_for_the_merge_that_runs() {
     static PAUSE: Barrier = Barrier::new(2);
     let dir = temp_dir("drop_merge");

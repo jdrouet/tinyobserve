@@ -1,5 +1,6 @@
 //! The handle that puts the store behind the port: a writer, a reader and a merger thread.
 
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as commands};
 use std::thread;
@@ -49,6 +50,8 @@ pub struct ParquetMetricHandle {
     pub(crate) jobs: mpsc::Sender<(Vec<Point>, Reply)>,
     pub(crate) reads: mpsc::Sender<ReadJob>,
     commands: commands::Sender<Command>,
+    /// The merger holds the receiver until its thread ends.
+    merger: mpsc::Sender<Infallible>,
     root: Arc<Path>,
 }
 
@@ -66,9 +69,13 @@ impl ParquetMetricHandle {
     ) -> Result<Self, Error> {
         let (commands, received) = commands::channel();
         let mut merger = Merger::new(Arc::clone(&store), clock);
+        let (alive, running) = mpsc::channel(1);
         thread::Builder::new()
             .name("storage-merger".into())
-            .spawn(move || merger.run(&received))?;
+            .spawn(move || {
+                let _running = running;
+                merger.run(&received);
+            })?;
         let (reads, mut read_queue) = mpsc::channel::<ReadJob>(READ_QUEUE_DEPTH);
         let reader = Arc::clone(&store);
         thread::Builder::new()
@@ -102,6 +109,7 @@ impl ParquetMetricHandle {
             jobs,
             reads,
             commands,
+            merger: alive,
             root: root.into(),
         })
     }
@@ -116,15 +124,24 @@ impl ParquetMetricHandle {
         self.reads.closed().await;
     }
 
-    /// Each stored day, ascending, and whether it holds data rather than leftovers.
+    /// Resolves once the merger thread is gone.
+    pub async fn merger_stopped(&self) {
+        self.merger.closed().await;
+    }
+
+    /// Each stored day, ascending. Waits while the read queue is full: a refused listing would
+    /// skip a retention pass.
     pub async fn stored_days(&self) -> Result<Vec<StoredDay>, telemetry::Error> {
         let root = Arc::clone(&self.root);
-        self.read(move |_, _| stored_days(&root))
+        let (reply, listed) = oneshot::channel();
+        let job: ReadJob = Box::new(move |_| {
+            let _ = reply.send(stored_days(&root));
+        });
+        self.reads
+            .send(job)
             .await
-            .map_err(|err| match err {
-                QueryError::StorageUnavailable => telemetry::Error::StorageUnavailable,
-                err => telemetry::Error::WriteFailed(err.into()),
-            })
+            .map_err(|_| telemetry::Error::StorageUnavailable)?;
+        answered(listed.await, "reader stopped")
     }
 
     /// Deletes a day, after the merge in progress.
@@ -160,10 +177,10 @@ impl ParquetMetricHandle {
     }
 }
 
-fn answered(
-    reply: Result<Result<(), Error>, oneshot::error::RecvError>,
+fn answered<T>(
+    reply: Result<Result<T, Error>, oneshot::error::RecvError>,
     stopped: &'static str,
-) -> Result<(), telemetry::Error> {
+) -> Result<T, telemetry::Error> {
     match reply {
         Ok(result) => result.map_err(|err| telemetry::Error::WriteFailed(err.into())),
         Err(_) => Err(telemetry::Error::WriteFailed(stopped.into())),
