@@ -636,7 +636,9 @@ sudo find /var/lib/tinyobserve/metrics -maxdepth 1 \( -name '*.parquet' -o -name
 sudo systemctl start tinyobserve
 ```
 
-With the `parquet` engine, a corrupt Parquet file stops tinyobserve from starting, and the line `cannot read <path>: <error>` names it. Stop the service, move the files of that day out of `/var/lib/tinyobserve/metrics`, and start it again. The metrics of that day are then missing.
+With the `parquet` engine, only one tinyobserve process can have a data directory open. A second one stops with `another process has the metric store in <directory> open`.
+
+At startup, tinyobserve reads the footer of each Parquet file and every log. A Parquet file whose footer cannot be read stops the start, and the line `cannot read <path>: <error>` names it. Damage elsewhere in a Parquet file does not stop the start: queries over that day fail, and the line `cannot merge <paths>: <error>` names the files of a failed merge. In both cases, stop the service, move the files of that day out of `/var/lib/tinyobserve/metrics`, and start it again. The metrics of that day are then missing. A damaged log is cut at the first damaged record, and tinyobserve logs `cut <n> bytes after the last intact record of <path>`.
 
 ### Monitors and Connectors
 

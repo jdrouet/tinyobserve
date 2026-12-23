@@ -4,14 +4,14 @@ A second engine for metric points, next to the SQLite day files, to gain ingest 
 
 ## Decision
 
-1. **Files of a day.** In the `metrics` directory, a UTC day has write-ahead logs `D.N.wal`, segments `D.N.seg.parquet` and a day file `D.parquet`.
+1. **Files of a day.** In the `metrics` directory, a UTC day has write-ahead logs `D.N.wal`, segments `D.N.seg.parquet` and a day file `D.parquet`. The process holds an exclusive lock on the file `lock` there, so a second process cannot open the store, or delete a day of it.
 2. **A Batch is durable in the log before its 200.** The writer appends one checksummed record per day of the Batch to the log and syncs it. The record holds the rows, their new Series and a hash of the rows as the Batch key, so an exact retry is not stored again. It also keeps the points in a buffer.
 3. **Flush.** When the buffers of all days reach 16 MiB, the writer writes the largest day to a segment, ordered by Series and time, and removes its log.
 4. **Merge.** A merger thread merges the segments of a day into `D.parquet` when the day has 4 of them.
-5. **Compaction.** Once per UTC day, from 01:00 UTC, the merger writes what is buffered for the days before today and merges them. A start after 01:00 does it at once.
-6. **A replaced file is removed last.** A new file is written under a `.tmp` name, synced, renamed and named durably before the files it replaces are removed. `D.parquet` records the last segment number it holds. Opening the store removes `.tmp` files, segments and logs that a day file or segment already holds, and cuts a torn record at the end of a log.
-7. **The first failed write ends the process.** The writer answers the request with an error, logs it and stops, and the process exits (ADR 0010). After a restart, the store is read again from the disk. The SQLite writer's allowance of 6 failures does not apply.
-8. **A record that may not be durable is cut off.** When writing or syncing a record fails, the writer cuts the log back to its previous length. If cutting fails too, the record can stay: a restart then reads it, answers the retry of its Batch as a duplicate, and a power loss could still lose it.
+5. **Compaction.** Once per UTC day, from 01:00 UTC, the merger writes what is buffered for the days before today and merges them. A start after 01:00 does it at the first flush or minute. It does not run before the merger takes commands, or right after a deletion, so that the deletions of a start on a full disk go first.
+6. **A replaced file is removed last.** A new file is written under a `.tmp` name, synced, renamed and named durably before the files it replaces are removed. `D.parquet` records the last segment number it holds. Opening the store removes `.tmp` files, segments and logs that a day file or segment already holds, and changes no other file.
+7. **The first failed write ends the process.** The thread that wrote answers its caller with an error and stops, and the process exits (ADR 0010). That holds for the writer, and for a flush, a merge commit or a deletion of the merger. A merge that fails before its commit changes nothing: it is logged and tried again, and the other days are still merged. After a restart, the store is read again from the disk. The SQLite writer's allowance of 6 failures does not apply.
+8. **A record that may not be durable is cut off.** When writing or syncing a record fails, the writer cuts the log back to its previous length. If cutting fails too, the record can stay: a restart then reads it, answers the retry of its Batch as a duplicate, and a power loss could still lose it. Reading a log stops at the first record that is torn or damaged and cuts the file there, with a line that gives the file and the number of bytes. A damaged record in the middle of a log therefore loses the records after it too.
 9. **Reads.** A reader thread serves queries, with the queue bounds of the SQLite adapter. A query, a names listing and a tags listing each have a 10 s deadline for the whole call. They copy the buffered points under the store lock and read the files without it.
 10. **Deletion.** The merger deletes a day, so that no merge writes it back. Logs and segments go first and `D.parquet` last. A failed deletion on the running store refuses later writes, so no Batch goes to a removed log.
 
@@ -19,7 +19,8 @@ A second engine for metric points, next to the SQLite day files, to gain ingest 
 
 - A write waits while a segment is written, and a query waits for it too. A query holds up writes while it copies the buffer.
 - Segments and day files are not changed in place. A late point of an old day goes to a new segment, which the next merge or compaction takes in.
-- A crash loses no acknowledged Batch. Opening the store reads every file footer and log, so with the `parquet` engine selected, one corrupt file of any day stops tinyobserve from starting until an operator moves it away.
+- A crash loses no acknowledged Batch.
+- Opening the store reads the footer and Batch keys of every Parquet file, and every log. A file that cannot be read so stops tinyobserve from starting, with the `parquet` engine selected, until an operator moves it away. A log is cut instead. Corruption elsewhere in a Parquet file is found later: it fails the queries and merges of that day.
 - Sending the same rows with a receipt time again stores them twice, as with SQLite (ADR 0016).
 
 ## Considered Options
