@@ -409,44 +409,6 @@ impl Backend {
     }
 }
 
-/// The queries of the Parquet store on the calling thread, without the handle of its port.
-#[cfg(feature = "parquet")]
-struct Direct<'a>(&'a ParquetMetricStore);
-
-#[cfg(feature = "parquet")]
-impl telemetry::MetricStore for Direct<'_> {
-    async fn append(&self, points: Vec<telemetry::Point>) -> Result<(), telemetry::Error> {
-        self.0
-            .append(points)
-            .map_err(|err| telemetry::Error::WriteFailed(err.into()))
-    }
-
-    async fn aggregate(
-        &self,
-        query: telemetry::MetricQuery,
-    ) -> Result<telemetry::MetricResult, telemetry::QueryError> {
-        self.0.aggregate(&query)
-    }
-
-    async fn names(
-        &self,
-        start: u64,
-        end: u64,
-        limit: usize,
-    ) -> Result<Vec<telemetry::MetricName>, telemetry::QueryError> {
-        self.0.names(start, end, limit)
-    }
-
-    async fn tags(
-        &self,
-        name: String,
-        start: u64,
-        end: u64,
-    ) -> Result<telemetry::MetricTags, telemetry::QueryError> {
-        self.0.tags(&name, start, end)
-    }
-}
-
 /// What one invocation timed.
 struct Measured {
     samples: Vec<u64>,
@@ -637,10 +599,19 @@ impl Call {
         let sqlite = match backend {
             Backend::Sqlite(sqlite) => sqlite,
             #[cfg(feature = "parquet")]
-            Backend::Parquet(parquet) => return self.run_metrics(&Direct(parquet)).await,
+            Backend::Parquet(parquet) => return self.run_parquet(parquet).await,
         };
         Ok(match self {
-            Self::Aggregate(_) | Self::Names(..) => return self.run_metrics(sqlite).await,
+            Self::Aggregate(q) => {
+                let (result, spent) = timed(telemetry::MetricStore::aggregate(sqlite, q)).await?;
+                (spent, count(result.groups.len()))
+            }
+            Self::Names(s, e) => {
+                let limit = telemetry::MAX_NAMES + 1;
+                let names = telemetry::MetricStore::names(sqlite, s, e, limit);
+                let (names, spent) = timed(names).await?;
+                (spent, count(names.len()))
+            }
             Self::Scan(q) => {
                 let scan = telemetry::LogStore::scan(sqlite, q, telemetry::DEFAULT_LIMIT, None);
                 let (page, spent) = timed(scan).await?;
@@ -667,22 +638,23 @@ impl Call {
         })
     }
 
-    async fn run_metrics(
+    #[cfg(feature = "parquet")]
+    async fn run_parquet(
         self,
-        store: &impl telemetry::MetricStore,
+        store: &ParquetMetricStore,
     ) -> Result<(Duration, u64), telemetry::QueryError> {
         let count = |len: usize| len as u64;
         Ok(match self {
             Self::Aggregate(q) => {
-                let (result, spent) = timed(store.aggregate(q)).await?;
+                let (result, spent) = timed(async { store.aggregate(&q) }).await?;
                 (spent, count(result.groups.len()))
             }
             Self::Names(s, e) => {
-                let names = store.names(s, e, telemetry::MAX_NAMES + 1);
+                let names = async { store.names(s, e, telemetry::MAX_NAMES + 1) };
                 let (names, spent) = timed(names).await?;
                 (spent, count(names.len()))
             }
-            _ => unreachable!("not a metrics query"),
+            _ => unreachable!("the parquet engine is parsed for metrics only"),
         })
     }
 }
@@ -1835,6 +1807,36 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(exit_status(Err(error), &mut Vec::new()), 1);
+
+        // The stores now hold more than the files given as their source.
+        fs::remove_file(data.join("metrics/000001.pb")).unwrap();
+        fs::remove_dir_all(&store).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let Err(Failure::Io(message)) = verify() else {
+            panic!("an empty store")
+        };
+        assert!(message.starts_with("verify: the Point count"), "{message}");
+        let merged = dir.0.join("merged/run-1");
+        let list = [
+            "--scenario",
+            "verify",
+            "--db",
+            sqlite.to_str().unwrap(),
+            "--against",
+            merged.to_str().unwrap(),
+            "--data",
+            data.to_str().unwrap(),
+        ];
+        let Err(Failure::Io(message)) = execute(list.map(String::from).to_vec()) else {
+            panic!("more Points than the dataset")
+        };
+        assert_eq!(
+            message,
+            "verify: both stores scan 18 Points, the dataset holds 9"
+        );
+        let mut list = list.map(String::from).to_vec();
+        list[5] = dir.0.join("absent").display().to_string();
+        assert!(matches!(execute(list), Err(Failure::Usage(m)) if m.contains("directory")));
     }
 
     #[test]

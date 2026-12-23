@@ -1,15 +1,20 @@
 use std::cell::Cell;
+use std::ffi::OsStr;
+use std::fs::Permissions;
 use std::io::Write;
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::pin::Pin;
 use std::pin::pin;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
-    self as telemetry, Aggregation, AnyValue, Buckets, Histogram, KeyValue, MetricStore, Number,
-    PointValue, StoredDay, Summary, Temporality,
+    self as telemetry, Aggregation, AnyValue, Buckets, DEFAULT_METRIC_LIMITS, Histogram, KeyValue,
+    MetricStore, MetricTags, Number, PointValue, StoredDay, Summary, Temporality,
 };
 
 use super::*;
@@ -1585,8 +1590,12 @@ fn foreign_files_survive_an_open() {
     for name in foreign {
         fs::write(metrics.join(name), b"not ours").unwrap();
     }
+    let unreadable = OsStr::from_bytes(b"\xff.wal");
+    fs::write(metrics.join(unreadable), b"not ours").unwrap();
     let store = open(&dir);
     store.compact().unwrap();
+    assert!(metrics.join(unreadable).exists());
+    fs::remove_file(metrics.join(unreadable)).unwrap();
     assert_eq!(files(&dir), foreign);
     for name in foreign {
         assert_eq!(fs::read(metrics.join(name)).unwrap(), b"not ours", "{name}");
@@ -1606,4 +1615,178 @@ fn a_batch_whose_second_day_failed_is_stored_once_per_day_by_its_retry() {
     let store = open(&dir);
     store.append(batch.clone()).unwrap();
     assert_eq!(scanned(&store, 0, 2 * NANOS_PER_DAY), debug(&batch));
+}
+
+#[test]
+fn two_live_wals_of_a_day_are_refused() {
+    let dir = temp_dir("two_wals");
+    open(&dir).append(vec![gauge(1, 1)]).unwrap();
+    let metrics = dir.0.join("metrics");
+    fs::copy(
+        metrics.join("1970-01-01.0.wal"),
+        metrics.join("1970-01-01.1.wal"),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        ParquetMetricStore::open(&dir.0),
+        Err(Error::Corrupt("two live WALs for one day"))
+    ));
+}
+
+#[test]
+fn a_missing_directory_holds_nothing_and_an_unreadable_one_is_an_error() {
+    let dir = temp_dir("listing");
+    assert_eq!(stored_days(&dir.0).unwrap(), []);
+    assert_eq!(stored_bytes(&dir.0).unwrap(), 0);
+    let metrics = dir.0.join("metrics");
+
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(&metrics, b"a file").unwrap();
+    assert!(matches!(stored_days(&dir.0), Err(Error::Io(_))));
+    assert!(matches!(stored_bytes(&dir.0), Err(Error::Io(_))));
+
+    // Listable, but its entries cannot be measured.
+    fs::remove_file(&metrics).unwrap();
+    fs::create_dir(&metrics).unwrap();
+    fs::write(metrics.join("1970-01-01.parquet"), b"day").unwrap();
+    fs::set_permissions(&metrics, Permissions::from_mode(0o600)).unwrap();
+    let measured = stored_bytes(&dir.0);
+    fs::set_permissions(&metrics, Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(measured, Err(Error::Io(_))), "{measured:?}");
+}
+
+#[test]
+fn a_started_handle_takes_the_system_clock() {
+    let dir = temp_dir("started");
+    let handle = ParquetMetricHandle::start(&dir.0).unwrap();
+    wait(async {
+        handle.append(vec![gauge(1, 1)]).await.unwrap();
+        assert_eq!(handle.names(0, 10, 10).await.unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_read_whose_caller_is_gone_is_not_run() {
+    let dir = temp_dir("abandoned");
+    let (store, handle) = handle(&dir);
+    let held = store.inner.lock().unwrap();
+    // Occupies the reader until the lock is released.
+    let mut first = pin!(handle.names(0, 10, 10));
+    assert!(poll(first.as_mut()).is_pending());
+    let ran = Arc::new(AtomicBool::new(false));
+    {
+        let ran = Arc::clone(&ran);
+        let mut abandoned = pin!(handle.read(move |_, _| {
+            ran.store(true, Ordering::SeqCst);
+            Ok(())
+        }));
+        assert!(poll(abandoned.as_mut()).is_pending());
+    }
+    drop(held);
+    wait(async {
+        first.await.unwrap();
+        handle.names(0, 10, 10).await.unwrap();
+    });
+    assert!(!ran.load(Ordering::SeqCst));
+}
+
+/// Writes `bytes` over the start of the Series catalogue of the only segment.
+fn damage_catalogue(dir: &TempDir, bytes: &[u8]) {
+    let path = dir.0.join("metrics/1970-01-01.0.seg.parquet");
+    let reader = SerializedFileReader::new(File::open(&path).unwrap()).unwrap();
+    let footer = reader.metadata().file_metadata().key_value_metadata();
+    let location = footer
+        .unwrap()
+        .iter()
+        .find(|entry| entry.key.ends_with("series"))
+        .unwrap();
+    let offset = location.value.as_ref().unwrap().split_once(':').unwrap().0;
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all_at(bytes, offset.parse().unwrap()).unwrap();
+}
+
+#[test]
+fn a_damaged_series_catalogue_fails_the_read() {
+    // A wrong entry tag, then an entry longer than the catalogue.
+    for (name, bytes) in [("tag", &[0xff][..]), ("length", &[0x0a, 0xff, 0x7f])] {
+        let dir = temp_dir(name);
+        let (store, handle) = handle(&dir);
+        store.append(vec![gauge(1, 1)]).unwrap();
+        store.flush().unwrap();
+        damage_catalogue(&dir, bytes);
+
+        let failed = wait(handle.names(0, 10, 10));
+        assert!(
+            matches!(failed, Err(QueryError::ReadFailed(_))),
+            "{name}: {failed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_store_whose_lock_is_poisoned_answers_unavailable() {
+    let dir = temp_dir("poisoned");
+    let (store, handle) = handle(&dir);
+    let poisoner = Arc::clone(&store);
+    let panicked = std::thread::spawn(move || {
+        let _held = poisoner.inner.lock().unwrap();
+        panic!("poison the lock");
+    });
+    assert!(panicked.join().is_err());
+
+    let failed = wait(handle.names(0, 10, 10));
+    assert!(
+        matches!(failed, Err(QueryError::StorageUnavailable)),
+        "{failed:?}"
+    );
+}
+
+#[test]
+fn an_empty_range_or_limit_names_nothing() {
+    let dir = temp_dir("empty_range");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+
+    assert_eq!(store.names(0, 10, 0).unwrap(), []);
+    assert_eq!(store.names(10, 10, 10).unwrap(), []);
+    assert_eq!(store.tags("g", 10, 10).unwrap(), MetricTags::default());
+    assert_eq!(store.scan_metrics(10, 10).unwrap(), []);
+}
+
+#[test]
+fn tags_past_the_size_limit_are_refused() {
+    let dir = temp_dir("tag_bytes");
+    let store = open(&dir);
+    let big = "x".repeat(DEFAULT_METRIC_LIMITS.bytes);
+    store.append(vec![labelled(gauge(1, 1), &big)]).unwrap();
+
+    let refused = store.tags("g", 0, 10);
+    assert!(
+        matches!(refused, Err(QueryError::InvalidQuery(message)) if message.contains("shorter range")),
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_fails_every_read() {
+    let dir = temp_dir("unopenable");
+    let store = open(&dir);
+    store.append(vec![gauge(1, 1)]).unwrap();
+    store.flush().unwrap();
+    let path = dir.0.join("metrics/1970-01-01.0.seg.parquet");
+    fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap();
+
+    assert!(matches!(
+        store.aggregate(&query("g", Aggregation::Sum, 0, 10)),
+        Err(QueryError::ReadFailed(_))
+    ));
+    assert!(matches!(
+        store.names(0, 10, 10),
+        Err(QueryError::ReadFailed(_))
+    ));
+    assert!(matches!(
+        store.tags("g", 0, 10),
+        Err(QueryError::ReadFailed(_))
+    ));
+    assert!(matches!(store.scan_metrics(0, 10), Err(Error::Io(_))));
 }

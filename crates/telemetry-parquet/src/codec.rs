@@ -514,6 +514,42 @@ mod tests {
     }
 
     #[test]
+    fn unknown_stored_codes_are_corrupt() {
+        let series = |kind, temporality| Series {
+            kind,
+            temporality,
+            ..Series::default()
+        };
+        assert!(matches!(
+            metric_kind(&series(2, 9)),
+            Err(Error::Corrupt("temporality"))
+        ));
+        assert!(matches!(
+            metric_kind(&series(9, 0)),
+            Err(Error::Corrupt("kind"))
+        ));
+
+        // A value in the column of another kind.
+        for (kind, value) in [
+            (MetricKind::Gauge, Value::Blob(Vec::new().into())),
+            (MetricKind::Summary, Value::Int(1)),
+        ] {
+            let row = Row {
+                series: 0,
+                time: 0,
+                start_time: 0,
+                flags: 0,
+                bounds: None,
+                value: Some(value),
+            };
+            assert!(matches!(
+                decode_value("m", kind, &row),
+                Err(Error::Corrupt("value"))
+            ));
+        }
+    }
+
+    #[test]
     fn day_names() {
         for index in [0, 11_016, 20_809] {
             assert_eq!(day_index(&day_name(index)), Some(index));

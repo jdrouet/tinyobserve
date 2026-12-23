@@ -5,10 +5,11 @@ set -euo pipefail
 floor=98.0
 
 cd "$(dirname "$0")/.."
-# Merges the Gate's default, no-default-features and fault-injection runs so cfg-gated code counts.
+# Merges the Gate's default, no-default-features, parquet and fault-injection runs so cfg-gated code counts.
 cargo llvm-cov clean --workspace
 cargo llvm-cov --no-report --workspace --locked
 cargo llvm-cov --no-report -p tinyobserve --no-default-features --locked
+cargo llvm-cov --no-report -p tinyobserve --features parquet --locked
 cargo llvm-cov --no-report -p tinyobserve --features fault-injection --locked --test ingest --test alerting
 cargo llvm-cov report
 measured=$(cargo llvm-cov report --json --summary-only | jq -e '.data[0].totals.lines.percent | numbers')

@@ -95,6 +95,17 @@ fn a_replayed_day_is_the_same_in_both_engines() {
     let before = fs::read(&file).unwrap();
     let from = path("source");
     let day = ["--from", from.as_str(), "--day", "2026-12-10"];
+    let journal = dir.0.join("source/metrics/2026-12-10.sqlite-wal");
+    fs::write(&journal, b"uncommitted").unwrap();
+    let mut open_day = words("--scenario replay --engine sqlite --batch-points 2 --commit c");
+    let unused = path("unused");
+    open_day.extend(day);
+    open_day.extend(["--db", &unused]);
+    let Err(Failure::Usage(message)) = execute(&open_day) else {
+        panic!("a day still being written")
+    };
+    assert!(message.contains("day file is not closed"), "{message}");
+    fs::remove_file(&journal).unwrap();
 
     for engine in ["sqlite", "parquet"] {
         let db = path(engine);
@@ -143,6 +154,17 @@ fn a_replayed_day_is_the_same_in_both_engines() {
         fs::read(&file).unwrap(),
         before,
         "the source day file changed"
+    );
+
+    let mut absent = words("--scenario verify --metric secret.absent");
+    absent.extend(day);
+    absent.extend(["--db", &sqlite, "--against", &parquet]);
+    let Err(Failure::Io(message)) = execute(&absent) else {
+        panic!("a metric the day lacks")
+    };
+    assert_eq!(
+        message,
+        "verify: the day has no metric of the name given to --metric"
     );
 
     // A Point that only one store holds: neither its value nor its resource reaches the message.

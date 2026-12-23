@@ -396,3 +396,126 @@ pub(crate) async fn verify(
     }
     Ok(summary)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tinyobserve_telemetry::{Number, Point, PointValue};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let id = std::process::id();
+        let dir = std::env::temp_dir().join(format!("storage-bench-{id}-verify-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    /// 2026-12-10T00:00:01Z.
+    const TIME: u64 = 1_796_860_801;
+
+    fn gauge() -> Point {
+        Point {
+            name: "secret".into(),
+            unit: "1".into(),
+            resource_attributes: vec![].into(),
+            attributes: vec![],
+            start_time_unix_nano: 0,
+            time_unix_nano: TIME * NANOS,
+            flags: 0,
+            value: PointValue::Gauge(Number::Int(424_242)),
+        }
+    }
+
+    fn sqlite(dir: &Path, points: Vec<Point>) -> SqliteLogStore {
+        let store = SqliteLogStore::start_with(dir, DEADLINE).unwrap();
+        wait(MetricStore::append(&store, points)).unwrap();
+        store
+    }
+
+    fn message(failure: Failure) -> String {
+        let Failure::Io(message) = failure else {
+            panic!("{failure:?}")
+        };
+        message
+    }
+
+    #[test]
+    fn a_private_difference_shows_no_value() {
+        let error = same("names", "secret 1", "secret 2", true).unwrap_err();
+        assert_eq!(message(error), "verify: names differs");
+    }
+
+    fn wait<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
+    #[test]
+    fn a_query_one_engine_cannot_read_fails_the_verification() {
+        let (db, against) = (temp_dir("read-db"), temp_dir("read-against"));
+        let parquet = ParquetMetricStore::open(&against.0).unwrap();
+        parquet.append(vec![gauge()]).unwrap();
+        parquet.compact().unwrap();
+        fs::write(against.0.join("metrics/2026-12-10.parquet"), b"damaged").unwrap();
+        let mut stores = Stores {
+            sqlite: sqlite(&db.0, vec![gauge()]),
+            parquet,
+            queries: 0,
+            refused: 0,
+            private: true,
+        };
+        let (start, end) = (TIME * NANOS, (TIME + 1) * NANOS);
+        let query = MetricQuery {
+            name: "secret".into(),
+            aggregation: Aggregation::Sum,
+            by: vec![],
+            attributes: vec![],
+            start_unix_nano: start,
+            end_unix_nano: end,
+            step_nanos: end - start,
+        };
+
+        let aggregate = message(wait(stores.aggregate(query)).unwrap_err());
+        assert!(aggregate.contains("read failed"), "{aggregate}");
+        let tags = message(wait(stores.tags("secret", start, end)).unwrap_err());
+        assert!(tags.starts_with("verify: tags of secret: "), "{tags}");
+        assert!(wait(stores.names(start, end)).is_err());
+        assert_eq!(stores.queries, 0);
+    }
+
+    #[test]
+    fn a_window_must_hold_the_points_of_every_store() {
+        let dirs = [temp_dir("db"), temp_dir("source"), temp_dir("against")];
+        drop(sqlite(&dirs[0].0, vec![gauge()]));
+        drop(sqlite(&dirs[1].0, vec![]));
+        let parquet = ParquetMetricStore::open(&dirs[2].0).unwrap();
+        let open = |dir: &TempDir| SqliteStore::open(&dir.0).unwrap();
+        let (db, source) = (open(&dirs[0]), open(&dirs[1]));
+        let mut scanned = 0;
+
+        let missing = scan_window(&db, &parquet, Some(&source), TIME, &mut scanned);
+        assert!(message(missing.unwrap_err()).contains("Point count"));
+        parquet.append(vec![gauge()]).unwrap();
+        let extra = scan_window(&db, &parquet, Some(&source), TIME, &mut scanned);
+        assert_eq!(
+            message(extra.unwrap_err()),
+            format!(
+                "verify: the window from {TIME} s holds 0 Points in the source, 1 in both stores"
+            )
+        );
+        assert_eq!(scanned, 0);
+    }
+}
