@@ -1,0 +1,138 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "cold",
+  "commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "runner_commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "invocation": "scripts/oracle2.sh bench metrics rate --engine parquet-compacted --mode cold --runs 5 --size 6h --commit a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.65,
+      0.67,
+      0.95
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.43,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 95
+  },
+  "started_at": "2026-12-23T10:08:10Z",
+  "finished_at": "2026-12-23T10:08:20Z",
+  "steal_percent": 29.75,
+  "store": "metrics",
+  "engine": "parquet-compacted",
+  "scenario": "rate",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit a69254d6374785f5af5aaaa233519c5e5ca788df --runs 1 --engine parquet && ./tinyobserve-storage-bench --store metrics --scenario compact --data data --db db/run-1 --commit a69254d6374785f5af5aaaa233519c5e5ca788df --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        97067661
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.17,
+        "user_s": 0.05,
+        "sys_s": 0.09,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        83622415
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.12,
+        "user_s": 0.02,
+        "sys_s": 0.04,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        86483738
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.13,
+        "user_s": 0.03,
+        "sys_s": 0.04,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        96123475
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.13,
+        "user_s": 0.02,
+        "sys_s": 0.04,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        91693334
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.13,
+        "user_s": 0.03,
+        "sys_s": 0.06,
+        "max_rss_kib": 5320
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 91693334,
+  "min": 83622415,
+  "max": 97067661,
+  "samples": [
+    97067661,
+    83622415,
+    86483738,
+    96123475,
+    91693334
+  ],
+  "items": 1,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5448,
+    "min": 5320,
+    "max": 5448
+  },
+  "cpu_percent": {
+    "median": 53.846153846153854,
+    "min": 46.15384615384615,
+    "max": 82.3529411764706
+  }
+}

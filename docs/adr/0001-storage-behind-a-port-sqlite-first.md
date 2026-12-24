@@ -1,6 +1,7 @@
 # Storage behind a port, SQLite first, own append-only engine later
 
 Amended by ADR 0059: to drop time partitions, the port lists the stored days and drops one day of one Signal. The telemetry domain chooses the days.
+Amended by ADR 0060: metric points can also be stored in Parquet files, a second adapter behind the port.
 
 Storage sits behind a port (hexagonal architecture) that speaks in append-only terms: append a batch, scan a time range with filters, drop a whole time partition. It never exposes SQL. The first adapter is SQLite through `rusqlite` (bundled), with one database file per signal per day, so retention deletes files instead of rows. The long-term adapter is our own append-only segment format with compaction, which will be pure Rust and tighter on disk.
 

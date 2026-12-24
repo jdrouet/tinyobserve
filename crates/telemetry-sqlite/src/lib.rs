@@ -11,7 +11,6 @@ use std::time::Duration;
 #[cfg(test)]
 use prost::Message;
 use rusqlite::Connection;
-use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
@@ -32,12 +31,6 @@ use tinyobserve_telemetry::{
     AnyValue, KeyValue, MetricLimits, Number, PointValue, SpanEvent, SpanLink, Temporality,
     TraceRoot, TraceSummary,
 };
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    pub data_dir: PathBuf,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

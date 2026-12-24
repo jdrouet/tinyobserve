@@ -7,10 +7,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["parquet"]
+# Off, the binary has the SQLite engine alone, to compare sizes.
+parquet = ["dep:tinyobserve-telemetry-parquet"]
+
 [dependencies]
 serde_json = { workspace = true }
 tinyobserve-telemetry = { workspace = true }
 tinyobserve-telemetry-otlp = { workspace = true }
+tinyobserve-telemetry-parquet = { workspace = true, optional = true }
 tinyobserve-telemetry-sqlite = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 

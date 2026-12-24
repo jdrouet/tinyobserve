@@ -16,6 +16,8 @@ cargo test --workspace --locked
 cargo clippy -p tinyobserve --no-default-features --all-targets --locked -- -D warnings
 cargo build -p tinyobserve --no-default-features --locked
 cargo test -p tinyobserve --no-default-features --locked
+cargo clippy -p tinyobserve --features parquet --all-targets --locked -- -D warnings
+cargo test -p tinyobserve --features parquet --locked
 cargo clippy -p tinyobserve --features fault-injection --all-targets --locked -- -D warnings
 cargo test -p tinyobserve --features fault-injection --locked --test ingest --test alerting
 cargo build -p tinyobserve --release --features fault-injection --locked
@@ -35,7 +37,7 @@ The `coverage` job fails when workspace line coverage drops below `floor` in scr
 
 The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down --rmi local`, which also removes the checkout's tinyobserve image.
 
-`ui` is the default feature and serves the web UI. Cfg-gated code must pass with default features, `--no-default-features` and `fault-injection`.
+`ui` is the default feature and serves the web UI. Cfg-gated code must pass with default features, `--no-default-features`, `parquet` and `fault-injection`.
 
 ## CI-only jobs
 

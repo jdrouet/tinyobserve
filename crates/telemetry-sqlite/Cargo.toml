@@ -14,7 +14,6 @@ fault-injection = []
 libc = { workspace = true }
 prost = { workspace = true }
 rusqlite = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 tinyobserve-telemetry = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }

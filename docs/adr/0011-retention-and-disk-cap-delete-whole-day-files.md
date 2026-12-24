@@ -1,6 +1,7 @@
 # Retention and the disk cap delete whole UTC day files
 
 Amended by ADR 0059: the rules below live in the telemetry domain. The lock of point 6 covers the deletion of one day of one Signal, not a whole pass.
+Amended by ADR 0060 and ADR 0061: a metrics day is the union of the days of both engines, and each engine deletes its files in its own order.
 
 Old data is deleted by age (Retention) and, when the disk is nearly full, by a disk cap. Both delete whole day files and never rows, which follows from ADR 0001. They apply to the telemetry day files only: `alerting.sqlite` is outside both (ADR 0007).
 

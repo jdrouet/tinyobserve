@@ -1,0 +1,21 @@
+[package]
+name = "tinyobserve-telemetry-parquet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+parquet = { workspace = true }
+prost = { workspace = true }
+thiserror = { workspace = true }
+tinyobserve-telemetry = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,86 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "warm",
+  "commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "runner_commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "invocation": "scripts/oracle2.sh bench metrics rate --engine sqlite --mode warm --runs 5 --size 6h --commit a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.68,
+      0.83,
+      0.92
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.43,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 116
+  },
+  "started_at": "2026-12-23T08:29:20Z",
+  "finished_at": "2026-12-23T08:29:22Z",
+  "steal_percent": 27.47,
+  "store": "metrics",
+  "engine": "sqlite",
+  "scenario": "rate",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit a69254d6374785f5af5aaaa233519c5e5ca788df --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --db db/run-1 --runs 5",
+      "samples": [
+        87450157,
+        39343009,
+        93183683,
+        93268634,
+        85397365
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 0.58,
+        "user_s": 0.44,
+        "sys_s": 0.06,
+        "max_rss_kib": 5992
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 87450157,
+  "min": 39343009,
+  "max": 93268634,
+  "samples": [
+    87450157,
+    39343009,
+    93183683,
+    93268634,
+    85397365
+  ],
+  "items": 1,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5992,
+    "min": 5992,
+    "max": 5992
+  },
+  "cpu_percent": {
+    "median": 86.20689655172414,
+    "min": 86.20689655172414,
+    "max": 86.20689655172414
+  }
+}

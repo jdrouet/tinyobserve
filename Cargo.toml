@@ -18,6 +18,7 @@ http-body-util = "0.1.5"
 hyper = "1.13"
 hyper-util = "0.1.21"
 libc = "0.2"
+parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
 prost = "0.14.6"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "hooks"] }
@@ -32,6 +33,7 @@ tinyobserve-alerting-webhook = { path = "crates/alerting-webhook" }
 tinyobserve-telemetry = { path = "crates/telemetry" }
 tinyobserve-telemetry-api = { path = "crates/telemetry-api" }
 tinyobserve-telemetry-otlp = { path = "crates/telemetry-otlp" }
+tinyobserve-telemetry-parquet = { path = "crates/telemetry-parquet" }
 tinyobserve-telemetry-sqlite = { path = "crates/telemetry-sqlite" }
 tinyobserve-telemetry-ui = { path = "crates/telemetry-ui" }
 thiserror = "2"

@@ -1,0 +1,94 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "warm",
+  "commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "runner_commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "invocation": "scripts/oracle2.sh bench metrics names --engine parquet-compacted --mode warm --runs 9 --size 6h --commit bda76e0a21b2599f5c112198a33281c506604fe7",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.89,
+      0.94,
+      0.92
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.50,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 32
+  },
+  "started_at": "2026-12-23T12:38:04Z",
+  "finished_at": "2026-12-23T12:38:05Z",
+  "steal_percent": 34.77,
+  "store": "metrics",
+  "engine": "parquet-compacted",
+  "scenario": "names",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit bda76e0a21b2599f5c112198a33281c506604fe7 --runs 1 --engine parquet && ./tinyobserve-storage-bench --store metrics --scenario compact --data data --db db/run-1 --commit bda76e0a21b2599f5c112198a33281c506604fe7 --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario names --data data --commit bda76e0a21b2599f5c112198a33281c506604fe7 --engine parquet --db db/run-1 --runs 9",
+      "samples": [
+        5420605,
+        5699934,
+        5601838,
+        56342599,
+        6997608,
+        5791988,
+        5855798,
+        6025048,
+        5876266
+      ],
+      "items": 199,
+      "rusage": {
+        "wall_s": 0.13,
+        "user_s": 0.05,
+        "sys_s": 0.07,
+        "max_rss_kib": 5448
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 5855798,
+  "min": 5420605,
+  "max": 56342599,
+  "samples": [
+    5420605,
+    5699934,
+    5601838,
+    56342599,
+    6997608,
+    5791988,
+    5855798,
+    6025048,
+    5876266
+  ],
+  "items": 199,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5448,
+    "min": 5448,
+    "max": 5448
+  },
+  "cpu_percent": {
+    "median": 92.30769230769232,
+    "min": 92.30769230769232,
+    "max": 92.30769230769232
+  }
+}

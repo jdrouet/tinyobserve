@@ -1,5 +1,7 @@
 # The telemetry domain chooses which days to delete
 
+Amended by ADR 0060: the `parquet` engine lists days on its reader thread and deletes them on its merger thread.
+
 Amends ADR 0001, ADR 0011 and ADR 0031. A second storage engine for metrics is planned. The rules of ADR 0011 must see the days of every engine: the clock guard of Retention and the newest stored day of the disk cap are wrong when they see only some of the files. Those rules were in the SQLite adapter.
 
 ## Decision

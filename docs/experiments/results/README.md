@@ -10,9 +10,12 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 
 - `<sha12>` is the first 12 characters of the measured commit.
 - `<name>` is `bench-<store>-<scenario>` (for example `bench-metrics-rate`) or `load-<scenario>` (for example `load-query`).
-- `<size>` is `small` or `day`. `<mode>` is `cold` or `warm`.
+- `<size>` is `small`, `6h` (bench only) or `day`. `<mode>` is `cold` or `warm`.
+- A bench or a load on another engine than SQLite adds it to the name: `<name>-<engine>-<size>-<mode>.json`, for example `bench-metrics-rate-parquet-6h-cold.json` and `load-ingest-parquet-day-warm.json`.
+- Alternated ingest pairs may be committed with an explicit `--out` name that ends in `-pair1`, `-pair2` and so on.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
+- A rerun of a load at the same commit, made because CPU steal was high in the first run, is committed as `<name>-<size>-<mode>-rerun.json`, with that path passed to `--out`. The first result stays.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
 `tunnel-oracle2-upload.json` sits in `docs/experiments/results/`, outside `<sha12>/`.
@@ -32,12 +35,23 @@ A round report cites a result by its path and by its `commit` field, the full 40
 Prerequisites on the workstation: Linux x86_64 with Docker, ssh access to `oracle2` without a password prompt, `git`, `jq`, `curl` and `awk`. oracle2 needs GNU time at `/usr/bin/time`, `perf` and `setpriv`. The measured commit must exist in the local checkout.
 
 ```
-scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]
-scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]
+scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]
+scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--engine sqlite|parquet] [--runs N] [--out FILE]
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. The store and scenario pairs are those of `crates/storage-bench/README.md`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `metrics compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the metrics storage engine of a bench and defaults to `sqlite`. The measured commit must have the engine.
+
+| `--engine` | Allowed | What runs |
+|---|---|---|
+| `sqlite` | Every pair but `metrics compact` | The bench without `--engine` |
+| `parquet` | `metrics` only | The bench and its setup ingest with `--engine parquet` |
+| `parquet-merged` | `metrics` only, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
+| `parquet-compacted` | `metrics` queries only | As `parquet`, with a `compact` step after the setup ingest |
+
+For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
+
+`check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 
 On success, stdout ends with the path of the result (a `--profile` run prints the `.folded` and `.txt` paths) and the line `oracle2 clean`. Progress goes to stderr.
 
@@ -70,6 +84,8 @@ A cold sample starts after the page cache of oracle2 was dropped. A warm run nev
 | bench query | N fresh processes after a cache drop, each with one sample and no warm-up | One invocation with N samples after one warm-up call |
 | load | A cache drop before each run, and a fresh tinyobserve with an empty store for each run | The same without the drop |
 
+`metrics compact` times one compaction per run. Each run first ingests into a fresh directory without timing it, drops the cache when cold, then removes the store after listing its files. `started_at`, `finished_at` and `steal_percent` therefore cover these ingests too.
+
 A warm bench query therefore has one entry in `runs`, and that entry holds all N samples. Every other result has one entry per run.
 
 For a load `query`, setup loads the dataset into the store again for each run, so cold and warm differ little.
@@ -98,18 +114,22 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `host` | `name` (`oracle2`), `cpu`, `nproc`, `mem_total_kib`, `kernel` |
 | `preflight` | `loadavg` (1, 5 and 15 minutes), `max_load`, `service`, `processes`, then `loadavg_at_start`, `service_at_start`, `processes_at_start` and `settle_wait_s` (seconds waited for the load) from the check right before the first measured run |
 | `started_at`, `finished_at` | UTC, around the measured runs |
+| `steal_percent` | Share of oracle2's CPU time that the hypervisor took over the measured runs, from the aggregate `cpu` line of `/proc/stat` before and after them: `steal` over `user + nice + system + idle + iowait + irq + softirq + steal`, in percent, rounded to 2 decimals. `guest` and `guest_nice` are already in `user` and `nice`. Null if no CPU time passed. It is recorded only and never refuses a run. Older results do not have it. |
 | `runs` | One entry per invocation of the tool |
 
 ## Bench fields
 
 | Field | Meaning |
 |---|---|
-| `store`, `scenario` | As in `crates/storage-bench/README.md` |
+| `store`, `scenario` | As in `crates/storage-bench/README.md`, plus `compact` |
+| `engine` | The `--engine` of the runner. Older results have no `engine` and measured SQLite. |
 | `seed`, `dataset_start` | Always 1, and the default start of the generator |
-| `setup_command` | The untimed ingest that built the store a query reads, or null for `ingest` |
+| `setup_command` | The untimed ingest that built the store a query reads, followed by `&&` and the compaction for `parquet-compacted`. For `compact`, the ingest of the first run. Null for `ingest`. |
 | `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. |
+| `runs[].append_max_ns` | As the bench reports it: only for an `ingest` on a commit whose bench has the field |
+| `runs[].merge_every`, `merges`, `merge_total_ns`, `merge_max_ns` | As the bench reports them, only for an `ingest` with `parquet-merged` |
 | `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included |
-| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest` only; null for queries. |
+| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact` and the queries of `parquet-merged` only; null for other queries. |
 | `unit` | `ns` |
 | `median`, `min`, `max` | Over all samples. An even count takes the lower middle value plus half the gap, floored to an integer. Null if any sample is null. |
 | `samples` | All samples, in run order |

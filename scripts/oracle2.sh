@@ -232,9 +232,10 @@ def load_usage:
    k6_host_cpu_percent: (map(.k6_host.cpu_percent) | stats(false))};
 '
 COMMON='{kind: $kind, size: $size, mode: $mode, commit: $commit, runner_commit: $runner, invocation: $inv,
-  host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1}'
+  host: $pre[0].host, preflight: ($pre[0].preflight + {max_load: $max} + $start[0]), started_at: $t0, finished_at: $t1,
+  steal_percent: $steal}'
 BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats(true)) as $s
-  | '"$COMMON"' + {store: $store, scenario: $scenario, seed: 1, dataset_start: $dstart,
+  | '"$COMMON"' + {store: $store, engine: $engine, scenario: $scenario, seed: 1, dataset_start: $dstart,
       setup_command: (if $setup == "" then null else $setup end), runs: $runs, unit: "ns"}
   + $s + {samples: $all, items: $runs[0].items,
       items_per_second: (if $scenario == "ingest" and $s.median != null then $runs[0].items * 1e9 / $s.median else null end)}
@@ -251,8 +252,8 @@ die() {
   exit "${2:-1}"
 }
 usage() {
-  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE] [--profile]" >&2
-  echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--runs N] [--out FILE]" >&2
+  echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]" >&2
+  echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--engine sqlite|parquet] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
   echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
   echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
@@ -313,6 +314,15 @@ host_cpu() {
     | (($b | add) - ($a | add)) as $total | ((($b[3] + $b[4]) - ($a[3] + $a[4]))) as $idle
     | {nproc: $n, cpu_percent: (100 * ($total - $idle) / $total)}'
 }
+# Takes two first lines of /proc/stat: the share of CPU time the hypervisor took between them, in percent to 2 decimals.
+# guest and guest_nice are left out because user and nice already count them; null when no CPU time passed.
+steal_percent() {
+  x jq -n --arg a "$1" --arg b "$2" '
+    def cpu: split(" ") | map(select(. != "")) | if .[0] != "cpu" or length < 9 then error("not a cpu line") else .[1:9] | map(tonumber) end;
+    ($a | cpu) as $a | ($b | cpu) as $b
+    | (($b | add) - ($a | add)) as $total
+    | if $total <= 0 then null else 10000 * ($b[7] - $a[7]) / $total | round / 100 end'
+}
 
 # Takes the k6 container's cpu.stat, the wall seconds of its window and the CPU count: its CPU seconds and share of all CPUs, 0 to 100.
 k6_cpu() {
@@ -323,6 +333,21 @@ k6_cpu() {
 
 # Prints "self% total% name" rows from folded stacks, largest total first.
 shares() { x awk "$SHARES" "$1" | x env LC_ALL=C sort -k2,2nr -k3; }
+
+# Takes the ingest token, the API token, the data directory and the metrics engine.
+load_config() {
+  printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s"\n' \
+    "$REMOTE_INGEST" "$1" "$REMOTE_API" "$2" "$3"
+  # SQLite is the default and the key is left out, so that older commits can be measured.
+  [ "$4" = sqlite ] || printf 'metrics = "%s"\n' "$4"
+}
+
+# Takes the commit, the name, the engine, the size and the mode: the default result path without its extension.
+result_stem() {
+  local name=$2
+  [ "$3" = sqlite ] || name=$name-$3
+  echo "docs/experiments/results/$1/$name-$4-$5"
+}
 
 # Links the result into place without replacing anything; the staged copy is removed by the exit trap.
 publish() {
@@ -462,6 +487,119 @@ run_check() {
   a=0
   settle_case 300 4 0 0.9 0.3 || a=$?
   expect "settle wait taken at the probe start" "$a $(jq '.settle_wait_s == 14' "$t/settle/start.json")" "0 true"
+  expect "steal share without guest time" "$(steal_percent "cpu  100 0 0 0 0 0 0 0 0 0" "cpu  250 0 50 100 0 0 0 100 50 20")" 25
+  expect "steal over an empty window" "$(steal_percent "cpu  1 0 0 0 0 0 0 1 0 0" "cpu  1 0 0 0 0 0 0 1 0 0" 2>&1)" null
+  expect "result records the steal" "$(
+    cmd=bench size=small mode=warm sha=abc runner=r inv=i t0=a t1=b work=$t/sc
+    mkdir -p "$work"
+    echo '{"preflight":{},"host":{}}' >"$work/pre.json"
+    echo '{}' >"$work/start.json"
+    echo "cpu  100 0 0 0 0 0 0 0 0 0" >"$work/stat-0"
+    echo "cpu  250 0 50 100 0 0 0 100 0 0" >"$work/stat-1"
+    set_common
+    jq -nc "$COMMON | .steal_percent" "${common[@]}"
+  )" 25
+  none=0000000000000000000000000000000000000000
+  a=0
+  b=$("$repo/scripts/oracle2.sh" bench logs ingest --mode warm --size 6h --commit "$none" 2>&1) || a=$?
+  expect "6h with bench" "$a $(grep -c 'commit not found locally' <<<"$b")" "2 1"
+  a=0
+  b=$("$repo/scripts/oracle2.sh" load ingest --mode warm --size 6h --commit "$none" 2>&1) || a=$?
+  expect "6h with load" "$a $(grep -c '^usage:' <<<"$b")" "2 1"
+  expect "sqlite result name" "$(result_stem abc bench-metrics-rate sqlite 6h cold)" docs/experiments/results/abc/bench-metrics-rate-6h-cold
+  expect "parquet result name" "$(result_stem abc bench-metrics-rate parquet 6h cold)" docs/experiments/results/abc/bench-metrics-rate-parquet-6h-cold
+  engine_case() {
+    local a=0 b want=$1
+    shift
+    b=$("$repo/scripts/oracle2.sh" "$@" --mode warm --commit "$none" 2>&1) || a=$?
+    expect "$want: $*" "$a $(grep -c "$want" <<<"$b")" "2 1"
+  }
+  engine_case '^usage:' load ingest --engine parquet-compacted
+  engine_case '^usage:' load query --engine parquet-merged
+  engine_case '^usage:' load ingest --engine duckdb
+  engine_case 'commit not found' load ingest --engine sqlite
+  engine_case 'commit not found' load mixed --engine parquet
+  expect "load config" "$(load_config a b /d sqlite | tail -n 2)" $'[storage]\ndata_dir = "/d"'
+  expect "parquet load config" "$(load_config a b /d parquet | tail -n 1)" 'metrics = "parquet"'
+  engine_case '^usage:' bench logs ingest --engine parquet
+  engine_case '^usage:' bench traces search --engine parquet-compacted
+  engine_case '^usage:' bench metrics ingest --engine parquet-compacted
+  engine_case '^usage:' bench metrics compact
+  engine_case '^usage:' bench metrics compact --engine parquet-compacted
+  engine_case '^usage:' bench metrics compact --engine parquet-merged
+  engine_case '^usage:' bench logs ingest --engine parquet-merged
+  engine_case '^usage:' bench metrics rate --engine duckdb
+  engine_case 'commit not found' bench metrics ingest --engine parquet-merged
+  engine_case 'commit not found' bench logs ingest --engine sqlite
+  engine_case 'commit not found' bench metrics ingest --engine parquet
+  engine_case 'commit not found' bench metrics rate --engine parquet-compacted
+  engine_case 'commit not found' bench metrics compact --engine parquet
+  # Runs run_bench against a fake oracle2 and prints its commands, then the new fields of its result.
+  bench_case() (
+    store=metrics scenario=$1 engine=$2 mode=$3 runs=2 sha=abc size=small cmd=bench runner=r inv=i profile='' run=/r work=$t/bc
+    rm -rf "$work" && mkdir "$work"
+    echo '{"preflight":{},"host":{}}' >"$work/pre.json"
+    # shellcheck disable=SC2329
+    wrapped() {
+      local c=${1#"$TIME "} s=1 extra=''
+      echo "${c#./tinyobserve-storage-bench }" >>"$work/calls"
+      case $c in rm*) return 0 ;; esac
+      case $c in *"--runs 2"*) s=1,2 ;; esac
+      case $c in *"--scenario ingest"*"--engine parquet"*) extra=',"append_max_ns":7' ;; esac
+      case $c in *--merge-every*) extra=$extra',"merges":3' ;; esac
+      printf '{"commit":"abc","samples":[%s],"items":1%s}\n' "$s" "$extra"
+    }
+    # shellcheck disable=SC2329
+    drop() { echo drop >>"$work/calls"; }
+    # shellcheck disable=SC2329
+    remote() { case $1 in *rusage) echo "1 1 1 1" ;; esac; }
+    # shellcheck disable=SC2329
+    settle() { echo '{}' >"$work/start.json"; }
+    # shellcheck disable=SC2329
+    cpu_mark() { echo "cpu  0 0 0 0 0 0 0 0 0 0" >"$work/stat-$1"; }
+    run_bench
+    cat "$work/calls"
+    jq -c '[.engine, .setup_command, [.runs[] | if has("append_max_ns") then .append_max_ns else "absent" end]]' "$work/result.json"
+  )
+  q="--store metrics --scenario rate --data data --commit abc"
+  in="--store metrics --scenario ingest --data data"
+  co="--store metrics --scenario compact --data data"
+  p="--engine parquet"
+  expect "sqlite commands" "$(bench_case rate sqlite cold)" "$in --db db --commit abc --runs 1
+drop
+$q --db db/run-1 --runs 1 --warmup 0
+drop
+$q --db db/run-1 --runs 1 --warmup 0
+[\"sqlite\",\"./tinyobserve-storage-bench $in --db db --commit abc --runs 1\",[\"absent\",\"absent\"]]"
+  expect "compacted query commands" "$(bench_case rate parquet-compacted warm)" "$in --db db --commit abc --runs 1 $p
+$co --db db/run-1 --commit abc --runs 1 $p
+$q $p --db db/run-1 --runs 2
+[\"parquet-compacted\",\"./tinyobserve-storage-bench $in --db db --commit abc --runs 1 $p && ./tinyobserve-storage-bench $co --db db/run-1 --commit abc --runs 1 $p\",[\"absent\"]]"
+  expect "parquet ingest commands" "$(bench_case ingest parquet warm)" "$in --commit abc $p --db ingest-1 --runs 1
+rm -rf ingest-1
+$in --commit abc $p --db ingest-2 --runs 1
+rm -rf ingest-2
+[\"parquet\",null,[7,7]]"
+  expect "merged ingest commands" "$(bench_case ingest parquet-merged warm)" "$in --commit abc $p --db ingest-1 --runs 1 --merge-every 4
+rm -rf ingest-1
+$in --commit abc $p --db ingest-2 --runs 1 --merge-every 4
+rm -rf ingest-2
+[\"parquet-merged\",null,[7,7]]"
+  expect "merged query commands" "$(bench_case rate parquet-merged warm)" "$in --db db --commit abc --runs 1 $p --merge-every 4
+$q $p --db db/run-1 --runs 2
+[\"parquet-merged\",\"./tinyobserve-storage-bench $in --db db --commit abc --runs 1 $p --merge-every 4\",[\"absent\"]]"
+  expect "merges are recorded" "$(jq -c '[.runs[].merges]' "$t/bc/result.json")" '[null]'
+  bench_case ingest parquet-merged warm >/dev/null
+  expect "ingest merges are recorded" "$(jq -c '[.runs[].merges]' "$t/bc/result.json")" '[3,3]'
+  expect "compact commands" "$(bench_case compact parquet cold)" "$in --db compact-1 --commit abc --runs 1 $p
+drop
+$co --commit abc $p --db compact-1/run-1 --runs 1
+rm -rf compact-1
+$in --db compact-2 --commit abc --runs 1 $p
+drop
+$co --commit abc $p --db compact-2/run-1 --runs 1
+rm -rf compact-2
+[\"parquet\",\"./tinyobserve-storage-bench $in --db compact-1 --commit abc --runs 1 $p\",[\"absent\",\"absent\"]]"
   printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n\na;b \n\t55 leaf_a\n' >"$t/perf.txt"
   expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'a:b;leaf_a 1
 bench;main;<[u8: 32] as X>::f;leaf_a 2
@@ -739,9 +877,14 @@ settle() {
   done
 }
 
+# Reads oracle2's CPU counters into the work directory; the pair of marks of a window gives its steal share.
+cpu_mark() { remote "head -n 1 /proc/stat" >"$work/stat-$1" || die "cannot read /proc/stat on oracle2"; }
+
 set_common() {
+  local steal
+  steal=$(steal_percent "$(x cat "$work/stat-0")" "$(x cat "$work/stat-1")") || die "cannot compute the steal of oracle2"
   common=(--arg kind "$cmd" --arg size "$size" --arg mode "$mode" --arg commit "$sha" --arg runner "$runner" --arg inv "${inv% }"
-    --argjson max "$MAX_LOAD" --slurpfile pre "$work/pre.json" --slurpfile start "$work/start.json" --arg t0 "$t0" --arg t1 "$t1")
+    --argjson max "$MAX_LOAD" --argjson steal "$steal" --slurpfile pre "$work/pre.json" --slurpfile start "$work/start.json" --arg t0 "$t0" --arg t1 "$t1")
 }
 
 bench_one() {
@@ -764,7 +907,8 @@ bench_one() {
     remote "cd $run && find $4 -type f -printf \"%s %P\\n\"" >"$work/files" || die "cannot list the store files of run $2"
     files=$(files_json "$work/files") || die "cannot read the store files of run $2"
   fi
-  x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" '{command: $c, samples, items, rusage: $u, store_files: $f}' "$work/b.out" >>"$work/runs.jsonl"
+  x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" \
+    '{command: $c, samples, items, rusage: $u, store_files: $f} + with_entries(select((.key | test("^(append_max|merge)")) and .value != null))' "$work/b.out" >>"$work/runs.jsonl"
 }
 
 # Turns the perf data of the bench runs into the folded stacks and the shares file; perf runs under the lock, inside the admission wrapper (ADR 0052).
@@ -790,31 +934,60 @@ profile_report() {
   } >"$work/profile.txt"
 }
 
+# Takes a scenario and a --db directory: the command of an untimed step.
+untimed() {
+  local every=
+  [ "$1" != ingest ] || every=$merging
+  echo "./tinyobserve-storage-bench --store $store --scenario $1 --data data --db $2 --commit $sha --runs 1$flag$every"
+}
+
 run_bench() {
-  local i
-  base="./tinyobserve-storage-bench --store $store --scenario $scenario --data data --commit $sha"
+  local i compaction stored=
+  flag='' merging=''
+  [ "$engine" = sqlite ] || flag=" --engine parquet"
+  # The files a query opens depend on when the last merge ran, so they are recorded.
+  if [ "$engine" = parquet-merged ]; then merging=" --merge-every 4" stored=db/run-1; fi
+  base="./tinyobserve-storage-bench --store $store --scenario $scenario --data data --commit $sha$flag"
   setup=
-  if [ "$scenario" != ingest ]; then
-    setup="./tinyobserve-storage-bench --store $store --scenario ingest --data data --db db --commit $sha --runs 1"
-    wrapped "$setup" >/dev/null || die "setup failed"
-  fi
+  case $scenario in
+    ingest) ;;
+    # Each compact run ingests its own store; only the first command is recorded.
+    compact) setup=$(untimed ingest compact-1) ;;
+    *)
+      setup=$(untimed ingest db)
+      wrapped "$setup" >/dev/null || die "setup failed"
+      if [ "$engine" = parquet-compacted ]; then
+        compaction=$(untimed compact db/run-1)
+        wrapped "$compaction" >/dev/null || die "setup failed"
+        setup="$setup && $compaction"
+      fi
+      ;;
+  esac
   settle
   t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  cpu_mark 0
   : >"$work/runs.jsonl"
   if [ "$scenario" = ingest ]; then
     for ((i = 1; i <= runs; i++)); do
-      bench_one "--db ingest-$i --runs 1" "$i" 1 "ingest-$i"
+      bench_one "--db ingest-$i --runs 1$merging" "$i" 1 "ingest-$i"
       wrapped "rm -rf ingest-$i" || die "cannot remove ingest-$i"
     done
+  elif [ "$scenario" = compact ]; then
+    for ((i = 1; i <= runs; i++)); do
+      wrapped "$(untimed ingest "compact-$i")" >/dev/null || die "setup failed"
+      bench_one "--db compact-$i/run-1 --runs 1" "$i" 1 "compact-$i"
+      wrapped "rm -rf compact-$i" || die "cannot remove compact-$i"
+    done
   elif [ "$mode" = warm ]; then
-    bench_one "--db db/run-1 --runs $runs" 1 "$runs"
+    bench_one "--db db/run-1 --runs $runs" 1 "$runs" "$stored"
   else
-    for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1; done
+    for ((i = 1; i <= runs; i++)); do bench_one "--db db/run-1 --runs 1 --warmup 0" "$i" 1 "$stored"; done
   fi
   if [ -n "$profile" ]; then profile_report; return 0; fi
+  cpu_mark 1
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   set_common
-  x jq -s "$JQ_LIB$BENCH_RESULT" "${common[@]}" --arg store "$store" --arg scenario "$scenario" \
+  x jq -s "$JQ_LIB$BENCH_RESULT" "${common[@]}" --arg store "$store" --arg engine "$engine" --arg scenario "$scenario" \
     --argjson dstart "$DATASET_START" --arg setup "$setup" "$work/runs.jsonl" >"$work/result.json" || die "cannot aggregate the result"
 }
 
@@ -870,6 +1043,7 @@ run_load() {
   x jq -s "$JQ_LIB"'map(. * 1000) | stats(false)' "$work/probe.txt" >"$work/probe.json"
   settle
   t0=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
+  cpu_mark 0
   : >"$work/runs.jsonl"
   for ((i = 1; i <= runs; i++)); do
     if [ "$mode" = cold ]; then drop; fi
@@ -895,6 +1069,7 @@ run_load() {
     stop_server
     (cd "$work" && load_line "scripts/load.sh $scenario data out-$i" "out-$i/$scenario.json" "$server" "$k6host" "$k6") >>"$work/runs.jsonl"
   done
+  cpu_mark 1
   t1=$(x date -u +%Y-%m-%dT%H:%M:%SZ)
   x jq -n '$ENV | with_entries(select((.key | IN('"$KNOBS"')) and .value != "")) + {START: $start, INGEST_URL: $iu, API_URL: $au}' \
     --arg start "$load_start" --arg iu "http://127.0.0.1:$TUNNEL_INGEST" --arg au "http://127.0.0.1:$TUNNEL_API" >"$work/env.json"
@@ -912,7 +1087,7 @@ case $cmd in
     store=$2 scenario=$3
     shift 3
     case "$store $scenario" in
-      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "traces ingest" | "traces search" | "traces lookup") ;;
+      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "traces ingest" | "traces search" | "traces lookup") ;;
       *) usage ;;
     esac
     name=bench-$store-$scenario
@@ -926,7 +1101,7 @@ case $cmd in
     ;;
   *) usage ;;
 esac
-rev=HEAD size=day runs=5 mode='' out=''
+rev=HEAD size=day runs=5 mode='' out='' engine=''
 while [ "$#" -gt 0 ]; do
   case $1 in --profile) profile=1; shift; continue ;; esac
   [ "$#" -ge 2 ] || usage
@@ -934,6 +1109,7 @@ while [ "$#" -gt 0 ]; do
     --mode) mode=$2 ;;
     --commit) rev=$2 ;;
     --size) size=$2 ;;
+    --engine) engine=$2 ;;
     --runs) runs=$2 ;;
     --out) out=$2 ;;
     *) usage ;;
@@ -942,7 +1118,14 @@ while [ "$#" -gt 0 ]; do
 done
 case $mode in cold | warm) ;; *) usage ;; esac
 [ -z "$profile" ] || [ "$cmd" = bench ] || usage
-case $size in small | day) ;; *) usage ;; esac
+case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
+engine=${engine:-sqlite}
+case $cmd:$engine:${store:-}:$scenario in
+  load:sqlite:* | load:parquet:*) ;;
+  load:* | bench:sqlite:*:compact | bench:parquet-merged:metrics:compact | bench:parquet-compacted:metrics:ingest | bench:parquet-compacted:metrics:compact) usage ;;
+  bench:sqlite:* | bench:parquet:metrics:* | bench:parquet-merged:metrics:* | bench:parquet-compacted:metrics:*) ;;
+  *) usage ;;
+esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
 settle_timeout=${ORACLE2_SETTLE_TIMEOUT:-300}
 [[ $settle_timeout =~ ^[0-9]{1,9}$ ]] || die "ORACLE2_SETTLE_TIMEOUT must be a whole number of seconds, at most 9 digits" 2
@@ -954,7 +1137,7 @@ if [ "$cmd" = load ] && [ -n "$(git status --porcelain -- load scripts/load.sh)"
   die "load/ or scripts/load.sh has uncommitted changes: commit or stash them, the k6 instrument must be recorded" 2
 fi
 if [ -z "$out" ]; then
-  out=docs/experiments/results/$sha12/$name-$size-$mode
+  out=$(result_stem "$sha12" "$name" "$engine" "$size" "$mode")
   if [ -n "$profile" ]; then out=$out-profile; else out=$out.json; fi
 elif [[ $out != /* ]]; then
   out=$orig/$out
@@ -991,7 +1174,9 @@ printf '%s\n' "$DEV_DOCKERFILE" | docker build --platform linux/amd64 -f - --bui
   --build-arg "PACKAGES=$packages" --output "type=local,dest=$work/bin" "$work/src" >&2
 if [ "$cmd" = load ]; then
   log "building tinyobserve from $sha12"
-  docker build --platform linux/amd64 --output "type=local,dest=$work/release" "$work/src" >&2
+  features=
+  [ "$engine" = sqlite ] || features=parquet
+  docker build --platform linux/amd64 --build-arg "FEATURES=$features" --output "type=local,dest=$work/release" "$work/src" >&2
   load_start=$(($(date +%s) - 86400))
   "$work/bin/tinyobserve-dataset-gen" --out "$work/data" --size "$size" --start "$load_start" >&2
   ingest_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -1004,8 +1189,7 @@ fi
 
 lock_start
 if [ "$cmd" = load ]; then
-  (umask 077 && printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s/store"\n' \
-    "$REMOTE_INGEST" "$ingest_token" "$REMOTE_API" "$api_token" "$run" >"$work/remote/config.toml")
+  (umask 077 && load_config "$ingest_token" "$api_token" "$run/store" "$engine" >"$work/remote/config.toml")
   x cp "$work/release/usr/bin/tinyobserve" "$work/remote/"
 fi
 log "copying to oracle2"
