@@ -32,8 +32,7 @@ pub use store::ParquetMetricHandle;
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
 const FLUSH_BYTES: usize = 16 * 1024 * 1024;
-const SEGMENT_PAGE_ROWS: usize = 1024;
-const COMPACT_PAGE_ROWS: usize = 4096;
+const PAGE_ROWS: usize = 1024;
 /// A row group is cut at either limit.
 const GROUP_ROWS: usize = 64 * 1024;
 const GROUP_BYTES: usize = 8 * 1024 * 1024;
@@ -117,7 +116,6 @@ struct Inner {
     days: BTreeMap<String, Day>,
     flush_bytes: usize,
     page_rows: usize,
-    compact_page_rows: usize,
     group_rows: usize,
     group_bytes: usize,
     max_rows: usize,
@@ -249,8 +247,7 @@ impl ParquetMetricStore {
                 dir,
                 days,
                 flush_bytes: FLUSH_BYTES,
-                page_rows: SEGMENT_PAGE_ROWS,
-                compact_page_rows: COMPACT_PAGE_ROWS,
+                page_rows: PAGE_ROWS,
                 group_rows: GROUP_ROWS,
                 group_bytes: GROUP_BYTES,
                 max_rows: read::MAX_ROWS,

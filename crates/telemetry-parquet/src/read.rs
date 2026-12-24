@@ -691,52 +691,39 @@ fn aggregated(
         Ok(())
     };
 
-    let baseline = aggregator.baseline_series();
-    if !baseline.is_empty() {
-        let order = Order::Backward(start);
-        // The day of the start, already open, then the days before it.
-        for back in 0..=BASELINE_DAYS {
-            let Some(name) = first_day.checked_sub(back).map(day_name) else {
-                break;
-            };
-            let mut opened;
-            let (files, day) = match in_range.iter().position(|day| day.day == name) {
-                Some(index) => (&mut tracked[index].0, &in_range[index]),
-                None => {
-                    let Some(day) = days.iter_mut().find(|day| day.day == name) else {
-                        continue;
-                    };
-                    opened = day.open(Some(&query.name), &mut shared, &check)?;
-                    (&mut opened, &*day)
-                }
-            };
-            for &id in &baseline {
-                if aggregator.has_baseline(id) {
-                    continue;
-                }
-                check()?;
-                let kind = kinds[&id];
-                let id = id.cast_signed();
-                merge(
-                    cursors(files, day, id, kind, order)?,
-                    order,
-                    &check,
-                    |row| {
-                        feed(&mut aggregator, id, row)?;
-                        Ok(!aggregator.has_baseline(id.cast_unsigned()))
-                    },
-                )?;
-            }
+    // The point before the range is in the first day, or else in the one before.
+    let backward = Order::Backward(start);
+    let forward = Order::Forward { start, last };
+    let mut unseeded: HashSet<u64> = aggregator.baseline_series().into_iter().collect();
+    let mut earlier: Vec<(Vec<SegmentFile>, &DayData)> = Vec::new();
+    if !unseeded.is_empty() {
+        for day in days.iter_mut().rev() {
+            let files = day.open(Some(&query.name), &mut shared, &check)?;
+            earlier.push((files, day));
         }
     }
-
-    let order = Order::Forward { start, last };
     for (day, (mut files, ids)) in in_range.iter().zip(tracked) {
         for id in ids {
             check()?;
-            let kind = kinds[&id.cast_unsigned()];
-            let cursors = cursors(&mut files, day, id, kind, order)?;
-            merge(cursors, order, &check, |row| {
+            let unsigned = id.cast_unsigned();
+            let kind = kinds[&unsigned];
+            // Both reads of a Series in a row, so that the pages they share are decompressed once.
+            if unseeded.remove(&unsigned) {
+                let first = (day.day == first_name).then_some((&mut files, day));
+                let before = earlier.iter_mut().map(|(files, day)| (files, *day));
+                for (files, day) in first.into_iter().chain(before) {
+                    let cursors = cursors(files, day, id, kind, backward)?;
+                    merge(cursors, backward, &check, |row| {
+                        feed(&mut aggregator, id, row)?;
+                        Ok(!aggregator.has_baseline(unsigned))
+                    })?;
+                    if aggregator.has_baseline(unsigned) {
+                        break;
+                    }
+                }
+            }
+            let cursors = cursors(&mut files, day, id, kind, forward)?;
+            merge(cursors, forward, &check, |row| {
                 feed(&mut aggregator, id, row)?;
                 Ok(true)
             })?;

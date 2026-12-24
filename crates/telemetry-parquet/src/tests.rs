@@ -523,6 +523,28 @@ fn baseline_comes_from_an_earlier_day_or_segment() {
 }
 
 #[test]
+fn a_series_absent_from_the_first_day_of_a_range_has_its_baseline() {
+    let day = |n: u64| n * NANOS_PER_DAY;
+    let mut q = query("c", Aggregation::Rate, day(1), day(3));
+    q.by = vec!["host".into()];
+    let batches = [
+        vec![labelled(counter(day(1) - SECOND, 10), "a")],
+        vec![labelled(counter(day(1) + SECOND, 7), "b")],
+        vec![
+            labelled(counter(day(2) + SECOND, 30), "a"),
+            labelled(counter(day(2) + SECOND, 9), "b"),
+        ],
+    ];
+    let dirs = ["absent_none", "absent_files", "absent_buffer"].map(temp_dir);
+    let without = stored(&dirs[0], &batches[1..], &[0, 1]);
+    let files = stored(&dirs[1], &batches, &[0, 1, 2]);
+    let buffer = stored(&dirs[2], &batches, &[]);
+    let got = aggregate(&files, &q);
+    assert_ne!(got, aggregate(&without, &q));
+    assert_eq!(got, aggregate(&buffer, &q));
+}
+
+#[test]
 fn ranges_across_pages_and_row_groups_match_a_naive_filter() {
     let mut points: Vec<Point> = Vec::new();
     for time in 0..100 {
@@ -607,7 +629,6 @@ fn filters_group_and_cap_rows() {
 fn shrink(store: &ParquetMetricStore) {
     let mut inner = store.inner.lock().unwrap();
     inner.page_rows = 4;
-    inner.compact_page_rows = 8;
     inner.group_rows = 100;
 }
 
