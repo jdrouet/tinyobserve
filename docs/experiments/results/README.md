@@ -15,6 +15,7 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - Alternated ingest pairs may be committed with an explicit `--out` name that ends in `-pair1`, `-pair2` and so on.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
+- A rerun of a load at the same commit, made because CPU steal was high in the first run, is committed as `<name>-<size>-<mode>-rerun.json`, with that path passed to `--out`. The first result stays.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
 `tunnel-oracle2-upload.json` sits in `docs/experiments/results/`, outside `<sha12>/`.
