@@ -150,6 +150,7 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     let cap_percent = config.telemetry.disk_cap_percent;
     let retention = Retention::new(store.clone(), config.telemetry.clone());
     runtime.block_on(apply_retention(&retention));
+    runtime.block_on(store.index_old_series());
     let mut retention_task = runtime.spawn(async move {
         let period = interval(RETENTION_INTERVAL);
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
