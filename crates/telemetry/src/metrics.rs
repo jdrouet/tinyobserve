@@ -938,10 +938,15 @@ impl Aggregator {
     /// Ends the aggregation: one value per step for each group, dropping groups with no value.
     #[must_use]
     pub fn finish(mut self) -> MetricResult {
-        for state in self.series.values() {
-            if let Some((step, v)) = state.pending {
-                self.groups[state.group].cells[step].add(Aggregation::Last, v);
-            }
+        let mut pending: Vec<_> = self
+            .series
+            .into_iter()
+            .filter_map(|(id, s)| Some((id.cast_signed(), s.group, s.pending?)))
+            .collect();
+        // Float sums depend on the order, so it must not follow the map.
+        pending.sort_unstable_by_key(|(id, ..)| *id);
+        for (_, group, (step, v)) in pending {
+            self.groups[group].cells[step].add(Aggregation::Last, v);
         }
         let aggregation = self.query.aggregation;
         let summaries = self.summaries;
@@ -1043,6 +1048,20 @@ mod tests {
 
     fn one(a: &mut Aggregator, id: u64) {
         assert!(a.series(id, GAUGE, &[], &[]).unwrap());
+    }
+
+    #[test]
+    fn last_adds_series_in_signed_id_order() {
+        // Repeated because a map order can give the right sum by chance.
+        for _ in 0..64 {
+            let mut a = agg(&query(Aggregation::Last));
+            // u64::MAX is -1 signed, so it goes first: (1e16 + -1e16) + 1.0.
+            for (id, v) in [(u64::MAX, 1e16), (1, -1e16), (2, 1.0)] {
+                one(&mut a, id);
+                put(&mut a, id, 100, PointValue::Gauge(Number::Double(v)));
+            }
+            assert_eq!(values(&a.finish()), [vec![Some(1.0), None, None]]);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use std::future::Future;
 use std::task::{Context, Waker};
-use tinyobserve_telemetry::{FilterCounts, ServiceCounts, Severity, SeverityCounts};
+use tinyobserve_telemetry::{FilterCounts, ServiceCounts, Severity, SeverityCounts, StoredDay};
 const DAY: u64 = NANOS_PER_DAY;
 
 /// A test folder that is removed when dropped.
@@ -1429,8 +1429,12 @@ fn day_files(dir: &Path) -> Vec<String> {
     found
 }
 
-fn drop_logs(store: &mut SqliteStore, cutoff: u64, now: u64) -> Dropped {
-    store.drop_before(Signal::Logs, cutoff, now).unwrap()
+fn drop_logs(store: &mut SqliteStore, day: u64) {
+    store.drop_day(Signal::Logs, day).unwrap();
+}
+
+fn stored_day(day: u64, has_main: bool) -> StoredDay {
+    StoredDay { day, has_main }
 }
 
 #[test]
@@ -1461,74 +1465,6 @@ fn day_index_rejects_everything_else() {
 }
 
 #[test]
-fn drop_boundary_is_the_cutoff_day() {
-    let root = temp_dir("drop_boundary");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[0, 1, 2, 3, 4, 5, 10]);
-    assert_eq!(drop_logs(&mut store, 3 * DAY, 10 * DAY), Dropped::Days(3));
-    assert_eq!(mains(&dir), [3, 4, 5, 10]);
-    assert_eq!(
-        drop_logs(&mut store, 4 * DAY - 1, 10 * DAY),
-        Dropped::Days(0)
-    );
-    assert_eq!(mains(&dir), [3, 4, 5, 10]);
-    assert_eq!(drop_logs(&mut store, 4 * DAY, 10 * DAY), Dropped::Days(1));
-    assert_eq!(mains(&dir), [4, 5, 10]);
-}
-
-#[test]
-fn partial_expiry_keeps_the_rest() {
-    let root = temp_dir("drop_partial");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[0, 8, 9, 10]);
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
-    assert_eq!(mains(&dir), [8, 9, 10]);
-}
-
-#[test]
-fn all_expired_is_refused_and_deletes_nothing() {
-    let root = temp_dir("drop_refused");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[0, 1, 2]);
-    put(&dir, "1970-01-01.sqlite-wal");
-    assert_eq!(
-        drop_logs(&mut store, 100 * DAY, 200 * DAY),
-        Dropped::Refused
-    );
-    assert_eq!(mains(&dir), [0, 1, 2]);
-    assert!(dir.join("1970-01-01.sqlite-wal").exists());
-}
-
-#[test]
-fn future_stray_does_not_shield_stale_days() {
-    let root = temp_dir("drop_future_shield");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[0, 1, 500]);
-    assert_eq!(
-        drop_logs(&mut store, 100 * DAY, 200 * DAY),
-        Dropped::Refused
-    );
-    assert_eq!(mains(&dir), [0, 1, 500]);
-}
-
-#[test]
-fn future_stray_is_never_deleted() {
-    let root = temp_dir("drop_future_kept");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[0, 1, 200, 500]);
-    assert_eq!(
-        drop_logs(&mut store, 100 * DAY, 200 * DAY),
-        Dropped::Days(2)
-    );
-    assert_eq!(mains(&dir), [200, 500]);
-}
-
-#[test]
 fn sidecars_of_an_expired_day_go_with_it() {
     let root = temp_dir("drop_sidecars");
     let mut store = SqliteStore::open(&root).unwrap();
@@ -1537,30 +1473,8 @@ fn sidecars_of_an_expired_day_go_with_it() {
     for ext in SIDECAR_EXTS {
         put(&dir, &format!("1970-01-01.{ext}"));
     }
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    drop_logs(&mut store, 0);
     assert_eq!(names(&dir), ["1970-01-11.sqlite"]);
-}
-
-#[test]
-fn orphan_sidecars_are_cleaned_when_other_days_remain() {
-    let root = temp_dir("drop_orphans");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[10]);
-    put(&dir, "1970-01-01.sqlite-wal");
-    put(&dir, "1970-01-01.sqlite-shm");
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
-    assert_eq!(names(&dir), ["1970-01-11.sqlite"]);
-}
-
-#[test]
-fn orphans_alone_are_cleaned_not_refused() {
-    let root = temp_dir("drop_orphans_alone");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put(&dir, "1970-01-01.sqlite-journal");
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
-    assert!(names(&dir).is_empty());
 }
 
 #[test]
@@ -1586,7 +1500,10 @@ fn files_not_owned_are_untouched() {
     }
     let mut expected = names(&dir);
     expected.retain(|name| name != "1970-01-01.sqlite");
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    let days = store.stored_days(Signal::Logs).unwrap();
+    let days: Vec<_> = days.iter().map(|stored| stored.day).collect();
+    assert_eq!(days, [0, 10]);
+    drop_logs(&mut store, 0);
     assert_eq!(names(&dir), expected);
     assert!(dir.join("1970-01-02.sqlite").is_dir());
 }
@@ -1603,7 +1520,11 @@ fn owned_sidecar_beside_a_symlinked_main_is_removed_alone() {
         put(&dir, "target.bin");
         std::os::unix::fs::symlink(dir.join("target.bin"), dir.join("1970-01-01.sqlite")).unwrap();
     }
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    assert_eq!(
+        store.stored_days(Signal::Logs).unwrap(),
+        [stored_day(0, false), stored_day(10, true)]
+    );
+    drop_logs(&mut store, 0);
     assert!(!dir.join("1970-01-01.sqlite-wal").exists());
     #[cfg(unix)]
     assert!(
@@ -1621,7 +1542,7 @@ fn owned_sidecar_beside_a_main_directory_is_removed_alone() {
     put_days(&dir, &[10]);
     put(&dir, "1970-01-01.sqlite-wal");
     fs::create_dir(dir.join("1970-01-01.sqlite")).unwrap();
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    drop_logs(&mut store, 0);
     assert!(!dir.join("1970-01-01.sqlite-wal").exists());
     assert!(dir.join("1970-01-01.sqlite").is_dir());
 }
@@ -1631,10 +1552,8 @@ fn absent_signal_dir_is_left_absent() {
     let root = temp_dir("drop_absent");
     let mut store = SqliteStore::open(&root).unwrap();
     fs::remove_dir(root.join("traces")).unwrap();
-    let dropped = store
-        .drop_before(Signal::Traces, 5 * DAY, 10 * DAY)
-        .unwrap();
-    assert_eq!(dropped, Dropped::Days(0));
+    assert_eq!(store.stored_days(Signal::Traces).unwrap(), []);
+    store.drop_day(Signal::Traces, 0).unwrap();
     assert!(!root.join("traces").exists());
 }
 
@@ -1657,9 +1576,9 @@ fn dropping_twice_is_idempotent() {
     let root = temp_dir("drop_idempotent");
     let mut store = SqliteStore::open(&root).unwrap();
     let dir = logs_dir(&store);
-    put_days(&dir, &[0, 1, 10]);
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(2));
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(0));
+    put_days(&dir, &[0, 10]);
+    drop_logs(&mut store, 0);
+    drop_logs(&mut store, 0);
     assert_eq!(mains(&dir), [10]);
 }
 
@@ -1671,7 +1590,7 @@ fn dropped_day_is_written_fresh_after_eviction() {
     let resource = attrs("svc");
     store.append(&[record(10, &resource)]).unwrap();
     put_days(&dir, &[10]);
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    drop_logs(&mut store, 0);
     store.append(&[record(20, &resource)]).unwrap();
     assert_eq!(store.scan(0..100).unwrap(), [record(20, &resource)]);
 }
@@ -1704,7 +1623,7 @@ fn leave_orphans(name: &str) -> (TempDir, SqliteStore, PathBuf) {
 #[test]
 fn pass_after_an_interrupted_drop_removes_the_orphans() {
     let (_root, mut store, dir) = leave_orphans("crash_pass");
-    assert_eq!(drop_logs(&mut store, 5 * DAY, 10 * DAY), Dropped::Days(1));
+    drop_logs(&mut store, 0);
     assert_eq!(names(&dir), ["1970-01-11.sqlite"]);
 }
 
@@ -1727,69 +1646,30 @@ fn non_regular_sidecar_blocks_creating_the_day() {
     assert!(!dir.join("1970-01-01.sqlite").exists());
 }
 
-fn signal_dir(store: &SqliteStore, signal: Signal) -> PathBuf {
-    let dir = store.root.join(signal.as_str());
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-#[test]
-fn oldest_day_across_signals_goes_first() {
-    let root = temp_dir("oldest_first");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    let metrics = signal_dir(&store, Signal::Metrics);
-    put_days(&logs, &[3, 10]);
-    put_days(&metrics, &[2, 10]);
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(2));
-    assert_eq!(mains(&metrics), [10]);
-    assert_eq!(mains(&logs), [3, 10]);
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(3));
-    assert_eq!(mains(&logs), [10]);
-}
-
-#[test]
-fn same_day_is_removed_from_every_signal() {
-    let root = temp_dir("oldest_all");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    let metrics = signal_dir(&store, Signal::Metrics);
-    let traces = signal_dir(&store, Signal::Traces);
-    for dir in [&logs, &metrics] {
-        put_days(dir, &[2, 5]);
-    }
-    put_days(&traces, &[5, 10]);
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(2));
-    assert_eq!(mains(&logs), [5]);
-    assert_eq!(mains(&metrics), [5]);
-    assert_eq!(mains(&traces), [5, 10]);
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(5));
-    assert_eq!(mains(&logs), []);
-    assert_eq!(mains(&metrics), []);
-    assert_eq!(mains(&traces), [10]);
-}
-
-#[test]
-fn today_and_later_days_are_never_dropped() {
-    let root = temp_dir("oldest_today");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    let metrics = signal_dir(&store, Signal::Metrics);
-    put_days(&logs, &[10, 11]);
-    put_days(&metrics, &[10]);
-    assert_eq!(
-        store.drop_oldest(10 * DAY + 5).unwrap(),
-        DroppedOldest::Nothing
-    );
-    assert_eq!(mains(&logs), [10, 11]);
-    assert_eq!(mains(&metrics), [10]);
-}
-
 #[test]
 fn missing_signal_dirs_are_skipped() {
     let root = temp_dir("oldest_missing");
-    let mut store = SqliteStore::open(&root).unwrap();
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Nothing);
+    let store = SqliteStore::open(&root).unwrap();
+    for signal in Signal::ALL {
+        assert_eq!(store.stored_days(signal).unwrap(), []);
+    }
+}
+
+#[test]
+fn stored_days_lists_future_and_sidecar_only_days_oldest_first() {
+    let root = temp_dir("stored_days");
+    let store = SqliteStore::open(&root).unwrap();
+    let dir = logs_dir(&store);
+    put_days(&dir, &[100_000, 10]);
+    put(&dir, "1970-01-01.sqlite-wal");
+    assert_eq!(
+        store.stored_days(Signal::Logs).unwrap(),
+        [
+            stored_day(0, false),
+            stored_day(10, true),
+            stored_day(100_000, true)
+        ]
+    );
 }
 
 #[test]
@@ -1805,7 +1685,7 @@ fn foreign_entries_of_an_old_day_stay() {
     put(&dir, "target.bin");
     fs::create_dir(dir.join("1970-01-01.sqlite-wal")).unwrap();
     std::os::unix::fs::symlink(dir.join("target.bin"), dir.join("1970-01-01.sqlite-shm")).unwrap();
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(0));
+    store.drop_day(Signal::Logs, 0).unwrap();
     assert_eq!(
         names(&dir),
         [
@@ -1829,12 +1709,12 @@ fn orphan_sidecars_of_an_old_day_are_removed() {
     put_days(&dir, &[10]);
     put(&dir, "1970-01-01.sqlite-wal");
     put(&dir, "1970-01-01.sqlite-shm");
-    assert_eq!(store.drop_oldest(10 * DAY).unwrap(), DroppedOldest::Day(0));
+    store.drop_day(Signal::Logs, 0).unwrap();
     assert_eq!(names(&dir), ["1970-01-11.sqlite"]);
 }
 
 #[test]
-fn append_for_today_works_after_drop_oldest() {
+fn append_for_today_works_after_a_drop() {
     let root = temp_dir("oldest_append");
     let mut store = SqliteStore::open(&root).unwrap();
     let resource = attrs("svc");
@@ -1842,75 +1722,10 @@ fn append_for_today_works_after_drop_oldest() {
     store
         .append(&[record(8 * DAY, &resource), record(9 * DAY, &resource)])
         .unwrap();
-    assert_eq!(
-        store.drop_oldest(10 * DAY + 2).unwrap(),
-        DroppedOldest::Day(8)
-    );
+    drop_logs(&mut store, 8);
     store.append(std::slice::from_ref(&today)).unwrap();
-    assert_eq!(
-        store.drop_oldest(10 * DAY + 2).unwrap(),
-        DroppedOldest::Day(9)
-    );
-    assert_eq!(
-        store.drop_oldest(10 * DAY + 2).unwrap(),
-        DroppedOldest::Nothing
-    );
+    drop_logs(&mut store, 9);
     assert_eq!(store.scan(0..11 * DAY).unwrap(), [today]);
-}
-
-#[test]
-fn forward_clock_jump_keeps_the_newest_day() {
-    let root = temp_dir("oldest_clock_jump");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    let metrics = signal_dir(&store, Signal::Metrics);
-    put_days(&logs, &[8, 9, 10]);
-    put_days(&metrics, &[9]);
-    let now = 1000 * DAY;
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(8));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(9));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Refused(10));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Refused(10));
-    assert_eq!(mains(&logs), [10]);
-    assert_eq!(mains(&metrics), []);
-}
-
-#[test]
-fn yesterday_is_deleted_right_after_midnight() {
-    let root = temp_dir("oldest_yesterday");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    put_days(&logs, &[3, 9]);
-    let now = 10 * DAY + 5;
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(3));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(9));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Nothing);
-    assert_eq!(mains(&logs), []);
-}
-
-#[test]
-fn newest_day_two_days_behind_is_refused() {
-    let root = temp_dir("oldest_two_behind");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let logs = signal_dir(&store, Signal::Logs);
-    put_days(&logs, &[3, 8]);
-    let now = 10 * DAY + 5;
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(3));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Refused(8));
-    assert_eq!(mains(&logs), [8]);
-}
-
-#[test]
-fn orphan_only_oldest_day_does_not_count_as_newest() {
-    let root = temp_dir("oldest_orphan_newest");
-    let mut store = SqliteStore::open(&root).unwrap();
-    let dir = logs_dir(&store);
-    put_days(&dir, &[5]);
-    put(&dir, "1970-01-01.sqlite-wal");
-    let now = 1000 * DAY;
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Day(0));
-    assert_eq!(store.drop_oldest(now).unwrap(), DroppedOldest::Refused(5));
-    assert_eq!(names(&dir), ["1970-01-06.sqlite"]);
 }
 
 #[test]
@@ -1954,17 +1769,30 @@ fn missing_directory_is_an_error() {
     assert!(statvfs_usage(&missing).is_err());
 }
 
-fn drop_through_port(
-    store: &SqliteLogStore,
-    cutoff: u64,
-    now: u64,
-) -> Result<(), telemetry::Error> {
-    block_on(telemetry::PartitionStore::drop_partitions_before(
-        store,
-        Signal::Logs,
-        cutoff,
-        now,
-    ))
+fn drop_through_port(store: &SqliteLogStore, days: u32, now: u64) {
+    let config = telemetry::Config {
+        logs_retention_days: days,
+        metrics_retention_days: days,
+        traces_retention_days: days,
+        ..telemetry::Config::default()
+    };
+    block_on(telemetry::Retention::new(store.clone(), config).run(now)).unwrap();
+}
+
+/// A disk that stays above any cap, so one pass deletes every day the rules allow.
+struct FullDisk;
+
+impl telemetry::DiskSpace for FullDisk {
+    async fn usage(&self) -> Result<telemetry::DiskUsage, telemetry::Error> {
+        Ok(telemetry::DiskUsage {
+            used_bytes: 90,
+            available_bytes: 10,
+        })
+    }
+}
+
+fn cap_pass(store: &SqliteLogStore, now: u64) {
+    block_on(telemetry::DiskCap::new(store.clone(), FullDisk, 80).enforce(now)).unwrap();
 }
 
 fn scan_days(store: &SqliteLogStore, end: u64) -> Result<Page, QueryError> {
@@ -1979,7 +1807,7 @@ fn port_drops_old_days_and_keeps_recent_ones() {
     let records = vec![record(10, &resource), record(10 * DAY + 1, &resource)];
     block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
-    drop_through_port(&store, 5 * DAY, 10 * DAY + 2).unwrap();
+    drop_through_port(&store, 5, 10 * DAY + 2);
 
     let page = scan_days(&store, 11 * DAY).unwrap();
     let times: Vec<_> = page.records.iter().map(|r| r.time_unix_nano).collect();
@@ -1997,7 +1825,7 @@ fn dead_writer_cannot_drop() {
         data_dir: Arc::from(Path::new(".")),
     };
     assert!(matches!(
-        drop_through_port(&store, 5 * DAY, 10 * DAY),
+        block_on(telemetry::PartitionStore::drop_day(&store, Signal::Logs, 5)),
         Err(telemetry::Error::StorageUnavailable)
     ));
 }
@@ -2011,8 +1839,7 @@ fn port_drops_the_oldest_day_but_never_today() {
     let records = vec![record(10, &resource), record(10 * DAY + 1, &resource)];
     block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
-    assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
-    assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
+    cap_pass(&store, now);
 
     let page = scan_days(&store, 11 * DAY).unwrap();
     let times: Vec<_> = page.records.iter().map(|r| r.time_unix_nano).collect();
@@ -2028,8 +1855,9 @@ fn port_drops_yesterday_right_after_midnight() {
     block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
     let now = 10 * DAY + 5;
-    assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
-    assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
+    cap_pass(&store, now);
+
+    assert!(scan_days(&store, 11 * DAY).unwrap().records.is_empty());
 }
 
 #[test]
@@ -2044,9 +1872,7 @@ fn port_refuses_the_newest_day_after_a_clock_jump() {
     ];
     block_on(telemetry::LogStore::append(&store, records, 0)).unwrap();
 
-    assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
-    assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
-    assert!(!block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
+    cap_pass(&store, now);
 
     let page = scan_days(&store, 11 * DAY).unwrap();
     let times: Vec<_> = page.records.iter().map(|r| r.time_unix_nano).collect();
@@ -2054,7 +1880,7 @@ fn port_refuses_the_newest_day_after_a_clock_jump() {
 }
 
 #[test]
-fn dead_writer_cannot_drop_the_oldest_day() {
+fn dead_writer_cannot_list_days() {
     let (jobs, queue) = mpsc::channel(1);
     drop(queue);
     let (reads, _) = mpsc::channel(1);
@@ -2064,7 +1890,7 @@ fn dead_writer_cannot_drop_the_oldest_day() {
         data_dir: Arc::from(Path::new(".")),
     };
     assert!(matches!(
-        block_on(telemetry::PartitionStore::drop_oldest_day(&store, 10 * DAY)),
+        block_on(telemetry::PartitionStore::stored_days(&store, Signal::Logs)),
         Err(telemetry::Error::StorageUnavailable)
     ));
 }
@@ -2081,7 +1907,7 @@ fn refused_pass_resolves_ok_and_deletes_nothing() {
     ))
     .unwrap();
 
-    drop_through_port(&store, 100 * DAY, 200 * DAY).unwrap();
+    drop_through_port(&store, 100, 200 * DAY);
 
     assert_eq!(scan_days(&store, DAY).unwrap().records.len(), 1);
 }
@@ -2131,7 +1957,7 @@ fn searches_never_see_half_a_dropped_day() {
             record(now, &resource),
         ];
         block_on(telemetry::LogStore::append(&store, batch, 0)).unwrap();
-        drop_through_port(&store, DAY, now).unwrap();
+        block_on(telemetry::PartitionStore::drop_day(&store, Signal::Logs, 0)).unwrap();
     }
     stop.store(true, Ordering::Relaxed);
     searcher.join().unwrap();
@@ -2537,13 +2363,7 @@ fn port_drops_old_metric_days_and_keeps_today() {
         gauge("m", 10 * DAY + 1, &resource),
     ];
     write_points(&store, points);
-    block_on(telemetry::PartitionStore::drop_partitions_before(
-        &store,
-        Signal::Metrics,
-        5 * DAY,
-        10 * DAY + 2,
-    ))
-    .unwrap();
+    drop_through_port(&store, 5, 10 * DAY + 2);
     assert_eq!(mains(&dir.join("metrics")), [10]);
 }
 
@@ -2558,7 +2378,7 @@ fn port_drops_the_oldest_metric_day() {
     ];
     write_points(&store, points);
     let now = 10 * DAY + 2;
-    assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
+    cap_pass(&store, now);
     assert_eq!(mains(&dir.join("metrics")), [10]);
 }
 
@@ -3513,7 +3333,7 @@ fn an_old_traces_day_file_no_longer_written_answers_the_same_and_is_not_modified
     old_traces_days(&dir, &[tspan(1, 1, 10, 11, 0, &r)], &[0]);
     let before = fs::read(traces_file(&dir, 0)).unwrap();
 
-    let store = start_retention(&dir);
+    let store = start_indexed(&dir);
     write_spans(&store, vec![tspan(2, 1, DAY + 10, DAY + 11, 0, &r)]);
     drop(store);
     // The writer closes its files on its own thread, and the last close removes the WAL.
@@ -3687,13 +3507,7 @@ fn port_drops_old_trace_days_and_keeps_today() {
         &store,
         vec![span(1, 10, &resource), span(1, 10 * DAY + 1, &resource)],
     );
-    block_on(telemetry::PartitionStore::drop_partitions_before(
-        &store,
-        Signal::Traces,
-        5 * DAY,
-        10 * DAY + 2,
-    ))
-    .unwrap();
+    drop_through_port(&store, 5, 10 * DAY + 2);
     assert_eq!(mains(&dir.join("traces")), [10]);
 }
 
@@ -3707,7 +3521,7 @@ fn port_drops_the_oldest_trace_day() {
         vec![span(1, 10, &resource), span(1, 10 * DAY + 1, &resource)],
     );
     let now = 10 * DAY + 2;
-    assert!(block_on(telemetry::PartitionStore::drop_oldest_day(&store, now)).unwrap());
+    cap_pass(&store, now);
     assert_eq!(mains(&dir.join("traces")), [10]);
 }
 
@@ -4387,7 +4201,7 @@ fn stored_bytes_follows_a_dropped_day() {
     put_bytes(&dir, &format!("{}.sqlite-wal", day_name(1)), 4);
     put_bytes(&dir, &format!("{}.sqlite", day_name(2)), 20);
     assert_eq!(store.stored_bytes().unwrap(), [34, 0, 0]);
-    assert_eq!(drop_logs(&mut store, 2 * DAY, 10 * DAY), Dropped::Days(1));
+    drop_logs(&mut store, 1);
     assert_eq!(store.stored_bytes().unwrap(), [20, 0, 0]);
 }
 
@@ -4406,7 +4220,7 @@ fn stored_bytes_through_the_port_follow_appends_and_retention() {
     assert_eq!(logs_bytes(), before + 123);
 
     // Dropping closes connections, which checkpoints the WAL, so compare with the disk.
-    drop_through_port(&store, 5 * DAY, 10 * DAY + 2).unwrap();
+    drop_through_port(&store, 5, 10 * DAY + 2);
     let on_disk: u64 = fs::read_dir(dir.join("logs"))
         .unwrap()
         .map(|entry| entry.unwrap().metadata().unwrap().len())
@@ -5200,15 +5014,9 @@ fn drop_series_index(dir: &Path, index: u64) {
         .unwrap();
 }
 
-fn start_retention(dir: &Path) -> SqliteLogStore {
+fn start_indexed(dir: &Path) -> SqliteLogStore {
     let store = SqliteLogStore::start(dir).unwrap();
-    block_on(telemetry::PartitionStore::drop_partitions_before(
-        &store,
-        Signal::Metrics,
-        0,
-        2 * DAY,
-    ))
-    .unwrap();
+    block_on(store.index_old_series());
     store
 }
 
@@ -5264,7 +5072,7 @@ fn an_old_metrics_day_file_of_each_layout_gets_the_names_list_index_at_start() {
             .execute_batch("DROP INDEX IF EXISTS series_names_list")
             .unwrap();
 
-        let _store = start_retention(&dir);
+        let _store = start_indexed(&dir);
 
         assert_eq!(day_layout(&dir, 0), layout);
         let conn = Connection::open(metrics_file(&dir, 0)).unwrap();
@@ -5294,7 +5102,7 @@ fn an_old_metrics_day_file_gets_the_series_name_index_at_start() {
     assert_eq!(before.series, 1);
     assert!(!before.tags.is_empty());
 
-    let _store = start_retention(&dir);
+    let _store = start_indexed(&dir);
 
     assert!(series_index_exists(&dir, 0));
     assert_eq!(tags(&dir), before);
@@ -5309,7 +5117,7 @@ fn an_unreadable_metrics_day_file_does_not_stop_the_backfill() {
     drop_series_index(&dir, 1);
     fs::write(metrics_file(&dir, 0), b"not a database").unwrap();
 
-    let store = start_retention(&dir);
+    let store = start_indexed(&dir);
 
     write_points(&store, vec![gauge("m", 2 * DAY + 10, &attrs("svc"))]);
     assert!(series_index_exists(&dir, 1));
@@ -5325,7 +5133,7 @@ fn a_half_built_metrics_day_file_is_skipped_by_the_series_backfill() {
         drop_series_index(&dir, 1);
         half_built_day(&dir, 0, tables);
 
-        start_retention(&dir);
+        start_indexed(&dir);
 
         assert!(!series_index_exists(&dir, 0), "tables={tables}");
         assert!(series_index_exists(&dir, 1), "tables={tables}");
@@ -5341,7 +5149,7 @@ fn a_failed_series_name_index_does_not_fail_writes_to_that_day() {
         .execute_batch("DROP INDEX IF EXISTS series_names_list; CREATE TABLE series_name(x)")
         .unwrap();
 
-    let store = start_retention(&dir);
+    let store = start_indexed(&dir);
     assert!(names_list_index_exists(&dir, 0));
 
     for i in 0..=MAX_WRITE_FAILURES as u64 {
