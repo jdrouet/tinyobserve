@@ -1,0 +1,580 @@
+{
+  "kind": "load",
+  "size": "day",
+  "mode": "warm",
+  "commit": "28c1a392ff7b7c58c42b1d5bdec991f968ed07e6",
+  "runner_commit": "62551b0be313d901b4637abccf6899186fae7cf2",
+  "invocation": "scripts/oracle2.sh load query --engine parquet --size day --mode warm --runs 1 --commit 28c1a392ff7b7c58c42b1d5bdec991f968ed07e6 --out /var/tmp/p95-profile/ab/q6old.json",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.04,
+      0.06,
+      0.07
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.04,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-25T18:30:58Z",
+  "finished_at": "2026-12-25T18:44:19Z",
+  "steal_percent": 37.78,
+  "scenario": "query",
+  "dataset_start": 1798137035,
+  "env": {
+    "START": "1798137035",
+    "INGEST_URL": "http://127.0.0.1:24318",
+    "API_URL": "http://127.0.0.1:28080"
+  },
+  "runs": [
+    {
+      "command": "scripts/load.sh query data out-1",
+      "summary": {
+        "scenario": "query",
+        "passed": true,
+        "start": 1798137035,
+        "full_store": false,
+        "snapshot_days": null,
+        "files": {
+          "logs": 1440,
+          "metrics": 2880,
+          "traces": 1440
+        },
+        "duration_seconds": 60,
+        "totals": {
+          "requests": 132,
+          "ok": 131,
+          "refused": 0,
+          "timeouts": 1,
+          "errors": 0
+        },
+        "endpoints": {
+          "logs.text-search": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 21.5913295,
+              "p95": 84.42946304999997,
+              "p99": 101.74535021000003,
+              "max": 106.074322
+            }
+          },
+          "logs.severity-counts": {
+            "requests": 12,
+            "ok": 11,
+            "refused": 0,
+            "timeouts": 1,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.18333333333333332,
+            "latency_ms": {
+              "p50": 372.53497,
+              "p95": 438.51046699999995,
+              "p99": 477.3655926,
+              "max": 487.079374
+            }
+          },
+          "metrics.p95-by-service": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 2122.107406,
+              "p95": 4126.916946399997,
+              "p99": 6025.735517280003,
+              "max": 6500.44016
+            }
+          },
+          "metrics.rate": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 99.1757645,
+              "p95": 230.21032529999977,
+              "p99": 355.76011626000013,
+              "max": 387.147564
+            }
+          },
+          "metrics.names": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 81.22565900000001,
+              "p95": 317.28154504999964,
+              "p99": 542.3532442100003,
+              "max": 598.621169
+            }
+          },
+          "traces.search": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 20.5862795,
+              "p95": 78.54566159999997,
+              "p99": 88.99490832000001,
+              "max": 91.60722
+            }
+          },
+          "traces.lookup": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 3.611136,
+              "p95": 3.9275689999999996,
+              "p99": 4.053761,
+              "max": 4.085309
+            }
+          },
+          "logs.text-search.week": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 58.231835000000004,
+              "p95": 81.29108779999997,
+              "p99": 99.77533116000004,
+              "max": 104.396392
+            }
+          },
+          "logs.severity-counts.week": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 369.928973,
+              "p95": 1938.8607766999976,
+              "p99": 3454.215050540002,
+              "max": 3833.053619
+            }
+          },
+          "metrics.app-p95-by-service.week": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 415.01680999999996,
+              "p95": 461.46414339999995,
+              "p99": 463.31425188,
+              "max": 463.776779
+            }
+          },
+          "traces.search.week": {
+            "requests": 12,
+            "ok": 12,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": 0.2,
+            "latency_ms": {
+              "p50": 20.647101499999998,
+              "p95": 67.78815955,
+              "p99": 68.67357111,
+              "max": 68.894924
+            }
+          },
+          "load": {
+            "requests": 5761,
+            "ok": 5761,
+            "refused": 0,
+            "timeouts": 0,
+            "errors": 0,
+            "refused_by_reason": {
+              "in_flight": 0,
+              "writer_unavailable": 0,
+              "other": 0
+            },
+            "throughput_per_second": null,
+            "latency_ms": null
+          }
+        },
+        "dropped_iterations": 0,
+        "ingest": null
+      },
+      "server": {
+        "cpu_s": 725.2,
+        "max_rss_kib": 60048
+      },
+      "k6": {
+        "cpu_s": 20.685544,
+        "cpu_percent": 0.32460336191422806
+      },
+      "k6_host": {
+        "nproc": 8,
+        "cpu_percent": 1.1615376726647366
+      }
+    }
+  ],
+  "endpoints": {
+    "logs.text-search": {
+      "p50": {
+        "median": 21.5913295,
+        "min": 21.5913295,
+        "max": 21.5913295
+      },
+      "p95": {
+        "median": 84.42946304999997,
+        "min": 84.42946304999997,
+        "max": 84.42946304999997
+      },
+      "p99": {
+        "median": 101.74535021000003,
+        "min": 101.74535021000003,
+        "max": 101.74535021000003
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "logs.severity-counts": {
+      "p50": {
+        "median": 372.53497,
+        "min": 372.53497,
+        "max": 372.53497
+      },
+      "p95": {
+        "median": 438.51046699999995,
+        "min": 438.51046699999995,
+        "max": 438.51046699999995
+      },
+      "p99": {
+        "median": 477.3655926,
+        "min": 477.3655926,
+        "max": 477.3655926
+      },
+      "throughput_per_second": {
+        "median": 0.18333333333333332,
+        "min": 0.18333333333333332,
+        "max": 0.18333333333333332
+      }
+    },
+    "metrics.p95-by-service": {
+      "p50": {
+        "median": 2122.107406,
+        "min": 2122.107406,
+        "max": 2122.107406
+      },
+      "p95": {
+        "median": 4126.916946399997,
+        "min": 4126.916946399997,
+        "max": 4126.916946399997
+      },
+      "p99": {
+        "median": 6025.735517280003,
+        "min": 6025.735517280003,
+        "max": 6025.735517280003
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "metrics.rate": {
+      "p50": {
+        "median": 99.1757645,
+        "min": 99.1757645,
+        "max": 99.1757645
+      },
+      "p95": {
+        "median": 230.21032529999977,
+        "min": 230.21032529999977,
+        "max": 230.21032529999977
+      },
+      "p99": {
+        "median": 355.76011626000013,
+        "min": 355.76011626000013,
+        "max": 355.76011626000013
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "metrics.names": {
+      "p50": {
+        "median": 81.22565900000001,
+        "min": 81.22565900000001,
+        "max": 81.22565900000001
+      },
+      "p95": {
+        "median": 317.28154504999964,
+        "min": 317.28154504999964,
+        "max": 317.28154504999964
+      },
+      "p99": {
+        "median": 542.3532442100003,
+        "min": 542.3532442100003,
+        "max": 542.3532442100003
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "traces.search": {
+      "p50": {
+        "median": 20.5862795,
+        "min": 20.5862795,
+        "max": 20.5862795
+      },
+      "p95": {
+        "median": 78.54566159999997,
+        "min": 78.54566159999997,
+        "max": 78.54566159999997
+      },
+      "p99": {
+        "median": 88.99490832000001,
+        "min": 88.99490832000001,
+        "max": 88.99490832000001
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "traces.lookup": {
+      "p50": {
+        "median": 3.611136,
+        "min": 3.611136,
+        "max": 3.611136
+      },
+      "p95": {
+        "median": 3.9275689999999996,
+        "min": 3.9275689999999996,
+        "max": 3.9275689999999996
+      },
+      "p99": {
+        "median": 4.053761,
+        "min": 4.053761,
+        "max": 4.053761
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "logs.text-search.week": {
+      "p50": {
+        "median": 58.231835000000004,
+        "min": 58.231835000000004,
+        "max": 58.231835000000004
+      },
+      "p95": {
+        "median": 81.29108779999997,
+        "min": 81.29108779999997,
+        "max": 81.29108779999997
+      },
+      "p99": {
+        "median": 99.77533116000004,
+        "min": 99.77533116000004,
+        "max": 99.77533116000004
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "logs.severity-counts.week": {
+      "p50": {
+        "median": 369.928973,
+        "min": 369.928973,
+        "max": 369.928973
+      },
+      "p95": {
+        "median": 1938.8607766999976,
+        "min": 1938.8607766999976,
+        "max": 1938.8607766999976
+      },
+      "p99": {
+        "median": 3454.215050540002,
+        "min": 3454.215050540002,
+        "max": 3454.215050540002
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "metrics.app-p95-by-service.week": {
+      "p50": {
+        "median": 415.01680999999996,
+        "min": 415.01680999999996,
+        "max": 415.01680999999996
+      },
+      "p95": {
+        "median": 461.46414339999995,
+        "min": 461.46414339999995,
+        "max": 461.46414339999995
+      },
+      "p99": {
+        "median": 463.31425188,
+        "min": 463.31425188,
+        "max": 463.31425188
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    },
+    "traces.search.week": {
+      "p50": {
+        "median": 20.647101499999998,
+        "min": 20.647101499999998,
+        "max": 20.647101499999998
+      },
+      "p95": {
+        "median": 67.78815955,
+        "min": 67.78815955,
+        "max": 67.78815955
+      },
+      "p99": {
+        "median": 68.67357111,
+        "min": 68.67357111,
+        "max": 68.67357111
+      },
+      "throughput_per_second": {
+        "median": 0.2,
+        "min": 0.2,
+        "max": 0.2
+      }
+    }
+  },
+  "highest_sustained_rate": null,
+  "dropped_iterations": {
+    "median": 0,
+    "min": 0,
+    "max": 0
+  },
+  "server_cpu_percent": null,
+  "server_max_rss_kib": {
+    "median": 60048,
+    "min": 60048,
+    "max": 60048
+  },
+  "k6_cpu_percent": {
+    "median": 0.32460336191422806,
+    "min": 0.32460336191422806,
+    "max": 0.32460336191422806
+  },
+  "k6_host_cpu_percent": {
+    "median": 1.1615376726647366,
+    "min": 1.1615376726647366,
+    "max": 1.1615376726647366
+  },
+  "http_probe_ms": {
+    "median": 4.955,
+    "min": 4.508,
+    "max": 5.082
+  },
+  "network": "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"
+}

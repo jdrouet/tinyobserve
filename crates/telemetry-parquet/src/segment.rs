@@ -36,6 +36,10 @@ pub(crate) const BOUNDS_KEY: &str = "tinyobserve.bounds";
 const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
 /// The highest segment number a compacted day holds.
 const THROUGH_KEY: &str = "tinyobserve.through";
+/// Cuts the pages of blobs early, as a short range decompresses whole pages. Those of numbers
+/// stay below it: every page adds to the index that each query loads.
+const PAGE_BYTES: usize = 64 * 1024;
+const BATCH_ROWS: usize = 1024;
 /// Estimated size of one row without its blob.
 const ROW_BYTES: usize = 40;
 
@@ -98,7 +102,9 @@ impl SegmentWriter {
         let mut properties = WriterProperties::builder()
             .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
             .set_data_page_row_count_limit(page_rows)
-            .set_write_batch_size(page_rows)
+            // The writer checks the size of a page after each batch.
+            .set_data_page_size_limit(PAGE_BYTES)
+            .set_write_batch_size(page_rows.min(BATCH_ROWS))
             // Queries only use those of `time`, and load the page index of a whole file.
             .set_statistics_enabled(EnabledStatistics::None)
             .set_column_statistics_enabled(ColumnPath::from("time"), EnabledStatistics::Page)
