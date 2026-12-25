@@ -629,6 +629,7 @@ fn filters_group_and_cap_rows() {
 fn shrink(store: &ParquetMetricStore) {
     let mut inner = store.inner.lock().unwrap();
     inner.page_rows = 4;
+    inner.compact_page_rows = 8;
     inner.group_rows = 100;
 }
 

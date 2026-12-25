@@ -86,7 +86,7 @@ impl ParquetMetricStore {
                 inputs,
                 through,
                 keys,
-                page_rows: inner.page_rows,
+                page_rows: inner.compact_page_rows,
                 group_rows: inner.group_rows,
                 group_bytes: inner.group_bytes,
                 fault: inner.fault(),
