@@ -1,0 +1,106 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "runner_commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "invocation": "scripts/oracle2.sh bench logs severity-counts --mode warm --runs 15 --size day --engine parquet-compacted --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.11,
+      0.28,
+      0.26
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.44,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 31
+  },
+  "started_at": "2026-12-26T10:09:45Z",
+  "finished_at": "2026-12-26T10:09:48Z",
+  "steal_percent": 28.95,
+  "store": "logs",
+  "engine": "parquet-compacted",
+  "scenario": "severity-counts",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet && ./tinyobserve-storage-bench --store logs --scenario compact --data data --db db/run-1 --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 15",
+      "samples": [
+        92141561,
+        99698169,
+        104868278,
+        101411842,
+        98551119,
+        97008429,
+        96444614,
+        96786631,
+        96050488,
+        98925778,
+        97544135,
+        46249514,
+        97012989,
+        96643090,
+        98202199
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 1.6,
+        "user_s": 1.04,
+        "sys_s": 0.5,
+        "max_rss_kib": 5512
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 97012989,
+  "min": 46249514,
+  "max": 104868278,
+  "samples": [
+    92141561,
+    99698169,
+    104868278,
+    101411842,
+    98551119,
+    97008429,
+    96444614,
+    96786631,
+    96050488,
+    98925778,
+    97544135,
+    46249514,
+    97012989,
+    96643090,
+    98202199
+  ],
+  "items": 27360,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5512,
+    "min": 5512,
+    "max": 5512
+  },
+  "cpu_percent": {
+    "median": 96.25,
+    "min": 96.25,
+    "max": 96.25
+  }
+}

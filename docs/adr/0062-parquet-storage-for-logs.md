@@ -16,7 +16,7 @@ The `parquet` engine of ADR 0060 also stores log records, to gain ingest perform
 - A clock that steps back by more than 10 minutes can find the receipt of a retried record gone, and store it twice.
 - A search or a filter count that reaches its budget answers a partial result: a page with a cursor, or counts marked `partial`.
 - The groups of a `count` are listed newest first.
-- Each selected engine has its own buffers and threads. The Batch keys of every stored day stay in memory, and a read copies the buffered rows in its range.
+- Each selected engine has its own buffers and threads. A read copies the buffered rows in its range. The Batch keys of every stored day stay in memory, and so do the receipts of its last 10 minutes, which only records with no time need: about 1 MB a day at 100 such records a second, before the overhead of the set.
 - As for metrics, a write waits while a segment is written, and a file with a damaged footer stops the start.
 
 ## Considered Options
