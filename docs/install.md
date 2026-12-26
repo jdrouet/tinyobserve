@@ -5,10 +5,10 @@ This guide installs a release as a hardened systemd service, connects an OpenTel
 ## Prerequisites
 
 - A Linux VM (x86_64 or aarch64) with systemd, root access, `curl` and `sha256sum`. The manual install also needs `openssl`.
-- A release version, for example `v0.12.0`. Set it once in your shell:
+- A release version, for example `v0.13.0`. Set it once in your shell:
 
 ```sh
-VERSION=v0.12.0
+VERSION=v0.13.0
 DEB_VERSION="${VERSION#v}"
 ```
 
@@ -1096,7 +1096,7 @@ For a manual install, run `sudo systemctl disable --now tinyobserve`, then delet
 
 Use this path to run tinyobserve with Docker Compose instead of systemd. You need Docker with Compose v2 on a 64-bit host (amd64 or arm64, so 64-bit Raspberry Pi OS). There is no 32-bit build, and sections 1 and 2 do not apply.
 
-The image is `ghcr.io/jdrouet/tinyobserve`, with the tags `X.Y.Z` (the release version without the `v`) and `latest`. It is built for `linux/amd64` and `linux/arm64` from the same static binaries as the release. It is a scratch image of under 10 MB with no shell. It runs as uid 10001.
+The image is `ghcr.io/jdrouet/tinyobserve`, with the tags `X.Y.Z` (the release version without the `v`) and `latest`. It is built for `linux/amd64` and `linux/arm64` from the same static binaries as the release. It is a scratch image of under 15 MB with no shell. It runs as uid 10001.
 
 ### Start it
 
