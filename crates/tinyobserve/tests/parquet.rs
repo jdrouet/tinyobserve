@@ -11,9 +11,9 @@ use prost::Message;
 use serde_json::{Value, json};
 use tinyobserve_telemetry::day_name;
 use tinyobserve_telemetry_otlp::{
-    ExportLogsServiceRequest, ExportMetricsServiceRequest, Gauge, LogRecord, Metric,
-    NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ScopeLogs, ScopeMetrics, metric,
-    number_data_point,
+    ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest, Gauge,
+    LogRecord, Metric, NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ResourceSpans,
+    ScopeLogs, ScopeMetrics, ScopeSpans, Span, metric, number_data_point,
 };
 use tinyobserve_telemetry_parquet::ParquetMetricStore;
 
@@ -36,20 +36,24 @@ struct Server {
 }
 
 impl Server {
-    /// Metrics on `engine`, logs on `SQLite`.
+    /// Metrics on `engine`, the rest on `SQLite`.
     fn start(dir: common::Tree, engine: &str) -> Self {
-        Self::launch(dir, "sqlite", engine, 99, "")
+        Self::launch(dir, ["sqlite", engine, "sqlite"], 99, "")
     }
 
-    /// Logs on `engine`, metrics on `SQLite`.
+    /// Logs on `engine`, the rest on `SQLite`.
     fn start_logs(dir: common::Tree, engine: &str) -> Self {
-        Self::launch(dir, engine, "sqlite", 99, "")
+        Self::launch(dir, [engine, "sqlite", "sqlite"], 99, "")
+    }
+
+    /// Traces on `engine`, the rest on `SQLite`.
+    fn start_traces(dir: common::Tree, engine: &str) -> Self {
+        Self::launch(dir, ["sqlite", "sqlite", engine], 99, "")
     }
 
     fn launch(
         dir: common::Tree,
-        logs: &str,
-        metrics: &str,
+        [logs, metrics, traces]: [&str; 3],
         disk_cap_percent: u8,
         extra: &str,
     ) -> Self {
@@ -57,7 +61,7 @@ impl Server {
         fs::write(
             &config,
             format!(
-                "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nlogs = \"{logs}\"\nmetrics = \"{metrics}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
+                "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nlogs = \"{logs}\"\nmetrics = \"{metrics}\"\ntraces = \"{traces}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
                 dir.join("data").display().to_string()
             ),
         )
@@ -105,15 +109,28 @@ impl Server {
         self.dir.join("data/logs")
     }
 
+    fn traces_dir(&self) -> PathBuf {
+        self.dir.join("data/traces")
+    }
+
+    /// The root names the trace search returns, newest first.
+    fn roots(&self) -> Vec<String> {
+        let found = self.post("/api/traces/search", &range());
+        let traces = found["traces"].as_array().unwrap().iter();
+        traces
+            .map(|trace| trace["root"]["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
     /// The bodies the search returns, newest first.
     fn bodies(&self) -> Vec<String> {
         let found = self.post("/api/logs/search", &range());
         bodies(&found)
     }
 
-    fn mcp(&self, tool: &str) -> Value {
+    fn mcp(&self, tool: &str, arguments: &Value) -> Value {
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": tool, "arguments": range()}});
+            "params": {"name": tool, "arguments": arguments}});
         let answer = self.post("/mcp", &call);
         assert_eq!(answer["result"]["isError"], false, "{answer}");
         let text = answer["result"]["content"][0]["text"].as_str().unwrap();
@@ -199,6 +216,42 @@ fn ingest_logs(server: &Server, records: Vec<LogRecord>) {
     assert_eq!(response.status, 200);
 }
 
+fn span(trace: u8, id: u8, parent: Option<u8>, name: &str, start: u64) -> Span {
+    Span {
+        trace_id: vec![trace; 16],
+        span_id: vec![id; 8],
+        parent_span_id: parent.map_or_else(Vec::new, |parent| vec![parent; 8]),
+        name: name.into(),
+        start_time_unix_nano: start,
+        end_time_unix_nano: start + SEC,
+        ..Default::default()
+    }
+}
+
+fn traces_request(spans: Vec<Span>) -> Vec<u8> {
+    ExportTraceServiceRequest {
+        resource_spans: vec![ResourceSpans {
+            resource: Some(Resource {
+                attributes: vec![attr("service.name", string("svc"))],
+            }),
+            scope_spans: vec![ScopeSpans { scope: None, spans }],
+        }],
+    }
+    .encode_to_vec()
+}
+
+fn ingest_traces(server: &Server, spans: Vec<Span>) {
+    let body = traces_request(spans);
+    let length = body.len().to_string();
+    let headers = [
+        ("authorization", "Bearer secret"),
+        ("content-type", "application/x-protobuf"),
+        ("content-length", &length),
+    ];
+    let response = exchange(server.ingest, "POST", "/v1/traces", &headers, &body);
+    assert_eq!(response.status, 200);
+}
+
 /// A signal with a Parquet engine, and how to store and see one named item of it.
 struct Subject {
     noun: &'static str,
@@ -223,14 +276,23 @@ const LOGS: Subject = Subject {
     shown: Server::bodies,
 };
 
+const TRACES: Subject = Subject {
+    noun: "trace",
+    folder: "data/traces",
+    // The trace id comes from the name, so each name is its own trace.
+    ingest: |server, name| {
+        let root = span(name.as_bytes()[0], 1, None, name, now_nanos() - SEC);
+        ingest_traces(server, vec![root]);
+    },
+    shown: Server::roots,
+};
+
 impl Subject {
-    /// `engine` for this signal, `SQLite` for the other.
+    /// `engine` for this signal, `SQLite` for the others.
     fn launch(&self, dir: common::Tree, engine: &str, disk_cap_percent: u8) -> Server {
-        let (logs, metrics) = match self.noun {
-            "log" => (engine, "sqlite"),
-            _ => ("sqlite", engine),
-        };
-        Server::launch(dir, logs, metrics, disk_cap_percent, "")
+        let engines = ["log", "metric", "trace"]
+            .map(|noun| if noun == self.noun { engine } else { "sqlite" });
+        Server::launch(dir, engines, disk_cap_percent, "")
     }
 }
 
@@ -317,8 +379,8 @@ fn logs_are_stored_in_parquet_searched_counted_and_kept_once_over_a_retry() {
         counts["services"]["top"],
         json!([{"name": "svc", "count": 2}])
     );
-    assert_eq!(bodies(&server.mcp("search_logs")), stored);
-    assert_eq!(server.mcp("count_logs")["total"], 2);
+    assert_eq!(bodies(&server.mcp("search_logs", &range())), stored);
+    assert_eq!(server.mcp("count_logs", &range())["total"], 2);
 
     let server = Server::start_logs(server.kill(), "parquet");
     assert_eq!(server.bodies(), stored);
@@ -329,16 +391,65 @@ fn logs_are_stored_in_parquet_searched_counted_and_kept_once_over_a_retry() {
 }
 
 #[test]
+fn traces_are_stored_in_parquet_searched_looked_up_and_kept_once_over_a_retry() {
+    let server = Server::start_traces(common::tmp("parquet_traces"), "parquet");
+    // A root before midnight and its child after it.
+    let today = now_nanos() / DAY * DAY;
+    let batch = vec![
+        span(1, 1, None, "root", today - 10 * SEC),
+        span(1, 2, Some(1), "child", today + SEC),
+    ];
+    ingest_traces(&server, batch.clone());
+
+    let id = "01".repeat(16);
+    let todays = json!({
+        "start_unix_nano": today.to_string(),
+        "end_unix_nano": (today + DAY).to_string(),
+    });
+    let check = |server: &Server| {
+        let found = server.post("/api/traces/search", &todays);
+        assert_eq!(found["traces"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["traces"][0]["span_count"], 2, "{found}");
+        assert_eq!(found["traces"][0]["root"]["name"], "root", "{found}");
+        let trace = server.post("/api/traces/get", &json!({"trace_id": id}));
+        let spans = trace["spans"].as_array().unwrap().iter();
+        let names: Vec<_> = spans.map(|span| span["name"].clone()).collect();
+        assert_eq!(names, ["root", "child"], "{trace}");
+        assert_eq!(server.mcp("search_traces", &todays), found);
+        assert_eq!(server.mcp("get_trace", &json!({"trace_id": id})), trace);
+    };
+    check(&server);
+
+    let server = Server::start_traces(server.kill(), "parquet");
+    check(&server);
+    ingest_traces(&server, batch);
+    check(&server);
+    let mut files = fs::read_dir(server.traces_dir()).unwrap();
+    assert!(files.all(|file| !file.unwrap().path().to_string_lossy().contains(".sqlite")));
+}
+
+#[test]
 fn each_signal_uses_its_own_engine() {
-    for (logs, metrics) in [("parquet", "sqlite"), ("sqlite", "parquet")] {
-        let dir = common::tmp(&format!("parquet_mixed_{logs}_logs"));
-        let server = Server::launch(dir, logs, metrics, 99, "");
+    for engines in [
+        ["parquet", "sqlite", "sqlite"],
+        ["sqlite", "parquet", "sqlite"],
+        ["sqlite", "sqlite", "parquet"],
+    ] {
+        let [logs, metrics, traces] = engines;
+        let dir = common::tmp(&format!("parquet_mixed_{logs}_{metrics}"));
+        let server = Server::launch(dir, engines, 99, "");
         ingest_logs(&server, vec![line(now_nanos(), "hello")]);
         ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
-        let server = Server::launch(server.kill(), logs, metrics, 99, "");
+        ingest_traces(&server, vec![span(1, 1, None, "op", now_nanos())]);
+        let server = Server::launch(server.kill(), engines, 99, "");
+        assert_eq!(server.roots(), ["op"], "{traces} traces");
         assert_eq!(server.bodies(), ["hello"], "{logs} logs");
         assert_eq!(server.names(), ["temp"], "{metrics} metrics");
-        for (folder, engine) in [(server.logs_dir(), logs), (server.metrics_dir(), metrics)] {
+        for (folder, engine) in [
+            (server.logs_dir(), logs),
+            (server.metrics_dir(), metrics),
+            (server.traces_dir(), traces),
+        ] {
             let mut files = fs::read_dir(&folder).unwrap();
             let sqlite = files.any(|file| {
                 let name = file.unwrap().file_name().into_string().unwrap();
@@ -361,7 +472,7 @@ fn fires(server: &Server) {
 fn a_monitor_on_logs_fires_from_parquet() {
     let monitor = "[[alerting.monitors]]\nname = \"hot\"\ninterval_secs = 1\ncondition = { comparison = \">\", threshold = 1 }\nquery = { signal = \"logs\", min_severity = \"error\", step_secs = 1 }\n";
     let dir = common::tmp("parquet_log_alert");
-    let server = Server::launch(dir, "parquet", "sqlite", 99, monitor);
+    let server = Server::launch(dir, ["parquet", "sqlite", "sqlite"], 99, monitor);
     // Into the future, so a late evaluation still has lines in its Step.
     let start = now_nanos() - 3 * SEC;
     let records = (0..600)
@@ -375,7 +486,7 @@ fn a_monitor_on_logs_fires_from_parquet() {
 fn a_monitor_on_a_metric_fires_from_parquet() {
     let monitor = "[[alerting.monitors]]\nname = \"hot\"\ninterval_secs = 1\ncondition = { comparison = \">\", threshold = 50 }\nquery = { metric = \"temp\", aggregation = \"max\", step_secs = 1 }\nno_data = false\n";
     let dir = common::tmp("parquet_alert");
-    let server = Server::launch(dir, "sqlite", "parquet", 99, monitor);
+    let server = Server::launch(dir, ["sqlite", "parquet", "sqlite"], 99, monitor);
     // Into the future, so a late evaluation still has data in its Step.
     let start = now_nanos() - 3 * SEC;
     let points = (0..600)
@@ -442,8 +553,16 @@ fn a_failed_parquet_log_write_ends_the_process() {
 }
 
 #[test]
+fn a_failed_parquet_trace_write_ends_the_process() {
+    let server = Server::start_traces(common::tmp("parquet_trace_writer"), "parquet");
+    let body = traces_request(vec![span(1, 1, None, "lost", now_nanos())]);
+    let folder = server.traces_dir();
+    write_ends_the_process(server, &folder, "/v1/traces", &body);
+}
+
+#[test]
 fn each_engine_shows_its_own_days_again_after_switching_back() {
-    for subject in [METRICS, LOGS] {
+    for subject in [METRICS, LOGS, TRACES] {
         let Subject {
             noun,
             ingest,
@@ -474,7 +593,7 @@ fn each_engine_shows_its_own_days_again_after_switching_back() {
 
 #[test]
 fn retention_and_the_disk_cap_delete_days_of_the_unselected_engine() {
-    for subject in [METRICS, LOGS] {
+    for subject in [METRICS, LOGS, TRACES] {
         for (engine, other, ext) in [
             ("sqlite", "parquet", "parquet"),
             ("parquet", "sqlite", "sqlite"),

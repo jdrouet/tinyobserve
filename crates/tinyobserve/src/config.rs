@@ -28,6 +28,9 @@ pub struct Storage {
     /// The engine of the metrics, "sqlite" or "parquet".
     #[serde(default = "sqlite")]
     pub metrics: String,
+    /// The engine of the traces, "sqlite" or "parquet".
+    #[serde(default = "sqlite")]
+    pub traces: String,
 }
 
 fn sqlite() -> String {
@@ -66,6 +69,7 @@ impl Config {
         let config: Self = toml::from_str(text).map_err(|err| parse_error(text, err))?;
         check_engine("logs", &config.storage.logs)?;
         check_engine("metrics", &config.storage.metrics)?;
+        check_engine("traces", &config.storage.traces)?;
         config.ingest.validate()?;
         config.telemetry.validate()?;
         config.alerting.validate(env)?;
@@ -442,6 +446,25 @@ mod tests {
         }
         let err = parse_err(&text("logs = \"secret-abc\""));
         assert!(err.contains("storage.logs must be"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn the_traces_engine_is_sqlite_unless_the_build_has_the_asked_one() {
+        let text = |traces: &str| {
+            format!("[ingest]\ntokens = [\"a\"]\n[storage]\ndata_dir = \"/d\"\n{traces}")
+        };
+        assert_eq!(config("[\"a\"]").storage.traces, "sqlite");
+        assert!(Config::parse(&text("traces = \"sqlite\"")).is_ok());
+        match Config::parse(&text("traces = \"parquet\"")) {
+            Ok(parsed) => {
+                assert!(cfg!(feature = "parquet") && parsed.storage.traces == "parquet");
+                assert_eq!(parsed.storage.logs, "sqlite");
+            }
+            Err(err) => assert!(err.to_string().contains("storage.traces = "), "{err}"),
+        }
+        let err = parse_err(&text("traces = \"secret-abc\""));
+        assert!(err.contains("storage.traces must be"), "{err}");
         assert!(!err.contains("secret"), "{err}");
     }
 
