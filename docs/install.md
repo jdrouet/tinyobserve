@@ -611,14 +611,17 @@ Then run `sudo systemctl restart tinyobserve`.
 
 ### Storage engines
 
-`storage.logs` selects how log records are stored, and `storage.metrics` how metric points are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the two are independent. Traces are always in SQLite. `"parquet"` is being evaluated. It needs a binary built with the `parquet` feature, which the release binaries, packages and images do not have:
+`storage.logs` selects how log records are stored, and `storage.metrics` how metric points are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the two are independent. Traces are always in SQLite. `"parquet"` is being evaluated: it stores more Batches per second in less disk space and searches logs faster, but it uses more memory, and some metric queries are slower. To use it for both:
 
-```sh
-cargo build -p tinyobserve --release --locked --features parquet
-docker build --build-arg FEATURES=parquet -t tinyobserve .
+```toml
+[storage]
+logs = "parquet"
+metrics = "parquet"
 ```
 
-A build without the feature refuses to start with either key set to `"parquet"`, and so does `--check`. A reload does not change an engine: restart the service.
+A reload does not change an engine: restart the service.
+
+A build with `--no-default-features` does not have the engine. It refuses to start with either key set to `"parquet"`, and so does `--check`.
 
 No data is converted. Each engine reads only the days it wrote, so after a change the earlier logs or metrics of that key are hidden from queries, dashboards and Monitors. Changing back shows them again. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are, one line per signal:
 
