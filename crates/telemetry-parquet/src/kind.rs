@@ -31,6 +31,8 @@ pub trait Kind: Clone + Default + Send + Sync + 'static {
     type State: Default + Send;
     /// What the footer of a merged file takes from the `State`.
     type Footer;
+    /// The bounds of a read.
+    type Limits: Default + Send;
 
     /// Adds the footer of a segment or day file to `state`, and returns its `through`.
     fn load(state: &mut Self::State, path: &Path) -> Result<Option<u64>, Error>;
@@ -93,7 +95,7 @@ pub struct Inner<K: Kind> {
     pub(crate) compact_page_rows: usize,
     pub(crate) group_rows: usize,
     pub(crate) group_bytes: usize,
-    pub(crate) max_rows: usize,
+    pub(crate) limits: K::Limits,
     /// Segments written since the store opened.
     pub(crate) flushes: u64,
     /// How long one read may take.

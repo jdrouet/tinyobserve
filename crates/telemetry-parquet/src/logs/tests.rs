@@ -1,0 +1,697 @@
+use std::cell::Cell;
+use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tinyobserve_telemetry::{AnyValue, KeyValue, Severity};
+
+use super::*;
+use crate::tests::{TempDir, fail_syncs, temp_dir, wait};
+
+const DAY: u64 = NANOS_PER_DAY;
+
+fn open(dir: &TempDir) -> ParquetLogStore {
+    ParquetLogStore::open(&dir.0).unwrap()
+}
+
+fn kv(key: &str, value: &str) -> KeyValue {
+    KeyValue {
+        key: key.into(),
+        value: Some(AnyValue::String(value.into())),
+    }
+}
+
+fn log(time: u64, body: &str) -> LogRecord {
+    LogRecord {
+        time_unix_nano: time,
+        observed_time_unix_nano: 0,
+        severity_number: 9,
+        severity_text: "info".into(),
+        body: Some(AnyValue::String(body.into())),
+        attributes: vec![],
+        resource_attributes: vec![kv("service.name", "api")].into(),
+        scope_name: "scope".into(),
+        scope_version: "1".into(),
+        trace_id: vec![1; 16],
+        span_id: vec![2; 8],
+        flags: 1,
+    }
+}
+
+fn everything() -> Query {
+    Query {
+        start_unix_nano: 0,
+        end_unix_nano: 10 * DAY,
+        service: None,
+        min_severity_number: None,
+        attributes: vec![],
+        text: None,
+    }
+}
+
+fn body(record: &LogRecord) -> String {
+    match &record.body {
+        Some(AnyValue::String(body)) => body.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Every page of a search, as `(time, sequence, body)`.
+fn paged(
+    store: &ParquetLogStore,
+    query: &Query,
+    limit: usize,
+    mut between: impl FnMut(usize),
+) -> Vec<(u64, u64, String)> {
+    let mut found = Vec::new();
+    let mut after = None;
+    for page in 0..20_000 {
+        let got = store.scan(query, limit, after).unwrap();
+        for (record, cursor) in got.records.iter().zip(&got.cursors) {
+            found.push((cursor.time_unix_nano, cursor.sequence, body(record)));
+        }
+        let Some(next) = got.next else {
+            return found;
+        };
+        if let Some(after) = after {
+            let position = |c: Cursor| (c.time_unix_nano, c.sequence);
+            assert!(position(next) < position(after), "no progress at {next:?}");
+        }
+        after = Some(next);
+        between(page);
+    }
+    panic!("the search does not end");
+}
+
+fn all(store: &ParquetLogStore) -> Vec<(u64, u64, String)> {
+    paged(store, &everything(), 1000, |_| {})
+}
+
+fn bodies(store: &ParquetLogStore) -> Vec<String> {
+    all(store).into_iter().map(|(.., body)| body).collect()
+}
+
+#[test]
+fn a_known_batch_keeps_only_unseen_untimed_records() {
+    let dir = temp_dir("logs_duplicates");
+    let store = open(&dir);
+    let batch = vec![log(5, "a"), log(0, "u"), log(0, "u"), log(6, "b")];
+    let received = 100 * SECOND;
+    store.append(batch.clone(), received).unwrap();
+    let first = [
+        (received, 2, "u".to_string()),
+        (6, 3, "b".into()),
+        (5, 1, "a".into()),
+    ];
+    assert_eq!(all(&store), first);
+    store.append(batch.clone(), received + 60 * SECOND).unwrap();
+    assert_eq!(all(&store), first, "within the window");
+
+    drop(store);
+    let store = open(&dir);
+    store.append(batch.clone(), received + 30 * SECOND).unwrap();
+    assert_eq!(all(&store), first, "after a replay");
+    store.flush().unwrap();
+    drop(store);
+    let store = open(&dir);
+    let later = received + 61 * SECOND;
+    store.append(batch, later).unwrap();
+    assert_eq!(all(&store)[0], (later, 4, "u".into()));
+    assert_eq!(all(&store)[1..], first);
+
+    // A Batch with no timed record has no Batch key, so only its receipts tell it apart.
+    store.append(vec![log(0, "v")], later).unwrap();
+    store
+        .append(vec![log(0, "v")], later + 61 * SECOND)
+        .unwrap();
+    assert_eq!(bodies(&store).iter().filter(|b| *b == "v").count(), 2);
+}
+
+#[test]
+fn a_batch_over_midnight_is_completed_by_its_retry() {
+    let dir = temp_dir("logs_two_days");
+    let batch = vec![log(DAY - 1, "old"), log(DAY + 1, "new"), log(0, "u")];
+    let store = open(&dir);
+    let obstacle = dir.0.join("logs/1970-01-02.0.wal");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(store.append(batch.clone(), DAY + 2).is_err());
+    drop(store);
+    fs::remove_dir(&obstacle).unwrap();
+    let store = open(&dir);
+    store.append(batch, DAY + 3).unwrap();
+    assert_eq!(bodies(&store), ["u", "new", "old"]);
+
+    // The receipt of the day before counts, until the window is over.
+    store.append(vec![log(0, "m")], 3 * DAY - SECOND).unwrap();
+    store.append(vec![log(0, "m")], 3 * DAY + SECOND).unwrap();
+    assert_eq!(bodies(&store).iter().filter(|b| *b == "m").count(), 1);
+    store
+        .append(vec![log(0, "m")], 3 * DAY + 100 * SECOND)
+        .unwrap();
+    assert_eq!(bodies(&store).iter().filter(|b| *b == "m").count(), 2);
+}
+
+#[test]
+fn sequences_survive_replay_flush_merge_and_reopen() {
+    let dir = temp_dir("logs_sequences");
+    let logs = dir.0.join("logs");
+    let mut store = open(&dir);
+    store
+        .append(vec![log(7, "1"), log(7, "2"), log(7, "3")], 1)
+        .unwrap();
+    let numbered = |store: &ParquetLogStore, to: u64| {
+        let found: Vec<(u64, String)> = all(store).into_iter().map(|r| (r.1, r.2)).collect();
+        let expected: Vec<(u64, String)> = (1..=to).rev().map(|n| (n, n.to_string())).collect();
+        assert_eq!(found, expected);
+    };
+    numbered(&store, 3);
+    let steps: [fn(&ParquetLogStore); 4] = [
+        |_| {},
+        |store| store.flush().unwrap(),
+        |store| store.compact().unwrap(),
+        |_| {},
+    ];
+    for (n, step) in (4..).zip(steps) {
+        step(&store);
+        drop(store);
+        store = open(&dir);
+        numbered(&store, n - 1);
+        store.append(vec![log(7, &n.to_string())], 1).unwrap();
+        numbered(&store, n);
+    }
+    // A segment that the day file already holds does not take the numbering back.
+    store.flush().unwrap();
+    let stale: Vec<_> = fs::read_dir(&logs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_str().unwrap().ends_with(".seg.parquet"))
+        .map(|path| (fs::read(&path).unwrap(), path))
+        .collect();
+    assert!(!stale.is_empty());
+    store.append(vec![log(7, "8")], 1).unwrap();
+    store.compact().unwrap();
+    drop(store);
+    for (bytes, path) in stale {
+        fs::write(path, bytes).unwrap();
+    }
+    let store = open(&dir);
+    store.append(vec![log(7, "9")], 1).unwrap();
+    numbered(&store, 9);
+}
+
+/// Two days, each with a day file, a segment and buffered rows, all sharing times.
+fn layered(store: &ParquetLogStore) {
+    for layer in 0..3 {
+        let batch: Vec<LogRecord> = (0..if layer == 2 { 40 } else { 2500 })
+            .map(|n| {
+                let day = n % 2 * DAY;
+                let rare = if n % 600 == 0 { "rare" } else { "usual" };
+                log(1 + day + n % 37, &format!("{rare} {layer} {n}"))
+            })
+            .collect();
+        store.append(batch, 1).unwrap();
+        match layer {
+            0 => store.compact().unwrap(),
+            1 => store.flush().unwrap(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn pages_cut_by_budgets_and_the_limit_lose_nothing() {
+    let dir = temp_dir("logs_paging");
+    let store = open(&dir);
+    layered(&store);
+    let whole = all(&store);
+    assert_eq!(whole.len(), 5040);
+    assert!(
+        whole
+            .windows(2)
+            .all(|w| (w[0].0, w[0].1) > (w[1].0, w[1].1))
+    );
+    let rare = Query {
+        text: Some("RARE".into()),
+        ..everything()
+    };
+    let matching: Vec<_> = whole
+        .iter()
+        .filter(|row| row.2.starts_with("rare"))
+        .cloned()
+        .collect();
+    assert_eq!(matching.len(), 11);
+
+    for (kept, examined) in [(1, usize::MAX), (usize::MAX, 1), (usize::MAX, 40_000)] {
+        {
+            let mut inner = store.inner.lock().unwrap();
+            inner.limits.kept_bytes = kept;
+            inner.limits.examined_bytes = examined;
+        }
+        assert_eq!(
+            paged(&store, &rare, 1000, |_| {}),
+            matching,
+            "{kept} {examined}"
+        );
+        assert_eq!(
+            paged(&store, &rare, 3, |_| {}),
+            matching,
+            "{kept} {examined}"
+        );
+    }
+    let mut inner = store.inner.lock().unwrap();
+    inner.limits.kept_bytes = usize::MAX;
+    inner.limits.examined_bytes = 1;
+    drop(inner);
+    // A page stopped by the examined budget says where to go on.
+    let first = store.scan(&rare, 1000, None).unwrap();
+    assert!(first.records.len() < matching.len());
+    assert!(first.next.is_some());
+    // The files change between pages, and the cursors stay good.
+    let between = |page| match page {
+        1 => store.flush().unwrap(),
+        3 => store.compact().unwrap(),
+        _ => {}
+    };
+    assert_eq!(paged(&store, &everything(), 97, between), whole);
+}
+
+#[test]
+fn filter_counts_take_rows_newest_first_across_files() {
+    let dir = temp_dir("logs_filter_order");
+    let store = open(&dir);
+    for layer in 0..3 {
+        // Times interleave across the sources.
+        let batch = (0..20)
+            .map(|n| log((n * 3 + layer) * SECOND, "x"))
+            .collect();
+        store.append(batch, 1).unwrap();
+        if layer < 2 {
+            store.flush().unwrap();
+        }
+    }
+    let query = Query {
+        end_unix_nano: 60 * SECOND,
+        ..everything()
+    };
+    let newest_first = store.scan(&query, 1000, None).unwrap().records;
+    assert_eq!(newest_first.len(), 60);
+    let buffered: usize = {
+        let inner = store.inner.lock().unwrap();
+        let rows = inner.days.values().flat_map(|day| &day.buffer.rows);
+        rows.map(codec::Buffered::size).sum()
+    };
+    let one_more = buffered + 1;
+    for budget in [1, 200, buffered, one_more, 1500, usize::MAX] {
+        store.inner.lock().unwrap().limits.examined_bytes = budget;
+        let counts = store.count_filters(&query).unwrap();
+        let read = usize::try_from(counts.services.total).unwrap();
+        assert_eq!(counts.partial, read < 60, "{budget}");
+        // The buffer has the newest row, then each segment the next one. A source is read whole.
+        if budget <= buffered {
+            assert_eq!(read, 1, "{budget}");
+        } else if budget == one_more {
+            assert_eq!(read, 2);
+        } else if budget == usize::MAX {
+            assert_eq!(read, 60);
+        }
+        let mut expected = telemetry::FilterCounter::new(query.clone());
+        newest_first[..read].iter().for_each(|r| expected.record(r));
+        assert_eq!(counts, expected.finish(read < 60), "{budget}");
+    }
+}
+
+#[test]
+fn filters_answer_as_query_matches() {
+    let dir = temp_dir("logs_filters");
+    let store = open(&dir);
+    let mut records: Vec<LogRecord> = [
+        "5 \u{212A}m",
+        "OK",
+        "\u{130}STANBUL",
+        "istanbul",
+        "\u{394}ELTA",
+        "",
+    ]
+    .iter()
+    .zip(1..)
+    .map(|(body, time)| log(time, body))
+    .collect();
+    let mut other = log(7, "");
+    other.body = Some(AnyValue::Int(5));
+    other.severity_number = 0;
+    other.resource_attributes = vec![kv("host", "a")].into();
+    records.push(other.clone());
+    other.time_unix_nano = 8;
+    other.body = None;
+    other.severity_number = Severity::Error.number();
+    other.attributes = vec![kv("host", "b")];
+    records.push(other);
+    let mut empty = log(9, "");
+    empty.body = Some(AnyValue::Empty);
+    empty.attributes = vec![kv("host", "a")];
+    records.push(empty);
+    store.append(records.clone(), 1).unwrap();
+    records.reverse();
+
+    let text = |text: &str| Query {
+        text: Some(text.into()),
+        ..everything()
+    };
+    let host = |value: &str| Query {
+        attributes: vec![("host".into(), AnyValue::String(value.into()))],
+        ..everything()
+    };
+    let mut queries: Vec<Query> = ["k", "K", "\u{212A}", "i", "\u{130}", "\u{3b4}elta", "", "5"]
+        .map(text)
+        .into();
+    queries.extend([host("a"), host("b")]);
+    queries.push(Query {
+        service: Some("api".into()),
+        min_severity_number: Some(0),
+        ..everything()
+    });
+    queries.push(Query {
+        min_severity_number: Some(Severity::Error.number()),
+        ..host("b")
+    });
+    for flushed in [false, true] {
+        for query in &queries {
+            let expected: Vec<&LogRecord> = records.iter().filter(|r| query.matches(r)).collect();
+            let found = store.scan(query, 100, None).unwrap().records;
+            assert_eq!(
+                found.iter().collect::<Vec<_>>(),
+                expected,
+                "{query:?} {flushed}"
+            );
+            let count = LogCountQuery {
+                query: query.clone(),
+                by: vec!["host".into()],
+            };
+            let counted: u64 = store.count(&count).unwrap().iter().map(|g| g.count).sum();
+            assert_eq!(counted, expected.len() as u64, "{query:?} {flushed}");
+        }
+        store.flush().unwrap();
+    }
+    assert_eq!(store.scan(&text("k"), 100, None).unwrap().records.len(), 2);
+}
+
+#[test]
+fn a_range_that_ends_at_midnight_does_not_open_the_next_day() {
+    let dir = temp_dir("logs_midnight");
+    let store = open(&dir);
+    store
+        .append(vec![log(DAY - 1, "a"), log(DAY, "b")], 1)
+        .unwrap();
+    store.flush().unwrap();
+    fs::write(dir.0.join("logs/1970-01-02.0.seg.parquet"), b"damaged").unwrap();
+    let query = Query {
+        end_unix_nano: DAY,
+        ..everything()
+    };
+    assert_eq!(store.scan(&query, 10, None).unwrap().records.len(), 1);
+    assert_eq!(store.count_filters(&query).unwrap().services.total, 1);
+    let both = everything();
+    let failed = store.scan(&both, 10, None);
+    assert!(matches!(failed, Err(QueryError::ReadFailed(_))));
+    assert!(matches!(
+        store.count_filters(&both),
+        Err(QueryError::ReadFailed(_))
+    ));
+    // The damaged day is only read once the search gets to it.
+    store
+        .append(vec![log(2 * DAY, "c"), log(2 * DAY, "d")], 1)
+        .unwrap();
+    assert_eq!(store.scan(&both, 1, None).unwrap().records.len(), 1);
+}
+
+#[test]
+fn a_read_keeps_its_files_over_a_merge_and_a_drop() {
+    let dir = temp_dir("logs_snapshot");
+    let store = open(&dir);
+    layered(&store);
+    let columns = segment::ALL_COLUMNS;
+    let top = (10 * DAY, u64::MAX);
+    let mut walk = read::Walk::new(&store, &everything(), columns, 0, top).unwrap();
+    store.compact().unwrap();
+    store.drop_day(0).unwrap();
+    store.drop_day(1).unwrap();
+    let mut rows = 0;
+    while let Some(next) = walk.peek(&|| Ok(())).unwrap() {
+        match next {
+            read::Next::Unread(_) => walk.read(usize::MAX).unwrap(),
+            read::Next::Row => rows += usize::from(walk.pop().is_some()),
+        }
+    }
+    assert_eq!(rows, 5040);
+}
+
+#[test]
+fn buffered_rows_are_filtered_only_as_far_as_the_read_gets() {
+    let dir = temp_dir("logs_lazy_buffer");
+    let store = open(&dir);
+    let batch = (1..=3000).map(|n| log(n, "x")).collect();
+    store.append(batch, 1).unwrap();
+    let examined = |need| {
+        let top = (10 * DAY, u64::MAX);
+        let columns = segment::ALL_COLUMNS;
+        let mut walk = read::Walk::new(&store, &everything(), columns, 0, top).unwrap();
+        while let Some(read::Next::Unread(_)) = walk.peek(&|| Ok(())).unwrap() {
+            walk.read(need).unwrap();
+        }
+        walk.examined
+    };
+    let one = examined(1);
+    assert!(one > 0, "the newest row was not counted");
+    assert_eq!(examined(10), 10 * one);
+    assert_eq!(examined(usize::MAX), segment::CHUNK_ROWS * one);
+    assert_eq!(all(&store).len(), 3000);
+}
+
+#[test]
+fn a_merge_reads_its_inputs_a_chunk_at_a_time() {
+    let dir = temp_dir("logs_chunks");
+    let store = open(&dir);
+    for _ in 0..2 {
+        let batch = (0..3000).map(|n| log(n + 1, "x")).collect();
+        store.append(batch, 1).unwrap();
+        store.flush().unwrap();
+        // Another Batch for the second segment.
+        store.append(vec![log(1, "y")], 1).unwrap();
+    }
+    segment::LARGEST_READ.set(0);
+    store.compact().unwrap();
+    assert_eq!(segment::LARGEST_READ.get(), segment::CHUNK_ROWS);
+    assert_eq!(all(&store).len(), 3001);
+}
+
+#[test]
+fn a_failed_sync_in_a_flush_or_a_merge_loses_no_record() {
+    let mut cuts = 0;
+    loop {
+        let dir = temp_dir(&format!("logs_cut_{cuts}"));
+        let store = open(&dir);
+        store.append(vec![log(1, "a"), log(0, "u")], 1).unwrap();
+        store.flush().unwrap();
+        store.append(vec![log(2, "b")], 1).unwrap();
+        fail_syncs(&store, cuts, 1);
+        let done = store.compact().is_ok();
+        drop(store);
+        let store = open(&dir);
+        let mut expected = bodies(&store);
+        expected.sort();
+        assert_eq!(expected, ["a", "b", "u"], "cut {cuts}");
+        store.append(vec![log(3, "c")], 1).unwrap();
+        let numbers: Vec<u64> = all(&store).iter().map(|row| row.1).collect();
+        assert_eq!(numbers, [4, 3, 2, 1], "cut {cuts}");
+        if done {
+            break;
+        }
+        cuts += 1;
+    }
+    assert!(cuts > 2);
+}
+
+#[test]
+fn old_receipts_are_forgotten() {
+    let dir = temp_dir("logs_receipts");
+    let store = open(&dir);
+    let kept = |store: &ParquetLogStore| {
+        let inner = store.inner.lock().unwrap();
+        inner.days["1970-01-01"].state.receipts.len()
+    };
+    store.append(vec![log(0, "a")], SECOND).unwrap();
+    store.flush().unwrap();
+    store.append(vec![log(0, "b")], 602 * SECOND).unwrap();
+    assert_eq!(kept(&store), 1);
+    store.compact().unwrap();
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(kept(&store), 1);
+}
+
+#[test]
+fn a_read_past_its_deadline_times_out_and_a_cancelled_one_stops() {
+    let dir = temp_dir("logs_deadline");
+    let store = open(&dir);
+    layered(&store);
+    let query = everything();
+    let count = LogCountQuery {
+        query: query.clone(),
+        by: vec![],
+    };
+    let checks = Cell::new(0);
+    let cancelled = || {
+        checks.set(checks.get() + 1);
+        checks.get() > 3
+    };
+    let page = read::scan(&store, &query, 10_000, None, &cancelled).unwrap();
+    assert!(page.records.is_empty() && page.next.is_none());
+    assert_eq!(checks.replace(0), 4);
+    assert!(read::count(&store, &count, &cancelled).unwrap().is_empty());
+    assert_eq!(checks.replace(0), 4);
+    let filters = read::count_filters(&store, &query, &cancelled).unwrap();
+    assert_eq!(filters, FilterCounts::default());
+    assert_eq!(checks.replace(0), 4);
+
+    store.inner.lock().unwrap().deadline = Duration::ZERO;
+    let scanned = store.scan(&query, 1, None);
+    assert!(matches!(scanned, Err(QueryError::TimedOut)));
+    assert!(matches!(store.count(&count), Err(QueryError::TimedOut)));
+    let filters = store.count_filters(&query);
+    assert!(matches!(filters, Err(QueryError::TimedOut)));
+}
+
+#[test]
+fn the_handle_is_a_log_store() {
+    let dir = temp_dir("logs_handle");
+    let store = Arc::new(open(&dir));
+    let handle = ParquetLogHandle::spawn(Arc::clone(&store), dir.0.clone(), || 0).unwrap();
+    wait(async {
+        LogStore::append(&handle, vec![log(1, "a")], 1)
+            .await
+            .unwrap();
+        let page = handle.scan(everything(), 10, None).await.unwrap();
+        assert_eq!(page.records, [log(1, "a")]);
+        let count = LogCountQuery {
+            query: everything(),
+            by: vec![],
+        };
+        assert_eq!(handle.count(count).await.unwrap()[0].count, 1);
+        let filters = handle.count_filters(everything()).await.unwrap();
+        assert_eq!(filters.services.total, 1);
+        assert_eq!(handle.stored_days().await.unwrap()[0].day, 0);
+    });
+}
+
+#[test]
+fn a_day_file_that_does_not_say_what_it_holds_is_refused() {
+    let dir = temp_dir("logs_no_through");
+    let store = open(&dir);
+    store.append(vec![log(DAY, "a")], 1).unwrap();
+    store.flush().unwrap();
+    drop(store);
+    let logs = dir.0.join("logs");
+    let segment = logs.join("1970-01-02.0.seg.parquet");
+    fs::copy(segment, logs.join("1970-01-02.parquet")).unwrap();
+    assert!(matches!(
+        ParquetLogStore::open(&dir.0),
+        Err(crate::Error::Corrupt(Signal::Logs, "footer metadata"))
+    ));
+}
+
+#[test]
+fn a_segment_that_claims_to_hold_others_is_refused() {
+    let dir = temp_dir("logs_through");
+    let store = open(&dir);
+    store.append(vec![log(DAY, "a")], 1).unwrap();
+    store.compact().unwrap();
+    drop(store);
+    let logs = dir.0.join("logs");
+    let segment = logs.join("1970-01-02.4.seg.parquet");
+    fs::rename(logs.join("1970-01-02.parquet"), &segment).unwrap();
+    assert!(matches!(
+        ParquetLogStore::open(&dir.0),
+        Err(crate::Error::Corrupt(Signal::Logs, "footer metadata"))
+    ));
+    assert!(segment.exists());
+}
+
+#[test]
+fn a_file_with_other_columns_fails_the_query() {
+    let dir = temp_dir("logs_schema");
+    let store = open(&dir);
+    store.append(vec![log(DAY, "a")], 1).unwrap();
+    store.flush().unwrap();
+    let schema = "message logs { REQUIRED INT32 time; REQUIRED INT32 seq; }";
+    let schema = parquet::schema::parser::parse_message_type(schema).unwrap();
+    let path = dir.0.join("logs/1970-01-02.0.seg.parquet");
+    assert!(path.exists());
+    let file = fs::File::create(&path).unwrap();
+    parquet::file::writer::SerializedFileWriter::new(file, schema.into(), Arc::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    assert!(store.scan(&everything(), 10, None).is_err());
+}
+
+#[test]
+fn a_page_inside_many_equal_times_skips_the_groups_before_it() {
+    let dir = temp_dir("logs_equal_times");
+    let store = open(&dir);
+    store.inner.lock().unwrap().group_rows = 100;
+    let batch = (0..1000).map(|_| log(DAY, "x")).collect();
+    store.append(batch, 1).unwrap();
+    store.flush().unwrap();
+    let examined = |sequence| {
+        let columns = segment::ALL_COLUMNS;
+        let top = (DAY, sequence);
+        let mut walk = read::Walk::new(&store, &everything(), columns, 0, top).unwrap();
+        while let Some(read::Next::Unread(_)) = walk.peek(&|| Ok(())).unwrap() {
+            walk.read(1).unwrap();
+        }
+        assert_eq!(walk.pop().unwrap().sequence, sequence);
+        walk.examined
+    };
+    assert_eq!(examined(100), examined(1000));
+}
+
+#[test]
+fn a_text_filter_does_not_read_other_bodies() {
+    let dir = temp_dir("logs_other_bodies");
+    let store = open(&dir);
+    let mut record = log(DAY, "");
+    record.body = Some(AnyValue::Bytes(vec![7; 100_000]));
+    store.append(vec![record], 1).unwrap();
+    store.flush().unwrap();
+    let columns = segment::Columns {
+        body: true,
+        attributes: false,
+        rest: false,
+    };
+    let top = (DAY, u64::MAX);
+    let mut walk = read::Walk::new(&store, &everything(), columns, 0, top).unwrap();
+    while let Some(read::Next::Unread(_)) = walk.peek(&|| Ok(())).unwrap() {
+        walk.read(1).unwrap();
+    }
+    assert!(walk.pop().is_some());
+    assert!(walk.examined < 10_000);
+}
+
+#[test]
+fn receipts_expire_in_any_order_of_the_files() {
+    let dir = temp_dir("logs_receipt_order");
+    let store = open(&dir);
+    for received in [DAY, DAY + 1800 * SECOND] {
+        store.append(vec![log(0, "x")], received).unwrap();
+        store.flush().unwrap();
+    }
+    let old = dir.0.join("logs/1970-01-02.0.seg.parquet");
+    let new = dir.0.join("logs/1970-01-02.1.seg.parquet");
+    for files in [[&old, &new], [&new, &old]] {
+        let mut state = State::default();
+        for file in files {
+            Logs::load(&mut state, file).unwrap();
+        }
+        assert_eq!(state.receipts.len(), 1);
+    }
+}

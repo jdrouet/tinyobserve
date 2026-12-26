@@ -9,6 +9,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use parquet::file::reader::{FileReader, SerializedFileReader};
 use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
@@ -18,7 +19,7 @@ use tinyobserve_telemetry::{
 
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, NANOS_PER_DAY, ParquetStore, query_error};
+use crate::{Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
 use codec::{Record, Row, Series};
 use read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use segment::SegmentWriter;
@@ -31,6 +32,19 @@ pub type ParquetMetricHandle = ParquetHandle<Metrics>;
 
 #[derive(Clone, Default)]
 pub struct Metrics;
+
+pub struct Limits {
+    /// Most points one aggregation reads.
+    pub(crate) max_rows: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_rows: read::MAX_ROWS,
+        }
+    }
+}
 
 /// The Series, rows and Batch keys of the current WAL.
 #[derive(Default)]
@@ -57,9 +71,13 @@ impl Kind for Metrics {
     /// Keys of every stored Batch part.
     type State = HashSet<u64>;
     type Footer = Vec<u64>;
+    type Limits = Limits;
 
     fn load(keys: &mut HashSet<u64>, path: &Path) -> Result<Option<u64>, Error> {
-        let (stored, through) = segment::keys_and_through(path)?;
+        let file = File::open(path)?;
+        let reader = SerializedFileReader::new(file.try_clone()?)?;
+        let (stored, through) =
+            footer::keys_and_through(reader.metadata(), &file, Signal::Metrics)?;
         keys.extend(stored);
         Ok(through)
     }

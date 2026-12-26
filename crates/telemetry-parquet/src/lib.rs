@@ -3,23 +3,28 @@
 //! segments numbered up to its `through`.
 
 mod compact;
+mod footer;
 mod kind;
+mod logs;
 mod metrics;
 mod store;
 #[cfg(test)]
 mod tests;
 mod wal;
+mod wire;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tinyobserve_telemetry::{QueryError, Signal, StoredDay, day_name};
 
 use kind::{Day, Inner, Kind};
 
+pub use logs::{ParquetLogHandle, ParquetLogStore};
 pub use metrics::{ParquetMetricHandle, ParquetMetricStore};
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
@@ -33,6 +38,29 @@ const ALL_DAYS: &str = ":";
 
 /// Runs before each sync and removal of a write, so that a test can fail it.
 type Fault = fn() -> std::io::Result<()>;
+
+/// `range` as inclusive bounds, `None` when no time a `SQLite` day file can hold lies in it.
+fn window(range: Range<u64>) -> Option<(u64, u64)> {
+    let end = range.end.min(i64::MAX as u64 + 1);
+    (range.start < end).then(|| (range.start, end - 1))
+}
+
+/// Says whether a read has to stop.
+type Check<'a> = &'a dyn Fn() -> Result<(), Error>;
+
+/// Fails once the caller is gone, or `limit` from now.
+fn watch(limit: Duration, cancelled: &dyn Fn() -> bool) -> impl Fn() -> Result<(), Error> {
+    let end = Instant::now() + limit;
+    move || {
+        if cancelled() {
+            Err(Error::Cancelled)
+        } else if Instant::now() >= end {
+            Err(QueryError::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
+}
 
 /// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
@@ -168,6 +196,11 @@ impl<K: Kind> ParquetStore<K> {
             if let Some((day, segment)) = parquet_file(name) {
                 let state = days.entry(day.to_string()).or_default();
                 let through = K::load(&mut state.state, &path).inspect_err(unreadable(&path))?;
+                // It says which segments to delete, so a day file has one and a segment none.
+                if segment.is_some() == through.is_some() {
+                    return Err(Error::Corrupt(K::SIGNAL, "footer metadata"))
+                        .inspect_err(unreadable(&path));
+                }
                 state.through = state.through.max(through);
                 if let Some(n) = segment.or(through) {
                     state.next = state.next.max(n + 1);
@@ -221,7 +254,7 @@ impl<K: Kind> ParquetStore<K> {
                 compact_page_rows: K::COMPACT_PAGE_ROWS,
                 group_rows: K::GROUP_ROWS,
                 group_bytes: K::GROUP_BYTES,
-                max_rows: metrics::read::MAX_ROWS,
+                limits: K::Limits::default(),
                 flushes: 0,
                 deadline: DEADLINE,
                 failed: false,

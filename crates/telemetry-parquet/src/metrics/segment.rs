@@ -8,18 +8,19 @@ use std::sync::Arc;
 
 use parquet::basic::{Compression, Encoding, ZstdLevel};
 use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int32Type, Int64Type};
-use parquet::file::metadata::{KeyValue, ParquetMetaData};
+use parquet::file::metadata::ParquetMetaData;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
-use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 use parquet::schema::types::ColumnPath;
 use prost::bytes::{Buf, Bytes};
 use prost::{Message, decode_length_delimiter};
+use tinyobserve_telemetry::Signal;
 
-use super::codec::{BoundsList, Catalogue, Keys, Row, Series, SeriesName, Value};
+use super::codec::{BoundsList, Catalogue, Row, Series, SeriesName, Value};
 use super::corrupt;
 use crate::Error;
+use crate::footer::{self, BATCH_KEYS_KEY};
 
 const SCHEMA: &str = "message points {
     REQUIRED INT64 series;
@@ -34,9 +35,6 @@ const SCHEMA: &str = "message points {
 
 pub(crate) const SERIES_KEY: &str = "tinyobserve.series";
 pub(crate) const BOUNDS_KEY: &str = "tinyobserve.bounds";
-const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
-/// The highest segment number a compacted day holds.
-const THROUGH_KEY: &str = "tinyobserve.through";
 /// Cuts the pages of blobs early, as a short range decompresses whole pages. Those of numbers
 /// stay below it: every page adds to the index that each query loads.
 const PAGE_BYTES: usize = 64 * 1024;
@@ -232,53 +230,13 @@ impl SegmentWriter {
         if !self.columns.series.is_empty() {
             self.write_row_group()?;
         }
-        let keys = Keys {
-            keys: keys.to_vec(),
-        };
-        for (name, blob) in [
+        let blobs = [
             (SERIES_KEY, self.catalogue.encode_to_vec()),
             (BOUNDS_KEY, self.bounds.encode_to_vec()),
-            (BATCH_KEYS_KEY, keys.encode_to_vec()),
-        ] {
-            let location = format!("{}:{}", self.file.bytes_written(), blob.len());
-            self.file.write_all(&blob)?;
-            self.file
-                .append_key_value_metadata(KeyValue::new(name.to_string(), location));
-        }
-        if let Some(through) = through {
-            self.file.append_key_value_metadata(KeyValue::new(
-                THROUGH_KEY.to_string(),
-                through.to_string(),
-            ));
-        }
-        Ok(self.file.into_inner()?)
+            (BATCH_KEYS_KEY, footer::keys(keys.to_vec())),
+        ];
+        footer::finish(self.file, blobs, through)
     }
-}
-
-fn footer_entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str> {
-    let entries = metadata.file_metadata().key_value_metadata()?;
-    entries
-        .iter()
-        .find(|entry| entry.key == name)?
-        .value
-        .as_deref()
-}
-
-/// The blob that the footer entry `name` points to, decoded.
-pub(crate) fn embedded<M: Message + Default>(
-    metadata: &ParquetMetaData,
-    file: &File,
-    name: &str,
-) -> Result<M, Error> {
-    Ok(M::decode(blob(metadata, file, name)?)?)
-}
-
-fn blob(metadata: &ParquetMetaData, file: &File, name: &str) -> Result<Bytes, Error> {
-    let (offset, length) = footer_entry(metadata, name)
-        .and_then(|location| location.split_once(':'))
-        .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
-        .ok_or(corrupt("footer metadata"))?;
-    Ok(file.get_bytes(offset, length)?)
 }
 
 /// The Series called `name`, or all of them, one at a time so a reader keeps only what it needs.
@@ -288,7 +246,7 @@ pub(crate) fn for_each_series(
     name: Option<&str>,
     mut visit: impl FnMut(Series) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut rest = blob(metadata, file, SERIES_KEY)?;
+    let mut rest = footer::blob(metadata, file, SERIES_KEY, Signal::Metrics)?;
     while !rest.is_empty() {
         // Every entry is field 1 of `Catalogue`, length-delimited.
         if rest.get_u8() != 0x0a {
@@ -309,18 +267,6 @@ pub(crate) fn for_each_series(
     Ok(())
 }
 
-/// The Batch keys of a file, and for a compacted day its `through`.
-pub(crate) fn keys_and_through(path: &Path) -> Result<(Vec<u64>, Option<u64>), Error> {
-    let file = File::open(path)?;
-    let reader = SerializedFileReader::new(file.try_clone()?)?;
-    let metadata = reader.metadata();
-    let through = footer_entry(metadata, THROUGH_KEY)
-        .map(|n| n.parse().map_err(|_| corrupt("footer metadata")))
-        .transpose()?;
-    let keys = embedded::<Keys>(metadata, &file, BATCH_KEYS_KEY)?.keys;
-    Ok((keys, through))
-}
-
 #[cfg(test)]
 pub(crate) mod test_reader {
     use parquet::column::reader::get_typed_column_reader;
@@ -328,6 +274,8 @@ pub(crate) mod test_reader {
     use parquet::file::reader::RowGroupReader;
 
     use super::*;
+    use crate::footer::embedded;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
 
     fn column<T: DataType>(group: &dyn RowGroupReader, index: usize) -> Vec<Option<T::T>> {
         let rows = usize::try_from(group.metadata().num_rows()).unwrap();
@@ -360,10 +308,10 @@ pub(crate) mod test_reader {
         let file = File::open(path).unwrap();
         let reader = SerializedFileReader::new(file.try_clone().unwrap()).unwrap();
         let metadata = reader.metadata();
-        let series = embedded::<Catalogue>(metadata, &file, SERIES_KEY)
+        let series = embedded::<Catalogue>(metadata, &file, SERIES_KEY, Signal::Metrics)
             .unwrap()
             .series;
-        let bounds = embedded::<BoundsList>(metadata, &file, BOUNDS_KEY)
+        let bounds = embedded::<BoundsList>(metadata, &file, BOUNDS_KEY, Signal::Metrics)
             .unwrap()
             .bounds;
         let mut rows = Vec::new();

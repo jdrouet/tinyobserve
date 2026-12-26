@@ -13,6 +13,8 @@ use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteLogStore};
 
 #[cfg(all(test, feature = "parquet"))]
 mod differential;
+#[cfg(all(test, feature = "parquet"))]
+mod differential_logs;
 #[cfg(feature = "parquet")]
 mod replay;
 #[cfg(feature = "parquet")]

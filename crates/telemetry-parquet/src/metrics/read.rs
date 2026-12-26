@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parquet::column::reader::{ColumnReaderImpl, get_typed_column_reader};
 use parquet::data_type::{ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
@@ -19,10 +19,11 @@ use tinyobserve_telemetry::{
     day_name,
 };
 
-use super::codec::{self, BoundsList, KeyValueList, Row, Series, Value, WireAnyValue};
+use super::codec::{self, BoundsList, Row, Series, Value};
 use super::corrupt;
 use super::segment::{self, BOUNDS_KEY};
-use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
+use crate::wire::{KeyValueList, WireAnyValue, any_from_wire, decode_attributes};
+use crate::{Check, Error, NANOS_PER_DAY, ParquetMetricStore, footer, watch, window};
 
 pub(crate) const MAX_ROWS: usize = 2_000_000;
 const BASELINE_DAYS: u64 = 1;
@@ -32,29 +33,6 @@ const TIME_COLUMN: usize = 1;
 const CHUNK_ROWS: usize = 512;
 /// Rows decoded first when reading backwards: a baseline is most often the last row.
 const FIRST_BACKWARD_ROWS: usize = 8;
-
-/// `range` as inclusive bounds, `None` when no time a `SQLite` day file can hold lies in it.
-fn window(range: Range<u64>) -> Option<(u64, u64)> {
-    let end = range.end.min(i64::MAX as u64 + 1);
-    (range.start < end).then(|| (range.start, end - 1))
-}
-
-/// Says whether a read has to stop.
-pub(crate) type Check<'a> = &'a dyn Fn() -> Result<(), Error>;
-
-/// Fails once the caller is gone, or `limit` from now.
-fn watch(limit: Duration, cancelled: &dyn Fn() -> bool) -> impl Fn() -> Result<(), Error> {
-    let end = Instant::now() + limit;
-    move || {
-        if cancelled() {
-            Err(Error::Cancelled)
-        } else if Instant::now() >= end {
-            Err(QueryError::TimedOut.into())
-        } else {
-            Ok(())
-        }
-    }
-}
 
 /// What one day held when the query started.
 struct DayData {
@@ -253,7 +231,8 @@ impl SegmentFile {
         })?;
         entries.sort_by_key(|entry| entry.id);
         entries.shrink_to_fit();
-        let bounds = segment::embedded::<BoundsList>(metadata, &file, BOUNDS_KEY)?.bounds;
+        let bounds =
+            footer::embedded::<BoundsList>(metadata, &file, BOUNDS_KEY, Signal::Metrics)?.bounds;
         Ok(Self {
             reader,
             entries,
@@ -633,7 +612,7 @@ fn aggregated(
             .inner
             .lock()
             .map_err(|_| Error::Refused(Signal::Metrics))?;
-        (inner.max_rows, inner.deadline)
+        (inner.limits.max_rows, inner.deadline)
     };
     let check = watch(deadline, cancelled);
     let first_day = start / NANOS_PER_DAY;
@@ -671,8 +650,8 @@ fn aggregated(
                 continue;
             }
             let kind = codec::metric_kind(series)?;
-            let resource = codec::decode_attributes(&series.resource)?;
-            let attributes = codec::decode_attributes(&series.attributes)?;
+            let resource = decode_attributes(&series.resource)?;
+            let attributes = decode_attributes(&series.attributes)?;
             if aggregator.series(unsigned, kind, &resource, &attributes)? {
                 kinds.insert(unsigned, kind);
                 ids.push(id);
@@ -881,7 +860,7 @@ impl Counts {
                 .map(|(encoded, series)| {
                     let value = WireAnyValue::decode(encoded.as_slice())?;
                     Ok(TagValue {
-                        value: codec::any_from_wire(value),
+                        value: any_from_wire(value),
                         series,
                     })
                 })

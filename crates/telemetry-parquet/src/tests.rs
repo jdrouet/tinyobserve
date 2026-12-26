@@ -24,7 +24,7 @@ use crate::metrics::segment::test_reader;
 use std::sync::Arc;
 use tinyobserve_telemetry::{MetricQuery, Point};
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -32,7 +32,7 @@ impl Drop for TempDir {
     }
 }
 
-fn temp_dir(name: &str) -> TempDir {
+pub(crate) fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("tinyobserve-pq-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -137,14 +137,10 @@ fn keys_of_a_day_file_are_loaded() {
     let dir = temp_dir("day_file");
     let store = open(&dir);
     store.append(vec![gauge(1, 1)]).unwrap();
-    store.flush().unwrap();
+    store.compact().unwrap();
     drop(store);
-    let metrics = dir.0.join("metrics");
-    fs::rename(
-        metrics.join("1970-01-01.0.seg.parquet"),
-        metrics.join("1970-01-01.parquet"),
-    )
-    .unwrap();
+    assert!(dir.0.join("metrics/1970-01-01.parquet").exists());
+    assert!(!dir.0.join("metrics/1970-01-01.0.seg.parquet").exists());
     let store = open(&dir);
     store.append(vec![gauge(1, 1)]).unwrap();
     assert!(buffered(&store).is_empty());
@@ -620,9 +616,9 @@ fn filters_group_and_cap_rows() {
     q.attributes = vec![("host".into(), AnyValue::String("a".into()))];
     assert_eq!(groups(&q), [(host("a"), Some(3.0))]);
 
-    store.inner.lock().unwrap().max_rows = 2;
+    store.inner.lock().unwrap().limits.max_rows = 2;
     assert_eq!(groups(&q).len(), 1, "two matching rows are within the cap");
-    store.inner.lock().unwrap().max_rows = 1;
+    store.inner.lock().unwrap().limits.max_rows = 1;
     assert!(matches!(
         store.aggregate(&q),
         Err(QueryError::InvalidQuery(message)) if message.starts_with("query reads too many")
@@ -994,7 +990,7 @@ thread_local! {
     static FAILING_SYNCS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
-fn fail_syncs(store: &ParquetMetricStore, after: u32, times: u32) {
+pub(crate) fn fail_syncs<K: Kind>(store: &ParquetStore<K>, after: u32, times: u32) {
     FAILING_SYNCS.set((after, times));
     store.inner.lock().unwrap().fault = || match FAILING_SYNCS.get() {
         (0, 0) => Ok(()),
@@ -1148,7 +1144,7 @@ fn a_cancelled_read_stops_at_its_next_check() {
     }
 }
 
-fn wait<T>(future: impl Future<Output = T>) -> T {
+pub(crate) fn wait<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
