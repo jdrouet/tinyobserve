@@ -1,31 +1,29 @@
 //! Merges `D.parquet` and the segments of a day into a new `D.parquet`.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::codec::{self, Series};
-use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
-use crate::segment::SegmentWriter;
-use crate::{Error, Fault, ParquetMetricStore, sync_dir};
+use crate::kind::Kind;
+use crate::{Error, Fault, ParquetStore, sync_dir};
 
 /// What the merge of one day needs, copied from the store so that it runs unlocked.
-struct Merge {
+struct Merge<K: Kind> {
     day: String,
     dir: PathBuf,
     /// The live files of the day in arrival order.
     inputs: Vec<(Option<u64>, PathBuf)>,
     /// The highest segment among them.
     through: u64,
-    /// Every key of the day. Those of rows outside the inputs are durable elsewhere.
-    keys: Vec<u64>,
+    /// Covers every row of the day. Those outside the inputs are durable elsewhere.
+    footer: K::Footer,
     page_rows: usize,
     group_rows: usize,
     group_bytes: usize,
     fault: Fault,
 }
 
-impl ParquetMetricStore {
+impl<K: Kind> ParquetStore<K> {
     /// The caller holds `merging`, so no other call removes the files of a `Merge`.
     pub(crate) fn merge_days(&self, at_least: usize, before: &str) -> Result<usize, Error> {
         let merges = self.merges(at_least, before)?;
@@ -58,10 +56,10 @@ impl ParquetMetricStore {
         first.map(|()| merges.len())
     }
 
-    fn merges(&self, at_least: usize, before: &str) -> Result<Vec<Merge>, Error> {
-        let inner = self.inner.lock().map_err(|_| Error::Refused)?;
+    fn merges(&self, at_least: usize, before: &str) -> Result<Vec<Merge<K>>, Error> {
+        let inner = self.inner.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         if inner.failed {
-            return Err(Error::Refused);
+            return Err(Error::Refused(K::SIGNAL));
         }
         let mut days: BTreeMap<String, Vec<(Option<u64>, PathBuf)>> = BTreeMap::new();
         // Every day name sorts between these bounds.
@@ -75,17 +73,13 @@ impl ParquetMetricStore {
             }
             // The last input is the highest segment.
             let through = inputs.last()?.0?;
-            let keys = inner
-                .days
-                .get(&day)
-                .map(|state| state.keys.iter().copied().collect())
-                .unwrap_or_default();
+            let footer = K::footer(inner.days.get(&day).map(|state| &state.state));
             Some(Merge {
                 day,
                 dir: inner.dir.clone(),
                 inputs,
                 through,
-                keys,
+                footer,
                 page_rows: inner.compact_page_rows,
                 group_rows: inner.group_rows,
                 group_bytes: inner.group_bytes,
@@ -96,10 +90,10 @@ impl ParquetMetricStore {
     }
 
     /// Puts the written file in place of its inputs.
-    fn commit(&self, merge: &Merge, tmp: &Path, path: &Path) -> Result<(), Error> {
-        let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
+    fn commit(&self, merge: &Merge<K>, tmp: &Path, path: &Path) -> Result<(), Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         if inner.failed {
-            return Err(Error::Refused);
+            return Err(Error::Refused(K::SIGNAL));
         }
         fs::rename(tmp, path)?;
         // Committed: a failure from here on leaves the store refusing writes.
@@ -125,32 +119,17 @@ impl ParquetMetricStore {
     }
 }
 
-impl Merge {
+impl<K: Kind> Merge<K> {
     fn write(&self, tmp: &Path) -> Result<(), Error> {
-        let mut shared = SharedSeries::new();
-        let mut files = self
-            .inputs
-            .iter()
-            .map(|(_, path)| SegmentFile::open(File::open(path)?, None, &mut shared))
-            .collect::<Result<Vec<_>, Error>>()?;
-        // The order of the rows in every input, so their readers only move forward.
-        let mut ordered: Vec<&Series> = shared.values().collect();
-        ordered.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
-        let mut writer =
-            SegmentWriter::create(tmp, self.page_rows, self.group_rows, self.group_bytes)?;
-        let order = Order::Forward {
-            start: 0,
-            last: u64::MAX,
-        };
-        for series in ordered {
-            let kind = codec::metric_kind(series)?;
-            let cursors = file_cursors(&mut files, series.id, kind)?;
-            merge(cursors, order, &|| Ok(()), |row| {
-                writer.push(series, row)?;
-                Ok(true)
-            })?;
-        }
-        let file = writer.finish(&self.keys, Some(self.through))?;
+        let file = K::merge(
+            &self.inputs,
+            &self.footer,
+            self.through,
+            tmp,
+            self.page_rows,
+            self.group_rows,
+            self.group_bytes,
+        )?;
         (self.fault)()?;
         file.sync_all()?;
         Ok(())

@@ -15,16 +15,16 @@ use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     Aggregator, DEFAULT_METRIC_LIMITS, MAX_TAG_VALUES, MetricKind, MetricName, MetricNameKind,
-    MetricQuery, MetricResult, MetricTags, Point, QueryError, Tag, TagKind, TagValue, day_name,
+    MetricQuery, MetricResult, MetricTags, Point, QueryError, Signal, Tag, TagKind, TagValue,
+    day_name,
 };
 
-use crate::codec::{self, BoundsList, KeyValueList, Row, Series, Value, WireAnyValue};
-use crate::segment::{self, BOUNDS_KEY};
+use super::codec::{self, BoundsList, KeyValueList, Row, Series, Value, WireAnyValue};
+use super::corrupt;
+use super::segment::{self, BOUNDS_KEY};
 use crate::{Error, NANOS_PER_DAY, ParquetMetricStore};
 
 pub(crate) const MAX_ROWS: usize = 2_000_000;
-/// The statement deadline of the `SQLite` adapter, here for a whole read.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
 const BASELINE_DAYS: u64 = 1;
 const TIME_COLUMN: usize = 1;
 /// Rows decoded at once. It keeps every buffer of rows under 128 KiB, above which musl maps and
@@ -104,7 +104,10 @@ fn snapshot(
         });
     };
     {
-        let inner = store.inner.lock().map_err(|_| Error::Refused)?;
+        let inner = store
+            .inner
+            .lock()
+            .map_err(|_| Error::Refused(Signal::Metrics))?;
         for (day, _, path) in inner.parquet_files(&first, &last)? {
             entry(&mut days, &day);
             if let Some(data) = days.get_mut(&day) {
@@ -116,7 +119,7 @@ fn snapshot(
             let Some(data) = days.get_mut(day) else {
                 continue;
             };
-            for series in state.series.values() {
+            for series in state.buffer.series.values() {
                 if name.is_none_or(|name| series.name == name) {
                     data.buffer.insert(series.id, (series.clone(), Vec::new()));
                 }
@@ -124,7 +127,7 @@ fn snapshot(
             let Some((start, last)) = rows else {
                 continue;
             };
-            for row in &state.rows {
+            for row in &state.buffer.rows {
                 if (start..=last).contains(&row.time)
                     && let Some((_, rows)) = data.buffer.get_mut(&row.series)
                 {
@@ -171,11 +174,11 @@ fn read_column<T: DataType>(
         *slot = Some((get_typed_column_reader::<T>(reader), 0));
     }
     let Some((reader, at)) = slot else {
-        return Err(Error::Corrupt("missing column reader"));
+        return Err(corrupt("missing column reader"));
     };
     let skipped = reader.skip_records(from - *at)?;
     if skipped != from - *at {
-        return Err(Error::Corrupt("column shorter than its row group"));
+        return Err(corrupt("column shorter than its row group"));
     }
     let nullable = file
         .metadata()
@@ -190,7 +193,7 @@ fn read_column<T: DataType>(
         let levels = nullable.then_some(&mut levels);
         let (records, ..) = reader.read_records(len - read, levels, None, &mut values)?;
         if records == 0 {
-            return Err(Error::Corrupt("column shorter than its row group"));
+            return Err(corrupt("column shorter than its row group"));
         }
         read += records;
     }
@@ -237,7 +240,7 @@ impl SegmentFile {
         let options = ReadOptionsBuilder::new().with_page_index().build();
         let reader = SerializedFileReader::new_with_options(file.try_clone()?, options)?;
         let metadata = reader.metadata();
-        let narrow = |n: u64| u32::try_from(n).map_err(|_| Error::Corrupt("row number"));
+        let narrow = |n: u64| u32::try_from(n).map_err(|_| corrupt("row number"));
         let mut entries = Vec::new();
         segment::for_each_series(metadata, &file, name, |found| {
             entries.push(Entry {
@@ -277,8 +280,7 @@ impl SegmentFile {
         let mut pieces = VecDeque::new();
         let mut base = 0;
         for (group, metadata) in self.reader.metadata().row_groups().iter().enumerate() {
-            let rows =
-                usize::try_from(metadata.num_rows()).map_err(|_| Error::Corrupt("row number"))?;
+            let rows = usize::try_from(metadata.num_rows()).map_err(|_| corrupt("row number"))?;
             let (from, to) = (first.max(base), end.min(base + rows));
             if from < to {
                 pieces.push_back(Piece {
@@ -293,7 +295,7 @@ impl SegmentFile {
 
     /// The rows of the time page that holds `row`, with the page's least and greatest time.
     fn time_page(&self, group: usize, row: usize) -> Result<(Range<usize>, i64, i64), Error> {
-        let missing = || Error::Corrupt("page index");
+        let missing = || corrupt("page index");
         let metadata = self.reader.metadata();
         let index = metadata.page_index_for_row_group(group);
         let pages = index
@@ -331,7 +333,7 @@ impl SegmentFile {
         let len = rows.len();
         read_column(&mut columns.time, file, group, TIME_COLUMN, rows.start, len)?
             .into_iter()
-            .map(|time| Ok(time.ok_or(Error::Corrupt("null time"))?.cast_unsigned()))
+            .map(|time| Ok(time.ok_or(corrupt("null time"))?.cast_unsigned()))
             .collect()
     }
 
@@ -379,7 +381,7 @@ impl SegmentFile {
             .map(
                 |((((&time, start), flags), bounds), ((int, double), blob))| {
                     let (Some(start), Some(flags)) = (start, flags) else {
-                        return Err(Error::Corrupt("null column"));
+                        return Err(corrupt("null column"));
                     };
                     let bounds = bounds
                         .map(|b| {
@@ -387,7 +389,7 @@ impl SegmentFile {
                                 .ok()
                                 .and_then(|b| self.bounds.get(b))
                                 .cloned()
-                                .ok_or(Error::Corrupt("bounds id"))
+                                .ok_or(corrupt("bounds id"))
                         })
                         .transpose()?;
                     Ok(Row {
@@ -627,7 +629,10 @@ fn aggregated(
         return Ok(aggregator.finish());
     };
     let (max_rows, deadline) = {
-        let inner = store.inner.lock().map_err(|_| Error::Refused)?;
+        let inner = store
+            .inner
+            .lock()
+            .map_err(|_| Error::Refused(Signal::Metrics))?;
         (inner.max_rows, inner.deadline)
     };
     let check = watch(deadline, cancelled);
@@ -792,7 +797,7 @@ fn named(
                 (2, false) => MetricNameKind::UpDownCounter,
                 (3, _) => MetricNameKind::Histogram,
                 (4, _) => MetricNameKind::Summary,
-                _ => return Err(Error::Corrupt("kind")),
+                _ => return Err(corrupt("kind")),
             };
             Ok(MetricName {
                 name,
@@ -805,7 +810,11 @@ fn named(
 }
 
 fn deadline(store: &ParquetMetricStore) -> Result<Duration, Error> {
-    Ok(store.inner.lock().map_err(|_| Error::Refused)?.deadline)
+    Ok(store
+        .inner
+        .lock()
+        .map_err(|_| Error::Refused(Signal::Metrics))?
+        .deadline)
 }
 
 /// Series of the metric per tag value, as the `SQLite` adapter counts and orders them.

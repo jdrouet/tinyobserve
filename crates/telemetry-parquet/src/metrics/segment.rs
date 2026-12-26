@@ -17,8 +17,9 @@ use parquet::schema::types::ColumnPath;
 use prost::bytes::{Buf, Bytes};
 use prost::{Message, decode_length_delimiter};
 
+use super::codec::{BoundsList, Catalogue, Keys, Row, Series, SeriesName, Value};
+use super::corrupt;
 use crate::Error;
-use crate::codec::{BoundsList, Catalogue, Keys, Row, Series, SeriesName, Value};
 
 const SCHEMA: &str = "message points {
     REQUIRED INT64 series;
@@ -149,7 +150,7 @@ impl SegmentWriter {
                 Some(&id) => id,
                 None => {
                     let id = i32::try_from(self.bounds.bounds.len())
-                        .map_err(|_| Error::Corrupt("too many histogram bounds"))?;
+                        .map_err(|_| corrupt("too many histogram bounds"))?;
                     self.bounds.bounds.push(blob.clone());
                     self.bounds_ids.insert(blob, id);
                     id
@@ -161,7 +162,7 @@ impl SegmentWriter {
             Some(Value::Int(v)) => int = Some(v),
             Some(Value::Double(v)) => double = Some(v),
             Some(Value::Blob(v)) => blob = Some(ByteArray::from(v)),
-            None => return Err(Error::Corrupt("row without a value")),
+            None => return Err(corrupt("row without a value")),
         }
         self.bytes += ROW_BYTES + blob.as_ref().map_or(0, ByteArray::len);
         let columns = &mut self.columns;
@@ -276,7 +277,7 @@ fn blob(metadata: &ParquetMetaData, file: &File, name: &str) -> Result<Bytes, Er
     let (offset, length) = footer_entry(metadata, name)
         .and_then(|location| location.split_once(':'))
         .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
-        .ok_or(Error::Corrupt("footer metadata"))?;
+        .ok_or(corrupt("footer metadata"))?;
     Ok(file.get_bytes(offset, length)?)
 }
 
@@ -291,11 +292,11 @@ pub(crate) fn for_each_series(
     while !rest.is_empty() {
         // Every entry is field 1 of `Catalogue`, length-delimited.
         if rest.get_u8() != 0x0a {
-            return Err(Error::Corrupt("series catalogue"));
+            return Err(corrupt("series catalogue"));
         }
         let length = decode_length_delimiter(&mut rest)?;
         if length > rest.len() {
-            return Err(Error::Corrupt("series catalogue"));
+            return Err(corrupt("series catalogue"));
         }
         let entry = rest.split_to(length);
         if let Some(name) = name
@@ -314,7 +315,7 @@ pub(crate) fn keys_and_through(path: &Path) -> Result<(Vec<u64>, Option<u64>), E
     let reader = SerializedFileReader::new(file.try_clone()?)?;
     let metadata = reader.metadata();
     let through = footer_entry(metadata, THROUGH_KEY)
-        .map(|n| n.parse().map_err(|_| Error::Corrupt("footer metadata")))
+        .map(|n| n.parse().map_err(|_| corrupt("footer metadata")))
         .transpose()?;
     let keys = embedded::<Keys>(metadata, &file, BATCH_KEYS_KEY)?.keys;
     Ok((keys, through))

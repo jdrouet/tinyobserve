@@ -4,10 +4,11 @@ use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     self as telemetry, AnyValue, KeyValue, MetricKind, Number, Point, PointValue, QueryError,
-    Temporality, day_name,
+    Temporality,
 };
 
-use crate::Error;
+use super::corrupt;
+use crate::{Error, FNV_OFFSET, fnv};
 
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct WireKeyValue {
@@ -92,8 +93,8 @@ pub(crate) struct ValueAtQuantile {
 }
 
 /// A catalogue entry. `first_row` and `rows` are only set in a segment.
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct Series {
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct Series {
     #[prost(int64, tag = "1")]
     pub id: i64,
     #[prost(string, tag = "2")]
@@ -125,7 +126,7 @@ pub(crate) struct SeriesName {
 
 /// One Point as stored: histogram bounds are kept apart from the value blob.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Row {
+pub struct Row {
     #[prost(int64, tag = "1")]
     pub series: i64,
     #[prost(uint64, tag = "2")]
@@ -141,7 +142,7 @@ pub(crate) struct Row {
 }
 
 #[derive(Clone, PartialEq, prost::Oneof)]
-pub(crate) enum Value {
+pub enum Value {
     #[prost(int64, tag = "6")]
     Int(i64),
     #[prost(double, tag = "7")]
@@ -152,7 +153,7 @@ pub(crate) enum Value {
 
 /// One WAL record: a Batch's part for one day, and the Series the WAL has not defined yet.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Record {
+pub struct Record {
     #[prost(fixed64, tag = "1")]
     pub key: u64,
     #[prost(message, repeated, tag = "2")]
@@ -177,21 +178,6 @@ pub(crate) struct BoundsList {
 pub(crate) struct Keys {
     #[prost(fixed64, repeated, tag = "1")]
     pub keys: Vec<u64>,
-}
-
-/// The day whose name is `name`.
-pub(crate) fn day_index(name: &str) -> Option<u64> {
-    let mut parts = name.splitn(3, '-').map(|part| part.parse::<u64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // The inverse of `day_name`, with the year starting in March.
-    let year = year - u64::from(month <= 2);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year % 400 * 365 + year % 400 / 4 - year % 400 / 100 + day_of_year;
-    let index = (year / 400 * 146_097 + day_of_era).checked_sub(719_468)?;
-    (day_name(index) == name).then_some(index)
 }
 
 fn any_to_wire(value: &AnyValue) -> WireAnyValue {
@@ -270,18 +256,6 @@ fn series_id(point: &Point, resource: &[u8], attributes: &[u8]) -> i64 {
         hash = fnv(hash, field);
     }
     hash.cast_signed()
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-fn fnv(hash: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(hash, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-pub(crate) fn hash(bytes: &[u8]) -> u64 {
-    fnv(FNV_OFFSET, bytes)
 }
 
 fn number(number: Number) -> Value {
@@ -397,7 +371,7 @@ pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
         0 => Temporality::Unspecified,
         1 => Temporality::Delta,
         2 => Temporality::Cumulative,
-        _ => return Err(Error::Corrupt("temporality")),
+        _ => return Err(corrupt("temporality")),
     };
     Ok(match series.kind {
         1 => MetricKind::Gauge,
@@ -407,7 +381,7 @@ pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
         },
         3 => MetricKind::Histogram { temporality },
         4 => MetricKind::Summary,
-        _ => return Err(Error::Corrupt("kind")),
+        _ => return Err(corrupt("kind")),
     })
 }
 
@@ -417,11 +391,11 @@ pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<Po
         Some(Value::Int(v)) => Ok(Number::Int(v)),
         Some(Value::Double(v)) if v.is_nan() => Ok(Number::Double(f64::NAN)),
         Some(Value::Double(v)) => Ok(Number::Double(v)),
-        _ => Err(Error::Corrupt("value")),
+        _ => Err(corrupt("value")),
     };
     let blob = || match &row.value {
         Some(Value::Blob(blob)) => Ok(blob.as_ref()),
-        _ => Err(Error::Corrupt("value")),
+        _ => Err(corrupt("value")),
     };
     Ok(match kind {
         MetricKind::Gauge => PointValue::Gauge(number()?),
@@ -490,6 +464,8 @@ pub(crate) fn decode_point(series: &Series, row: &Row) -> Result<Point, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::day_index;
+    use tinyobserve_telemetry::{Signal, day_name};
 
     #[test]
     fn series_id_is_pinned() {
@@ -522,11 +498,11 @@ mod tests {
         };
         assert!(matches!(
             metric_kind(&series(2, 9)),
-            Err(Error::Corrupt("temporality"))
+            Err(Error::Corrupt(Signal::Metrics, "temporality"))
         ));
         assert!(matches!(
             metric_kind(&series(9, 0)),
-            Err(Error::Corrupt("kind"))
+            Err(Error::Corrupt(Signal::Metrics, "kind"))
         ));
 
         // A value in the column of another kind.
@@ -544,7 +520,7 @@ mod tests {
             };
             assert!(matches!(
                 decode_value("m", kind, &row),
-                Err(Error::Corrupt("value"))
+                Err(Error::Corrupt(Signal::Metrics, "value"))
             ));
         }
     }

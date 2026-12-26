@@ -120,7 +120,7 @@ impl Store {
             return parquet.stored_days().await;
         }
         let root = Arc::clone(&self.parquet.root);
-        blocking(move || parquet::stored_days(&root)).await
+        blocking(move || parquet::stored_days(&root, Signal::Metrics)).await
     }
 
     #[cfg(feature = "parquet")]
@@ -129,7 +129,7 @@ impl Store {
             return parquet.drop_day(day).await;
         }
         let root = Arc::clone(&self.parquet.root);
-        blocking(move || parquet::drop_day(&root, day)).await
+        blocking(move || parquet::drop_day(&root, Signal::Metrics, day)).await
     }
 }
 
@@ -184,7 +184,7 @@ impl StoredSize for Store {
         #[cfg(feature = "parquet")]
         {
             let root = Arc::clone(&self.parquet.root);
-            match blocking(move || parquet::stored_bytes(&root)).await {
+            match blocking(move || parquet::stored_bytes(&root, Signal::Metrics)).await {
                 // In the order of `Signal::ALL`.
                 Ok(parquet) => bytes[1] += parquet,
                 Err(err) => eprintln!("measuring the parquet metric days failed: {err}"),

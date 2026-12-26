@@ -18,7 +18,11 @@ use tinyobserve_telemetry::{
 };
 
 use super::*;
-use crate::segment::test_reader;
+use crate::metrics::codec;
+use crate::metrics::read;
+use crate::metrics::segment::test_reader;
+use std::sync::Arc;
+use tinyobserve_telemetry::{MetricQuery, Point};
 
 struct TempDir(PathBuf);
 
@@ -91,8 +95,8 @@ fn buffered(store: &ParquetMetricStore) -> Vec<String> {
     let inner = store.inner.lock().unwrap();
     let days = inner.days.values();
     days.flat_map(|day| {
-        day.rows.iter().map(|row| {
-            let series = &day.series[&row.series];
+        day.buffer.rows.iter().map(|row| {
+            let series = &day.buffer.series[&row.series];
             format!("{:?}", codec::decode_point(series, row).unwrap())
         })
     })
@@ -218,9 +222,9 @@ fn failed_write_refuses_later_appends() {
     fs::remove_dir(&wal).unwrap();
     assert!(matches!(
         store.append(vec![gauge(1, 1)]),
-        Err(Error::Refused)
+        Err(Error::Refused(_))
     ));
-    assert!(matches!(store.flush(), Err(Error::Refused)));
+    assert!(matches!(store.flush(), Err(Error::Refused(_))));
     assert!(buffered(&store).is_empty());
 }
 
@@ -889,7 +893,7 @@ fn a_store_that_fails_during_a_merge_keeps_its_inputs() {
     segments(&store, 1..3);
     let before = files(&dir);
     *store.paused.lock().unwrap() = Some(|store| store.inner.lock().unwrap().failed = true);
-    assert!(matches!(store.merge_segments(2), Err(Error::Refused)));
+    assert!(matches!(store.merge_segments(2), Err(Error::Refused(_))));
     assert_eq!(files(&dir), before);
 }
 
@@ -960,7 +964,7 @@ fn merges_a_day_once_it_has_enough_segments() {
 
 #[test]
 fn rows_of_a_page_longer_than_a_chunk_are_all_read() {
-    use crate::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
+    use crate::metrics::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 
     let dir = temp_dir("chunks");
     let store = open(&dir);
@@ -1022,7 +1026,7 @@ fn a_record_whose_sync_failed_is_cut_and_its_retry_stored_once() {
     assert_eq!(wal_length(&dir), durable, "the record was not cut");
     assert!(matches!(
         store.append(vec![gauge(3, 1)]),
-        Err(Error::Refused)
+        Err(Error::Refused(_))
     ));
     drop(store);
     let store = open(&dir);
@@ -1040,9 +1044,9 @@ fn a_store_whose_cut_also_failed_stays_refused() {
     assert!(matches!(store.append(vec![gauge(2, 1)]), Err(Error::Io(_))));
     assert!(matches!(
         store.append(vec![gauge(2, 1)]),
-        Err(Error::Refused)
+        Err(Error::Refused(_))
     ));
-    assert!(matches!(store.flush(), Err(Error::Refused)));
+    assert!(matches!(store.flush(), Err(Error::Refused(_))));
     drop(store);
     let store = open(&dir);
     store.append(vec![gauge(2, 1)]).unwrap();
@@ -1385,7 +1389,7 @@ fn a_drop_cut_between_removals_neither_duplicates_nor_corrupts() {
         }
         assert!(matches!(
             store.append(vec![gauge(9, 1)]),
-            Err(Error::Refused)
+            Err(Error::Refused(_))
         ));
         drop(store);
         let store = open(&dir);
@@ -1405,8 +1409,8 @@ fn a_drop_cut_between_removals_neither_duplicates_nor_corrupts() {
 #[test]
 fn days_are_listed_and_dropped_without_an_open_store() {
     let dir = temp_dir("plain");
-    assert_eq!(stored_days(&dir.0).unwrap(), []);
-    drop_day(&dir.0, 0).unwrap();
+    assert_eq!(stored_days(&dir.0, Signal::Metrics).unwrap(), []);
+    drop_day(&dir.0, Signal::Metrics, 0).unwrap();
     let store = open(&dir);
     store
         .append(vec![gauge(1, 1), gauge(NANOS_PER_DAY, 1)])
@@ -1429,9 +1433,9 @@ fn days_are_listed_and_dropped_without_an_open_store() {
                 .len()
         })
         .sum();
-    assert_eq!(stored_bytes(&dir.0).unwrap(), own);
+    assert_eq!(stored_bytes(&dir.0, Signal::Metrics).unwrap(), own);
     for day in 0..4 {
-        drop_day(&dir.0, day).unwrap();
+        drop_day(&dir.0, Signal::Metrics, day).unwrap();
         if day == 0 {
             assert_eq!(listed(&dir), [(1, true), (2, false)]);
         }
@@ -1447,7 +1451,7 @@ fn days_are_listed_and_dropped_without_an_open_store() {
 }
 
 fn listed(dir: &TempDir) -> Vec<(u64, bool)> {
-    let days = stored_days(&dir.0).unwrap().into_iter();
+    let days = stored_days(&dir.0, Signal::Metrics).unwrap().into_iter();
     days.map(|stored| (stored.day, stored.has_main)).collect()
 }
 
@@ -1494,15 +1498,18 @@ fn a_second_open_is_refused_and_leaves_the_first_alone() {
     let wal = wal_length(&dir);
     for _ in 0..2 {
         let second = ParquetMetricStore::open(&dir.0);
-        assert!(matches!(second, Err(Error::Locked(_))));
-        assert!(matches!(drop_day(&dir.0, 0), Err(Error::Locked(_))));
+        assert!(matches!(second, Err(Error::Locked(..))));
+        assert!(matches!(
+            drop_day(&dir.0, Signal::Metrics, 0),
+            Err(Error::Locked(..))
+        ));
     }
     assert_eq!(wal_length(&dir), wal);
     store.append(vec![gauge(2, 1)]).unwrap();
     assert_eq!(scanned(&store, 0, 10), gauges(1..3));
     drop(store);
     assert_eq!(scanned(&open(&dir), 0, 10), gauges(1..3));
-    drop_day(&dir.0, 0).unwrap();
+    drop_day(&dir.0, Signal::Metrics, 0).unwrap();
     assert!(files(&dir).is_empty());
 }
 
@@ -1652,28 +1659,34 @@ fn two_live_wals_of_a_day_are_refused() {
 
     assert!(matches!(
         ParquetMetricStore::open(&dir.0),
-        Err(Error::Corrupt("two live WALs for one day"))
+        Err(Error::Corrupt(_, "two live WALs for one day"))
     ));
 }
 
 #[test]
 fn a_missing_directory_holds_nothing_and_an_unreadable_one_is_an_error() {
     let dir = temp_dir("listing");
-    assert_eq!(stored_days(&dir.0).unwrap(), []);
-    assert_eq!(stored_bytes(&dir.0).unwrap(), 0);
+    assert_eq!(stored_days(&dir.0, Signal::Metrics).unwrap(), []);
+    assert_eq!(stored_bytes(&dir.0, Signal::Metrics).unwrap(), 0);
     let metrics = dir.0.join("metrics");
 
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(&metrics, b"a file").unwrap();
-    assert!(matches!(stored_days(&dir.0), Err(Error::Io(_))));
-    assert!(matches!(stored_bytes(&dir.0), Err(Error::Io(_))));
+    assert!(matches!(
+        stored_days(&dir.0, Signal::Metrics),
+        Err(Error::Io(_))
+    ));
+    assert!(matches!(
+        stored_bytes(&dir.0, Signal::Metrics),
+        Err(Error::Io(_))
+    ));
 
     // Listable, but its entries cannot be measured.
     fs::remove_file(&metrics).unwrap();
     fs::create_dir(&metrics).unwrap();
     fs::write(metrics.join("1970-01-01.parquet"), b"day").unwrap();
     fs::set_permissions(&metrics, Permissions::from_mode(0o600)).unwrap();
-    let measured = stored_bytes(&dir.0);
+    let measured = stored_bytes(&dir.0, Signal::Metrics);
     fs::set_permissions(&metrics, Permissions::from_mode(0o700)).unwrap();
     assert!(matches!(measured, Err(Error::Io(_))), "{measured:?}");
 }
