@@ -1,13 +1,12 @@
 //! Queries over the day file, segments and buffer of each day, newest first by
 //! (time, sequence). Results match the `SQLite` adapter's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::sync::Arc;
 
-use parquet::data_type::{ByteArrayType, Int32Type, Int64Type};
-use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
-use parquet::file::statistics::Statistics;
+use parquet::data_type::{ByteArrayType, Int32Type};
+use parquet::file::reader::{RowGroupReader, SerializedFileReader};
 use tinyobserve_telemetry::{
     AnyValue, Cursor, FilterCounter, FilterCounts, KeyValue, LogCount, LogCountQuery, LogCounter,
     Page, Query, Signal, day_name,
@@ -15,34 +14,12 @@ use tinyobserve_telemetry::{
 
 use super::Limits;
 use super::codec::{self, Buffered};
-use super::segment::{self, ALL_COLUMNS, CHUNK_ROWS, Columns, column, corrupt, required};
+use super::segment::{self, ALL_COLUMNS, Columns, corrupt};
+use crate::rows::{Cache, Rows, column, required};
+use crate::walk::{DayData, Position, before, resume};
+pub(crate) use crate::walk::{Next, Walk};
 use crate::wire::decode_attributes;
-use crate::{Check, Error, NANOS_PER_DAY, ParquetLogStore, watch, window};
-
-/// Encoded bytes of the decoded resources a read keeps, so that a resource per record does not
-/// fill the memory.
-const CACHED_BYTES: usize = 4 << 20;
-/// What an entry counts for besides its encoding.
-const ENTRY_BYTES: usize = 256;
-
-/// `(time, sequence)`.
-type Position = (u64, u64);
-
-/// The greatest position before `(time, sequence)`.
-fn before((time, sequence): Position) -> Option<Position> {
-    match sequence.checked_sub(1) {
-        Some(sequence) => Some((time, sequence)),
-        None => Some((time.checked_sub(1)?, u64::MAX)),
-    }
-}
-
-/// The cursor that resumes with `position` included.
-fn resume((time_unix_nano, sequence): Position) -> Cursor {
-    Cursor {
-        time_unix_nano,
-        sequence: sequence.saturating_add(1),
-    }
-}
+use crate::{Error, NANOS_PER_DAY, ParquetLogStore, watch, window};
 
 /// What a resource says of the filters.
 struct Resource {
@@ -59,15 +36,14 @@ fn has(attributes: &[KeyValue], (key, value): &(String, AnyValue)) -> bool {
 }
 
 /// The filters of a query, column by column, as `Query::matches` applies them.
-struct Filter {
+pub(crate) struct Filter {
     min_severity: Option<i32>,
     service: Option<(String, AnyValue)>,
     attributes: Vec<(String, AnyValue)>,
     /// Lowercase.
     text: Option<String>,
-    /// Decoded resources, by their encoding.
-    resources: HashMap<Vec<u8>, Arc<Resource>>,
-    cached_bytes: usize,
+    columns: Columns,
+    resources: Cache<Resource>,
     scratch: Vec<u8>,
 }
 
@@ -81,8 +57,8 @@ impl Filter {
                 .map(|name| ("service.name".into(), AnyValue::String(name))),
             attributes: query.attributes.clone(),
             text: query.text.as_deref().map(str::to_lowercase),
-            resources: HashMap::new(),
-            cached_bytes: 0,
+            columns: ALL_COLUMNS,
+            resources: Cache::default(),
             scratch: Vec::new(),
         }
     }
@@ -93,28 +69,19 @@ impl Filter {
     }
 
     fn resource(&mut self, encoded: &[u8]) -> Result<Arc<Resource>, Error> {
-        if let Some(found) = self.resources.get(encoded) {
-            return Ok(Arc::clone(found));
-        }
-        let attributes: Arc<[KeyValue]> = decode_attributes(encoded)?.into();
-        let resource = Arc::new(Resource {
-            service: self
-                .service
-                .as_ref()
-                .is_none_or(|wanted| has(&attributes, wanted)),
-            unmet: (0..self.attributes.len())
-                .filter(|&i| !has(&attributes, &self.attributes[i]))
-                .collect(),
-            attributes,
-        });
-        self.cached_bytes += encoded.len() + ENTRY_BYTES;
-        if self.cached_bytes > CACHED_BYTES {
-            self.resources.clear();
-            self.cached_bytes = encoded.len() + ENTRY_BYTES;
-        }
-        self.resources
-            .insert(encoded.to_vec(), Arc::clone(&resource));
-        Ok(resource)
+        self.resources.get(encoded, || {
+            let attributes: Arc<[KeyValue]> = decode_attributes(encoded)?.into();
+            Ok(Resource {
+                service: self
+                    .service
+                    .as_ref()
+                    .is_none_or(|wanted| has(&attributes, wanted)),
+                unmet: (0..self.attributes.len())
+                    .filter(|&i| !has(&attributes, &self.attributes[i]))
+                    .collect(),
+                attributes,
+            })
+        })
     }
 
     fn body(&mut self, body: Option<&[u8]>) -> Result<bool, Error> {
@@ -142,6 +109,27 @@ impl Filter {
         let attributes = decode_attributes(encoded)?;
         Ok(unmet.iter().all(|&i| has(&attributes, &self.attributes[i])))
     }
+}
+
+impl Rows for Filter {
+    const SIGNAL: Signal = Signal::Logs;
+    type Row = Buffered;
+
+    fn position(row: &Buffered) -> Position {
+        row.position()
+    }
+
+    fn size(row: &Buffered) -> usize {
+        row.size()
+    }
+
+    fn open(file: File) -> Result<SerializedFileReader<File>, Error> {
+        segment::open(file)
+    }
+
+    fn whole(group: &dyn RowGroupReader, rows: &[usize]) -> Result<Vec<Buffered>, Error> {
+        Ok(segment::rows(group, rows, ALL_COLUMNS)?.0)
+    }
 
     fn matches(&mut self, stored: &Buffered) -> Result<bool, Error> {
         if !self.severity(stored.row.severity_number) {
@@ -153,7 +141,7 @@ impl Filter {
             && self.record_attributes(&stored.row.attributes, &resource.unmet)?)
     }
 
-    /// The `rows` that pass the filters, each filter reading only its column at the rows left.
+    /// Each filter reads only its column at the rows left.
     fn pick(
         &mut self,
         group: &dyn RowGroupReader,
@@ -161,7 +149,7 @@ impl Filter {
         examined: &mut usize,
     ) -> Result<Vec<usize>, Error> {
         if self.min_severity.is_some() && !rows.is_empty() {
-            let numbers = required::<Int32Type>(group, segment::SEVERITY, &rows)?;
+            let numbers = required::<Int32Type>(Signal::Logs, group, segment::SEVERITY, &rows)?;
             *examined += rows.len() * 4;
             let mut numbers = numbers.into_iter();
             rows.retain(|_| numbers.next().is_some_and(|number| self.severity(number)));
@@ -169,7 +157,8 @@ impl Filter {
         // What is left of the attribute filters for each row.
         let mut unmet = Vec::new();
         if (self.service.is_some() || !self.attributes.is_empty()) && !rows.is_empty() {
-            let resources = required::<ByteArrayType>(group, segment::RESOURCE, &rows)?;
+            let resources =
+                required::<ByteArrayType>(Signal::Logs, group, segment::RESOURCE, &rows)?;
             let mut kept = Vec::new();
             for (row, encoded) in rows.into_iter().zip(resources) {
                 *examined += encoded.len();
@@ -182,7 +171,7 @@ impl Filter {
             rows = kept;
         }
         if self.text.is_some() && !rows.is_empty() {
-            let bodies = column::<ByteArrayType>(group, segment::BODY, &rows)?;
+            let bodies = column::<ByteArrayType>(Signal::Logs, group, segment::BODY, &rows)?;
             let mut kept = Vec::new();
             let mut left = Vec::new();
             for (at, (row, body)) in rows.into_iter().zip(bodies).enumerate() {
@@ -196,7 +185,8 @@ impl Filter {
             unmet = left;
         }
         if unmet.iter().any(|resource| !resource.unmet.is_empty()) {
-            let attributes = required::<ByteArrayType>(group, segment::ATTRIBUTES, &rows)?;
+            let attributes =
+                required::<ByteArrayType>(Signal::Logs, group, segment::ATTRIBUTES, &rows)?;
             let mut kept = Vec::new();
             for ((row, encoded), resource) in rows.into_iter().zip(attributes).zip(unmet) {
                 *examined += encoded.len();
@@ -208,84 +198,17 @@ impl Filter {
         }
         Ok(rows)
     }
-}
 
-/// A day file or segment, read backwards from where the query starts.
-struct Lazy {
-    /// Until the read reaches the file.
-    file: Option<File>,
-    reader: Option<SerializedFileReader<File>>,
-    /// Matching rows of the last chunk, ascending.
-    ready: Vec<Buffered>,
-    /// No unread row is above this. `None` once nothing is left to read.
-    bound: Option<Position>,
-    /// Row groups not yet started.
-    groups: usize,
-    /// The group being read, and how many of its first rows are unread.
-    group: Option<(usize, usize)>,
-}
-
-/// The buffered rows of a day, filtered as the read reaches them.
-struct Pending {
-    /// Ascending.
-    unread: Vec<Buffered>,
-    /// Matching rows of the last read, ascending.
-    ready: Vec<Buffered>,
-}
-
-enum Source {
-    Buffer(Pending),
-    File(Lazy),
-}
-
-/// What comes next in search order.
-pub(crate) enum Next {
-    /// A matching row, at `pop`.
-    Row,
-    /// Rows at or below this position are unread, `read` reads some.
-    Unread(Position),
-}
-
-impl Source {
-    fn next(&self) -> Option<(Position, bool)> {
-        match self {
-            Self::Buffer(buffer) => match buffer.ready.last() {
-                Some(row) => Some((row.position(), true)),
-                None => buffer.unread.last().map(|row| (row.position(), false)),
-            },
-            Self::File(file) => match file.ready.last() {
-                Some(row) => Some((row.position(), true)),
-                None => file.bound.map(|bound| (bound, false)),
-            },
-        }
+    fn read(
+        &mut self,
+        group: &dyn RowGroupReader,
+        rows: &[usize],
+    ) -> Result<(Vec<Buffered>, usize), Error> {
+        segment::rows(group, rows, self.columns)
     }
 }
 
-/// What a day held when the query started.
-#[derive(Default)]
-struct DayData {
-    /// Open handles outlive a later merge or removal.
-    files: Vec<File>,
-    rows: Vec<Buffered>,
-}
-
-/// A read over a snapshot of the store.
-pub(crate) struct Walk {
-    filter: Filter,
-    columns: Columns,
-    start: u64,
-    top: Position,
-    /// Ascending, so that the newest is taken first.
-    days: Vec<(u64, DayData)>,
-    /// Those of one day: days do not overlap, their files and buffer do.
-    sources: Vec<Source>,
-    /// The source `peek` chose.
-    chosen: usize,
-    /// Bytes read: columns of files, and buffered records.
-    pub(crate) examined: usize,
-}
-
-impl Walk {
+impl Walk<Filter> {
     /// Every row of `query` at or below `top`, taken under one lock so a flush is seen entirely
     /// or not at all.
     pub(crate) fn new(
@@ -295,7 +218,7 @@ impl Walk {
         start: u64,
         top: Position,
     ) -> Result<Self, Error> {
-        let mut days: BTreeMap<u64, DayData> = BTreeMap::new();
+        let mut days: BTreeMap<u64, DayData<Buffered>> = BTreeMap::new();
         if start <= top.0 {
             let range = start / NANOS_PER_DAY..=top.0 / NANOS_PER_DAY;
             let (first, last) = (day_name(*range.start()), day_name(*range.end()));
@@ -321,193 +244,16 @@ impl Walk {
                 }
             }
         }
-        Ok(Self {
-            filter: Filter::new(query),
+        let filter = Filter {
             columns,
-            start,
-            top,
-            days: days.into_iter().collect(),
-            sources: Vec::new(),
-            chosen: 0,
-            examined: 0,
-        })
-    }
-
-    pub(crate) fn peek(&mut self, check: Check<'_>) -> Result<Option<Next>, Error> {
-        check()?;
-        loop {
-            let mut best: Option<((Position, bool), usize)> = None;
-            for (index, source) in self.sources.iter().enumerate() {
-                let Some((position, row)) = source.next() else {
-                    continue;
-                };
-                // At the same position, reading comes first.
-                let key = (position, !row);
-                if best.is_none_or(|(best, _)| key > best) {
-                    best = Some((key, index));
-                }
-            }
-            if let Some(((position, unread), index)) = best {
-                self.chosen = index;
-                return Ok(Some(if unread {
-                    Next::Unread(position)
-                } else {
-                    Next::Row
-                }));
-            }
-            let Some((day, data)) = self.days.pop() else {
-                return Ok(None);
-            };
-            self.sources = self.open_day(day, data);
-        }
-    }
-
-    fn open_day(&self, day: u64, mut data: DayData) -> Vec<Source> {
-        let end = (day + 1).saturating_mul(NANOS_PER_DAY) - 1;
-        let bound = self.top.min((end, u64::MAX));
-        let mut sources: Vec<Source> = data
-            .files
-            .into_iter()
-            .map(|file| {
-                Source::File(Lazy {
-                    file: Some(file),
-                    reader: None,
-                    ready: Vec::new(),
-                    bound: Some(bound),
-                    groups: 0,
-                    group: None,
-                })
-            })
-            .collect();
-        data.rows.sort_unstable_by_key(Buffered::position);
-        sources.push(Source::Buffer(Pending {
-            unread: data.rows,
-            ready: Vec::new(),
-        }));
-        sources
-    }
-
-    /// The row `peek` announced.
-    pub(crate) fn pop(&mut self) -> Option<Buffered> {
-        match &mut self.sources[self.chosen] {
-            Source::Buffer(buffer) => buffer.ready.pop(),
-            Source::File(file) => file.ready.pop(),
-        }
-    }
-
-    /// Reads towards the position `peek` announced: a footer, or at most one chunk. At most
-    /// `need` matching rows are kept, the rest stays unread.
-    pub(crate) fn read(&mut self, need: usize) -> Result<(), Error> {
-        let source = match &mut self.sources[self.chosen] {
-            Source::File(source) => source,
-            Source::Buffer(buffer) => {
-                for _ in 0..CHUNK_ROWS {
-                    if buffer.ready.len() >= need {
-                        break;
-                    }
-                    let Some(row) = buffer.unread.pop() else {
-                        break;
-                    };
-                    self.examined += row.size();
-                    if self.filter.matches(&row)? {
-                        buffer.ready.push(row);
-                    }
-                }
-                buffer.ready.reverse();
-                return Ok(());
-            }
+            ..Filter::new(query)
         };
-        if let Some(file) = source.file.take() {
-            let reader = segment::open(file)?;
-            source.groups = reader.num_row_groups();
-            source.reader = Some(reader);
-            next_group(source, self.start)?;
-            return Ok(());
-        }
-        let (Some(reader), Some((index, end))) = (&source.reader, source.group) else {
-            source.bound = None;
-            return Ok(());
-        };
-        let handle = reader.get_row_group(index)?;
-        let group = handle.as_ref();
-        let from = end.saturating_sub(CHUNK_ROWS);
-        let all: Vec<usize> = (from..end).collect();
-        let times = required::<Int64Type>(group, segment::TIME, &all)?;
-        let sequences = required::<Int64Type>(group, segment::SEQUENCE, &all)?;
-        self.examined += all.len() * 16;
-        let position = |row: usize| {
-            (
-                times[row - from].cast_unsigned(),
-                sequences[row - from].cast_unsigned(),
-            )
-        };
-        let mut picked: Vec<usize> = all
-            .iter()
-            .copied()
-            .filter(|&row| position(row).0 >= self.start && position(row) <= self.top)
-            .collect();
-        picked = self.filter.pick(group, picked, &mut self.examined)?;
-        let skipped = picked.len().saturating_sub(need);
-        picked.drain(..skipped);
-        // Rows before the oldest one kept are read again if the search gets to them.
-        let read_to = if skipped > 0 { picked[0] } else { from };
-        let (rows, examined) = segment::rows(group, &picked, self.columns)?;
-        self.examined += examined;
-        drop(handle);
-        source.ready = rows;
-        let oldest = position(read_to);
-        source.group = Some((index, read_to));
-        if oldest.0 < self.start {
-            source.bound = None;
-        } else {
-            source.bound = before(oldest);
-            if read_to == 0 {
-                next_group(source, self.start)?;
-            }
-        }
-        Ok(())
+        Ok(Self::over(filter, days.into_iter().collect(), start, top))
     }
 
     fn attributes(&mut self, row: &Buffered) -> Result<Arc<[KeyValue]>, Error> {
         Ok(Arc::clone(&self.filter.resource(&row.resource)?.attributes))
     }
-}
-
-/// Starts the newest row group not yet read that may hold a row in range.
-fn next_group(source: &mut Lazy, start: u64) -> Result<(), Error> {
-    let (Some(reader), Some(bound)) = (&source.reader, source.bound) else {
-        return Ok(());
-    };
-    while source.groups > 0 {
-        source.groups -= 1;
-        let group = reader.metadata().row_group(source.groups);
-        let range = |column| match group.column(column).statistics() {
-            Some(Statistics::Int64(values)) => values.min_opt().zip(values.max_opt()),
-            _ => None,
-        };
-        let (Some((&min, &max)), Some((&first, _))) =
-            (range(segment::TIME), range(segment::SEQUENCE))
-        else {
-            return Err(corrupt("time or sequence statistics"));
-        };
-        // Rows of one time are in sequence order, and a page can end among many of them.
-        let oldest = (
-            min.cast_unsigned(),
-            if min == max { first.cast_unsigned() } else { 0 },
-        );
-        if oldest > bound {
-            continue;
-        }
-        if max.cast_unsigned() < start {
-            break;
-        }
-        let rows = usize::try_from(group.num_rows()).map_err(|_| corrupt("row number"))?;
-        source.group = Some((source.groups, rows));
-        source.bound = Some(bound.min((max.cast_unsigned(), u64::MAX)));
-        return Ok(());
-    }
-    source.bound = None;
-    Ok(())
 }
 
 fn limits(store: &ParquetLogStore) -> Result<(std::time::Duration, Limits), Error> {
@@ -699,6 +445,7 @@ fn filter_counted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows::CACHED_BYTES;
 
     #[test]
     fn a_read_keeps_a_bounded_size_of_resources() {
@@ -721,9 +468,9 @@ mod tests {
                 filter.resource(&encoded).unwrap().attributes[0].value,
                 value
             );
-            let kept: usize = filter.resources.keys().map(Vec::len).sum();
+            let kept: usize = filter.resources.entries.keys().map(Vec::len).sum();
             assert!(kept <= CACHED_BYTES);
-            most = most.max(filter.resources.len());
+            most = most.max(filter.resources.entries.len());
         }
         assert_eq!(most, 8);
     }

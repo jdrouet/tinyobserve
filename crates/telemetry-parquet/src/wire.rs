@@ -94,7 +94,7 @@ pub(crate) fn any_from_wire(value: WireAnyValue) -> AnyValue {
     }
 }
 
-fn key_value_from_wire(kv: WireKeyValue) -> KeyValue {
+pub(crate) fn key_value_from_wire(kv: WireKeyValue) -> KeyValue {
     KeyValue {
         key: kv.key,
         value: kv.value.map(any_from_wire),

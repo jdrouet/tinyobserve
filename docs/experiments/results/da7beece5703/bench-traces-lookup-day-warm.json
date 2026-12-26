@@ -1,0 +1,86 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "da7beece5703bac4300994454276b0555f039e79",
+  "runner_commit": "da7beece5703bac4300994454276b0555f039e79",
+  "invocation": "scripts/oracle2.sh bench traces lookup --engine sqlite --mode warm",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.56,
+      0.39,
+      0.50
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.46,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 63
+  },
+  "started_at": "2026-12-26T21:49:07Z",
+  "finished_at": "2026-12-26T21:49:08Z",
+  "steal_percent": 25.76,
+  "store": "traces",
+  "engine": "sqlite",
+  "scenario": "lookup",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit da7beece5703bac4300994454276b0555f039e79 --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario lookup --data data --commit da7beece5703bac4300994454276b0555f039e79 --db db/run-1 --runs 5",
+      "samples": [
+        1714843,
+        1682503,
+        1632609,
+        1658006,
+        1628781
+      ],
+      "items": 2,
+      "rusage": {
+        "wall_s": 0.09,
+        "user_s": 0.01,
+        "sys_s": 0.02,
+        "max_rss_kib": 5552
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 1658006,
+  "min": 1628781,
+  "max": 1714843,
+  "samples": [
+    1714843,
+    1682503,
+    1632609,
+    1658006,
+    1628781
+  ],
+  "items": 2,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5552,
+    "min": 5552,
+    "max": 5552
+  },
+  "cpu_percent": {
+    "median": 33.333333333333336,
+    "min": 33.333333333333336,
+    "max": 33.333333333333336
+  }
+}

@@ -2,6 +2,7 @@
 
 Amended by ADR 0062: logs have their own key, `storage.logs`, and decisions 2 to 5 apply to them as to metric points.
 Amended by ADR 0063: `parquet` is a default feature, so the release builds have the engine.
+Amended by ADR 0064: traces have their own key, `storage.traces`, and decisions 2 to 5 apply to them as to metric points.
 
 The Parquet engine of ADR 0060 has to be tried and measured on real traffic, and left again, without converting data.
 

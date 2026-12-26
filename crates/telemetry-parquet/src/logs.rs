@@ -19,7 +19,7 @@ use tinyobserve_telemetry::{
 
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error};
+use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error, rows};
 use codec::{Buffered, Encoder, Receipts, Record};
 use segment::LogWriter;
 
@@ -36,9 +36,6 @@ const RETRY_WINDOW: u64 = 60 * SECOND;
 /// back further than that can store a retried record twice.
 const RECEIPT_LIFE: u64 = 600 * SECOND;
 const RECEIPTS_KEY: &str = "tinyobserve.receipts";
-/// The highest sequence number a file knows of.
-const SEQUENCE_KEY: &str = "tinyobserve.seq";
-
 #[derive(Clone, Default)]
 pub struct Logs;
 
@@ -119,7 +116,10 @@ fn finish(writer: LogWriter, footer: &Footer, through: Option<u64>) -> Result<Fi
         [
             (footer::BATCH_KEYS_KEY, footer::keys(footer.keys.clone())),
             (RECEIPTS_KEY, receipts_blob(&footer.receipts)),
-            (SEQUENCE_KEY, footer.last_sequence.to_le_bytes().to_vec()),
+            (
+                footer::SEQUENCE_KEY,
+                footer.last_sequence.to_le_bytes().to_vec(),
+            ),
         ],
         through,
     )
@@ -153,10 +153,8 @@ impl Kind for Logs {
             }
         }
         state.prune();
-        let sequence = footer::blob(metadata, &file, SEQUENCE_KEY, Signal::Logs)?;
-        let sequence = <[u8; 8]>::try_from(sequence.as_ref())
-            .map_err(|_| Error::Corrupt(Signal::Logs, "sequence number"))?;
-        state.last_sequence = state.last_sequence.max(u64::from_le_bytes(sequence));
+        let sequence = footer::sequence(metadata, &file, Signal::Logs)?;
+        state.last_sequence = state.last_sequence.max(sequence);
         Ok(through)
     }
 
@@ -306,7 +304,8 @@ impl Kind for Logs {
         group_bytes: usize,
     ) -> Result<File, Error> {
         let mut writer = LogWriter::create(path, page_rows, group_rows, group_bytes)?;
-        segment::merge(inputs.iter().map(|(_, path)| path.as_path()), &mut writer)?;
+        let paths = inputs.iter().map(|(_, path)| path.as_path());
+        rows::merge::<read::Filter>(paths, |row| writer.push(row))?;
         finish(writer, footer, Some(through))
     }
 }

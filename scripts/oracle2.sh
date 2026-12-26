@@ -341,8 +341,9 @@ load_config() {
   # SQLite is the default and the key is left out, so that older commits can be measured.
   [ "$4" = sqlite ] && return 0
   printf 'metrics = "%s"\n' "$4"
-  # A commit without the logs key refuses it.
+  # A commit without the logs or the traces key refuses it.
   ! grep -qE '^ *pub logs: ' "$5" || printf 'logs = "%s"\n' "$4"
+  ! grep -qE '^ *pub traces: ' "$5" || printf 'traces = "%s"\n' "$4"
 }
 
 # Takes the commit, the name, the engine, the size and the mode: the default result path without its extension.
@@ -526,8 +527,18 @@ run_check() {
   printf 'pub struct Storage {\n    pub metrics: String,\n    pub logs: String,\n}\n' >"$t/config-new.rs"
   expect "load config" "$(load_config a b /d sqlite "$t/config-new.rs" | tail -n 2)" $'[storage]\ndata_dir = "/d"'
   expect "parquet load config without the logs key" "$(load_config a b /d parquet "$t/config-old.rs" | tail -n 2)" $'data_dir = "/d"\nmetrics = "parquet"'
-  expect "parquet load config" "$(load_config a b /d parquet "$t/config-new.rs" | tail -n 2)" $'metrics = "parquet"\nlogs = "parquet"'
-  engine_case '^usage:' bench traces search --engine parquet-compacted
+  expect "parquet load config without the traces key" "$(load_config a b /d parquet "$t/config-new.rs" | tail -n 2)" $'metrics = "parquet"\nlogs = "parquet"'
+  printf 'pub struct Storage {\n    pub metrics: String,\n    pub logs: String,\n    pub traces: String,\n}\n' >"$t/config-traces.rs"
+  expect "parquet load config" "$(load_config a b /d parquet "$t/config-traces.rs" | tail -n 3)" $'metrics = "parquet"\nlogs = "parquet"\ntraces = "parquet"'
+  engine_case '^usage:' bench traces compact
+  engine_case '^usage:' bench traces compact --engine parquet-merged
+  engine_case '^usage:' bench traces compact --engine parquet-compacted
+  engine_case '^usage:' bench traces ingest --engine parquet-compacted
+  engine_case 'commit not found' bench traces ingest --engine parquet
+  engine_case 'commit not found' bench traces ingest --engine parquet-merged
+  engine_case 'commit not found' bench traces search --engine parquet-compacted
+  engine_case 'commit not found' bench traces lookup --engine parquet-merged
+  engine_case 'commit not found' bench traces compact --engine parquet
   engine_case '^usage:' bench metrics ingest --engine parquet-compacted
   engine_case '^usage:' bench metrics compact
   engine_case '^usage:' bench metrics compact --engine parquet-compacted
@@ -1098,7 +1109,7 @@ case $cmd in
     store=$2 scenario=$3
     shift 3
     case "$store $scenario" in
-      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "logs compact" | "traces ingest" | "traces search" | "traces lookup") ;;
+      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "logs compact" | "traces ingest" | "traces search" | "traces lookup" | "traces compact") ;;
       *) usage ;;
     esac
     name=bench-$store-$scenario
@@ -1134,7 +1145,7 @@ engine=${engine:-sqlite}
 case $cmd:$engine:${store:-}:$scenario in
   load:sqlite:* | load:parquet:*) ;;
   load:* | bench:sqlite:*:compact | bench:parquet-merged:*:compact | bench:parquet-compacted:*:ingest | bench:parquet-compacted:*:compact) usage ;;
-  bench:sqlite:* | bench:parquet*:logs:* | bench:parquet*:metrics:*) ;;
+  bench:sqlite:* | bench:parquet*:logs:* | bench:parquet*:metrics:* | bench:parquet*:traces:*) ;;
   *) usage ;;
 esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage

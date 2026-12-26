@@ -1,13 +1,12 @@
 //! The log file format: one row per record, sorted by (time, sequence).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
 use parquet::basic::{Compression, Encoding, ZstdLevel};
-use parquet::column::reader::get_typed_column_reader;
-use parquet::data_type::{ByteArray, ByteArrayType, DataType, Int32Type, Int64Type};
+use parquet::data_type::{ByteArray, ByteArrayType, Int32Type, Int64Type};
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
 use parquet::file::serialized_reader::ReadOptionsBuilder;
@@ -18,6 +17,7 @@ use prost::bytes::Bytes;
 use tinyobserve_telemetry::Signal;
 
 use super::codec::{Buffered, Row};
+use crate::rows::{SEQUENCE, TIME, column, required};
 use crate::{Error, footer};
 
 const SCHEMA: &str = "message logs {
@@ -37,8 +37,6 @@ const SCHEMA: &str = "message logs {
     REQUIRED INT32 flags;
 }";
 
-pub(crate) const TIME: usize = 0;
-pub(crate) const SEQUENCE: usize = 1;
 const OBSERVED: usize = 2;
 pub(crate) const SEVERITY: usize = 3;
 const SEVERITY_TEXT: usize = 4;
@@ -52,17 +50,10 @@ const TRACE_ID: usize = 11;
 const SPAN_ID: usize = 12;
 const FLAGS: usize = 13;
 
-/// Rows decoded at once from one file.
-pub(crate) const CHUNK_ROWS: usize = 1024;
+const SIGNAL: Signal = Signal::Logs;
 const PAGE_BYTES: usize = 64 * 1024;
 /// The writer checks the size of a page after each of these.
 const BATCH_ROWS: usize = 64;
-
-#[cfg(test)]
-thread_local! {
-    /// The most rows one column read has returned on this thread.
-    pub(crate) static LARGEST_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 pub(crate) struct LogWriter {
     file: SerializedFileWriter<File>,
@@ -224,63 +215,7 @@ pub(crate) fn open(file: File) -> Result<SerializedFileReader<File>, Error> {
 }
 
 pub(crate) fn corrupt(what: &'static str) -> Error {
-    Error::Corrupt(Signal::Logs, what)
-}
-
-/// The values of a column at the ascending `rows`, `None` for a null. The rows between them
-/// are skipped, not decoded.
-pub(crate) fn column<T: DataType>(
-    group: &dyn RowGroupReader,
-    index: usize,
-    rows: &[usize],
-) -> Result<Vec<Option<T::T>>, Error> {
-    #[cfg(test)]
-    LARGEST_READ.set(LARGEST_READ.get().max(rows.len()));
-    let short = || corrupt("column shorter than its row group");
-    let mut reader = get_typed_column_reader::<T>(group.get_column_reader(index)?);
-    let descriptor = group.metadata().column(index).column_descr();
-    let nullable = descriptor.max_def_level() > 0;
-    let (mut values, mut levels) = (Vec::new(), Vec::new());
-    let mut at = 0;
-    let mut runs = rows.chunk_by(|a, b| a + 1 == *b);
-    runs.try_for_each(|run| {
-        let skip = run[0] - at;
-        if reader.skip_records(skip)? != skip {
-            return Err(short());
-        }
-        let mut read = 0;
-        while read < run.len() {
-            let levels = nullable.then_some(&mut levels);
-            let (records, ..) = reader.read_records(run.len() - read, levels, None, &mut values)?;
-            if records == 0 {
-                return Err(short());
-            }
-            read += records;
-        }
-        at = run[0] + run.len();
-        Ok(())
-    })?;
-    let mut values = values.into_iter();
-    if !nullable {
-        return Ok(values.map(Some).collect());
-    }
-    Ok(levels
-        .into_iter()
-        .map(|level| if level == 1 { values.next() } else { None })
-        .collect())
-}
-
-/// `column` of a column that has no nulls.
-pub(crate) fn required<T: DataType>(
-    group: &dyn RowGroupReader,
-    index: usize,
-    rows: &[usize],
-) -> Result<Vec<T::T>, Error> {
-    let values = column::<T>(group, index, rows)?;
-    values
-        .into_iter()
-        .map(|value| value.ok_or_else(|| corrupt("null column")))
-        .collect()
+    Error::Corrupt(SIGNAL, what)
 }
 
 fn owned(value: &ByteArray) -> Bytes {
@@ -309,10 +244,10 @@ pub(crate) fn rows(
     rows: &[usize],
     columns: Columns,
 ) -> Result<(Vec<Buffered>, usize), Error> {
-    let times = required::<Int64Type>(group, TIME, rows)?;
-    let sequences = required::<Int64Type>(group, SEQUENCE, rows)?;
-    let severities = required::<Int32Type>(group, SEVERITY, rows)?;
-    let resources = required::<ByteArrayType>(group, RESOURCE, rows)?;
+    let times = required::<Int64Type>(SIGNAL, group, TIME, rows)?;
+    let sequences = required::<Int64Type>(SIGNAL, group, SEQUENCE, rows)?;
+    let severities = required::<Int32Type>(SIGNAL, group, SEVERITY, rows)?;
+    let resources = required::<ByteArrayType>(SIGNAL, group, RESOURCE, rows)?;
     let mut examined = rows.len() * 20;
     // Few distinct resources, so equal ones share their bytes.
     let mut shared: HashMap<&[u8], Bytes> = HashMap::new();
@@ -338,7 +273,7 @@ pub(crate) fn rows(
         })
         .collect();
     let mut bytes = |index, set: fn(&mut Row, Bytes)| -> Result<(), Error> {
-        let values = column::<ByteArrayType>(group, index, rows)?;
+        let values = column::<ByteArrayType>(SIGNAL, group, index, rows)?;
         for (out, value) in out.iter_mut().zip(values) {
             if let Some(value) = value {
                 examined += value.len();
@@ -360,8 +295,8 @@ pub(crate) fn rows(
         bytes(SCOPE_VERSION, |row, value| row.scope_version = value)?;
         bytes(TRACE_ID, |row, value| row.trace_id = value)?;
         bytes(SPAN_ID, |row, value| row.span_id = value)?;
-        let observed = required::<Int64Type>(group, OBSERVED, rows)?;
-        let flags = required::<Int32Type>(group, FLAGS, rows)?;
+        let observed = required::<Int64Type>(SIGNAL, group, OBSERVED, rows)?;
+        let flags = required::<Int32Type>(SIGNAL, group, FLAGS, rows)?;
         examined += rows.len() * 12;
         for ((out, observed), flags) in out.iter_mut().zip(observed).zip(flags) {
             out.row.observed = observed.cast_unsigned();
@@ -369,62 +304,4 @@ pub(crate) fn rows(
         }
     }
     Ok((out, examined))
-}
-
-/// What is left to merge of one file.
-struct Input {
-    reader: SerializedFileReader<File>,
-    group: usize,
-    /// The next row of the group.
-    row: usize,
-    ready: VecDeque<Buffered>,
-}
-
-impl Input {
-    fn fill(&mut self) -> Result<(), Error> {
-        while self.ready.is_empty() && self.group < self.reader.num_row_groups() {
-            let group = self.reader.get_row_group(self.group)?;
-            let len =
-                usize::try_from(group.metadata().num_rows()).map_err(|_| corrupt("row number"))?;
-            let end = len.min(self.row + CHUNK_ROWS);
-            let picked: Vec<usize> = (self.row..end).collect();
-            self.ready = rows(group.as_ref(), &picked, ALL_COLUMNS)?.0.into();
-            self.row = end;
-            if end == len {
-                self.group += 1;
-                self.row = 0;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Writes the rows of the files in order, holding one chunk of each.
-pub(crate) fn merge<'a>(
-    paths: impl Iterator<Item = &'a Path>,
-    writer: &mut LogWriter,
-) -> Result<(), Error> {
-    let mut inputs = paths
-        .map(|path| {
-            Ok(Input {
-                reader: open(File::open(path)?)?,
-                group: 0,
-                row: 0,
-                ready: VecDeque::new(),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    loop {
-        for input in &mut inputs {
-            input.fill()?;
-        }
-        let next = inputs
-            .iter_mut()
-            .filter(|input| !input.ready.is_empty())
-            .min_by_key(|input| input.ready.front().map(Buffered::position));
-        let Some(row) = next.and_then(|input| input.ready.pop_front()) else {
-            return Ok(());
-        };
-        writer.push(row)?;
-    }
 }
