@@ -612,7 +612,7 @@ Then run `sudo systemctl restart tinyobserve`.
 
 ### Storage engines
 
-`storage.logs` selects how log records are stored, `storage.metrics` how metric points are stored, and `storage.traces` how spans are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the three are independent. `"parquet"` is being evaluated: for logs and metrics, it stores more Batches per second in less disk space and searches logs faster, but it uses more memory, and some metric queries are slower. A `parquet` lookup by trace ID reads an index in every kept file, so its cost grows with the number of days that are kept. To use it for all three:
+`storage.logs` selects how log records are stored, `storage.metrics` how metric points are stored, and `storage.traces` how spans are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the three are independent. `"parquet"` is being evaluated: it stores more Batches per second in less disk space and searches logs faster, but it uses more memory, and some metric queries and lookups by trace ID are slower. A `parquet` lookup by trace ID reads an index in every kept file, so its cost grows with the number of days that are kept. To use it for all three:
 
 ```toml
 [storage]
