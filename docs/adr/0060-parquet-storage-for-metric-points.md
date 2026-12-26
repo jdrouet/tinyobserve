@@ -1,6 +1,7 @@
 # Parquet storage for metric points
 
 Amended by ADR 0062: the `parquet` engine also stores log records, with the same file lifecycle.
+Amended by ADR 0064: the `parquet` engine also stores spans, with the same file lifecycle.
 
 A second engine for metric points, next to the SQLite day files, to gain ingest and query performance. It is built from the `parquet` crate alone and sits behind the `MetricStore` and `PartitionStore` ports, in the adapter crate `telemetry-parquet`.
 

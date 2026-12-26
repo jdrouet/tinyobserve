@@ -15,13 +15,15 @@ use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteLogStore};
 mod differential;
 #[cfg(all(test, feature = "parquet"))]
 mod differential_logs;
+#[cfg(all(test, feature = "parquet"))]
+mod differential_traces;
 #[cfg(feature = "parquet")]
 mod replay;
 #[cfg(feature = "parquet")]
 mod verify;
 
 #[cfg(feature = "parquet")]
-use tinyobserve_telemetry_parquet::{ParquetLogStore, ParquetMetricStore};
+use tinyobserve_telemetry_parquet::{ParquetLogStore, ParquetMetricStore, ParquetTraceStore};
 
 const USAGE: &str = "usage: tinyobserve-storage-bench --store logs|metrics|traces --scenario NAME \
                      --data DIR --db DIR --commit SHA [--engine sqlite|parquet] [--runs N] \
@@ -194,7 +196,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
         None if verifying || replaying => Store::Metrics,
         store => store.ok_or("--store is required")?,
     };
-    let compacting = store != Store::Traces && scenario == "compact";
+    let compacting = scenario == "compact";
     let replaying = replaying && store == Store::Metrics;
     if !(compacting || verifying || replaying || store.scenarios().contains(&scenario.as_str())) {
         return Err(format!(
@@ -202,9 +204,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Opts, String> {
             store.as_str(),
             store.scenarios().join(", ")
         ));
-    }
-    if engine != Engine::Sqlite && store == Store::Traces {
-        return Err("--engine parquet stores logs and metrics only".into());
     }
     if compacting {
         if engine == Engine::Sqlite {
@@ -390,6 +389,11 @@ impl Batch {
                 Self::Logs(items) => store.append(items, received).map_err(write_failed),
                 _ => unreachable!("the store holds logs"),
             },
+            #[cfg(feature = "parquet")]
+            Backend::ParquetTraces(store) => match self {
+                Self::Traces(items) => store.append(items).map_err(write_failed),
+                _ => unreachable!("the store holds traces"),
+            },
         }
     }
 }
@@ -406,6 +410,8 @@ enum Backend {
     ParquetMetrics(ParquetMetricStore),
     #[cfg(feature = "parquet")]
     ParquetLogs(ParquetLogStore),
+    #[cfg(feature = "parquet")]
+    ParquetTraces(ParquetTraceStore),
 }
 
 impl Backend {
@@ -417,13 +423,15 @@ impl Backend {
                 Self::Sqlite(SqliteLogStore::start_with(dir, deadline).map_err(|e| at(&e))?)
             }
             #[cfg(feature = "parquet")]
-            Engine::Parquet if store == Store::Logs => {
-                Self::ParquetLogs(ParquetLogStore::open(dir).map_err(|e| at(&e))?)
-            }
-            #[cfg(feature = "parquet")]
-            Engine::Parquet => {
-                Self::ParquetMetrics(ParquetMetricStore::open(dir).map_err(|e| at(&e))?)
-            }
+            Engine::Parquet => match store {
+                Store::Logs => Self::ParquetLogs(ParquetLogStore::open(dir).map_err(|e| at(&e))?),
+                Store::Metrics => {
+                    Self::ParquetMetrics(ParquetMetricStore::open(dir).map_err(|e| at(&e))?)
+                }
+                Store::Traces => {
+                    Self::ParquetTraces(ParquetTraceStore::open(dir).map_err(|e| at(&e))?)
+                }
+            },
         })
     }
 
@@ -434,6 +442,7 @@ impl Backend {
             Self::Sqlite(_) => return None,
             Self::ParquetMetrics(store) => Box::new(|every| store.merge_segments(every)),
             Self::ParquetLogs(store) => Box::new(|every| store.merge_segments(every)),
+            Self::ParquetTraces(store) => Box::new(|every| store.merge_segments(every)),
         })
     }
 }
@@ -523,16 +532,25 @@ fn ingest(
 fn compact(store: Store, db: &Path) -> Result<Measured, Failure> {
     let at =
         |e: tinyobserve_telemetry_parquet::Error| Failure::Io(format!("{}: {e}", db.display()));
-    let spent = if store == Store::Logs {
-        let store = ParquetLogStore::open(db).map_err(at)?;
-        let started = Instant::now();
-        store.compact().map_err(at)?;
-        started.elapsed()
-    } else {
-        let store = ParquetMetricStore::open(db).map_err(at)?;
-        let started = Instant::now();
-        store.compact().map_err(at)?;
-        started.elapsed()
+    let spent = match store {
+        Store::Logs => {
+            let store = ParquetLogStore::open(db).map_err(at)?;
+            let started = Instant::now();
+            store.compact().map_err(at)?;
+            started.elapsed()
+        }
+        Store::Metrics => {
+            let store = ParquetMetricStore::open(db).map_err(at)?;
+            let started = Instant::now();
+            store.compact().map_err(at)?;
+            started.elapsed()
+        }
+        Store::Traces => {
+            let store = ParquetTraceStore::open(db).map_err(at)?;
+            let started = Instant::now();
+            store.compact().map_err(at)?;
+            started.elapsed()
+        }
     };
     Ok(Measured {
         samples: vec![nanos(spent)?],
@@ -642,6 +660,8 @@ impl Call {
             Backend::ParquetMetrics(parquet) => return self.run_parquet(parquet).await,
             #[cfg(feature = "parquet")]
             Backend::ParquetLogs(parquet) => return self.run_parquet_logs(parquet).await,
+            #[cfg(feature = "parquet")]
+            Backend::ParquetTraces(parquet) => return self.run_parquet_traces(parquet).await,
         };
         Ok(match self {
             Self::Aggregate(q) => {
@@ -716,6 +736,26 @@ impl Call {
                 (spent, counts.severity.total)
             }
             _ => unreachable!("the store holds logs"),
+        })
+    }
+
+    #[cfg(feature = "parquet")]
+    async fn run_parquet_traces(
+        self,
+        store: &ParquetTraceStore,
+    ) -> Result<(Duration, u64), telemetry::QueryError> {
+        Ok(match self {
+            Self::Search(q) => {
+                let search =
+                    async { store.search_traces(&q, telemetry::DEFAULT_TRACE_LIMIT, None) };
+                let (page, spent) = timed(search).await?;
+                (spent, page.traces.len() as u64)
+            }
+            Self::Lookup(id) => {
+                let (trace, spent) = timed(async { store.trace(&id) }).await?;
+                (spent, trace.map_or(0, |trace| trace.spans.len()) as u64)
+            }
+            _ => unreachable!("the store holds traces"),
         })
     }
 }
@@ -1734,18 +1774,7 @@ mod tests {
     #[cfg(feature = "parquet")]
     #[test]
     fn parse_rejects_engine_misuse() {
-        let cases: [(&[&str], &str); 5] = [
-            (
-                &[
-                    "--store",
-                    "traces",
-                    "--scenario",
-                    "search",
-                    "--engine",
-                    "parquet",
-                ],
-                "--engine parquet stores logs and metrics only",
-            ),
+        let cases: [(&[&str], &str); 4] = [
             (
                 &["--store", "metrics", "--scenario", "compact"],
                 "compact needs --engine parquet",
@@ -1813,6 +1842,38 @@ mod tests {
         compare();
         execute(query_args("logs", "compact", &data, &store, &parquet)).unwrap();
         assert!(store.join("logs/2026-12-10.parquet").is_file());
+        compare();
+    }
+
+    #[cfg(feature = "parquet")]
+    #[test]
+    fn parquet_trace_scenarios_answer_as_sqlite() {
+        let dir = TempDir::new("parquet-traces");
+        let data = dataset(&dir.0);
+        let parquet = ["--engine", "parquet"];
+        for (db, extra) in [("sqlite", &[][..]), ("parquet", &parquet)] {
+            let mut list = ingest_args("traces", &data, &dir.0.join(db), "1");
+            list.extend(extra.iter().map(ToString::to_string));
+            assert_eq!(execute(list).unwrap()["engine"], db);
+        }
+        let mut list = ingest_args("traces", &data, &dir.0.join("merged"), "1");
+        list.extend(["--engine", "parquet", "--merge-every", "4"].map(String::from));
+        assert_eq!(execute(list).unwrap()["merge_every"], 4);
+        let (sqlite, store) = (dir.0.join("sqlite/run-1"), dir.0.join("parquet/run-1"));
+        let items = |scenario: &str, db: &Path, extra: &[&str]| {
+            let report = execute(query_args("traces", scenario, &data, db, extra)).unwrap();
+            report["items"].clone()
+        };
+        let compare = || {
+            for (scenario, count) in [("search", 2), ("lookup", 2)] {
+                let found = items(scenario, &store, &parquet);
+                assert_eq!(found, count, "{scenario}");
+                assert_eq!(found, items(scenario, &sqlite, &[]), "{scenario}");
+            }
+        };
+        compare();
+        execute(query_args("traces", "compact", &data, &store, &parquet)).unwrap();
+        assert!(store.join("traces/2026-12-10.parquet").is_file());
         compare();
     }
 

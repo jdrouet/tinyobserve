@@ -533,7 +533,7 @@ jobs:
           test "$(systemctl show -p InvocationID --value tinyobserve)" = "$id"
           test "$(systemctl is-active tinyobserve)" = active
 
-          # The Parquet engine is in the package, and going back to SQLite shows the earlier logs
+          # The Parquet engine is in the package, and going back to SQLite shows the earlier data
           logs_found() {
             now="$(date +%s)"
             curl --silent --show-error --fail --max-time 5 --request POST \
@@ -543,22 +543,49 @@ jobs:
               http://127.0.0.1:8080/api/logs/search | jq '.logs | length'
           }
           test "$(logs_found)" -ge 1
-          sudo sed -i -e 's/^#logs = "sqlite"$/logs = "parquet"/' -e 's/^#metrics = "sqlite"$/metrics = "parquet"/' "$conf"
-          test "$(sudo grep -cE '^(logs|metrics) = "parquet"$' "$conf")" = 2
+          # One span that starts now: the service refuses a span with no recent start time
+          post_span() {
+            python3 -I -c 'import struct, sys, time; t = struct.pack("<Q", time.time_ns()); span = b"\x0a\x10" + b"\x01" * 16 + b"\x12\x08" + b"\x01" * 8 + b"\x39" + t + b"\x41" + t; scope = b"\x12" + bytes([len(span)]) + span; resource = b"\x12" + bytes([len(scope)]) + scope; sys.stdout.buffer.write(b"\x0a" + bytes([len(resource)]) + resource)' > span.bin
+            curl --silent --show-error --fail --output /dev/null \
+              --retry 10 --retry-delay 1 --retry-connrefused --max-time 10 \
+              --header "Authorization: Bearer $ingest" \
+              --header 'Content-Type: application/x-protobuf' \
+              --data-binary @span.bin \
+              http://127.0.0.1:4318/v1/traces
+          }
+          traces_found() {
+            now="$(date +%s)"
+            curl --silent --show-error --fail --max-time 5 --request POST \
+              --header "Authorization: Bearer $api" \
+              --header 'Content-Type: application/json' \
+              --data "{\"start_unix_nano\": \"$(( (now - 3600) * 1000000000 ))\", \"end_unix_nano\": \"$(( (now + 60) * 1000000000 ))\"}" \
+              http://127.0.0.1:8080/api/traces/search | jq '.traces | length'
+          }
+          post_span
+          test "$(traces_found)" = 1
+          sudo sed -i -e 's/^#logs = "sqlite"$/logs = "parquet"/' -e 's/^#metrics = "sqlite"$/metrics = "parquet"/' -e 's/^#traces = "sqlite"$/traces = "parquet"/' "$conf"
+          test "$(sudo grep -cE '^(logs|metrics|traces) = "parquet"$' "$conf")" = 3
           mark
           sudo systemctl restart tinyobserve
           wait_ready
           wait_journal 'log days of the sqlite engine, which is not selected, kept until retention but not queried: '
+          wait_journal 'trace days of the sqlite engine, which is not selected, kept until retention but not queried: '
           test "$(logs_found)" = 0
           post_record "$ingest"
           test "$(logs_found)" = 1
           test -n "$(sudo find /var/lib/tinyobserve/logs -name '*.wal' -size +0)"
-          sudo sed -i -E 's/^(logs|metrics) = "parquet"$/#\1 = "sqlite"/' "$conf"
+          test "$(traces_found)" = 0
+          post_span
+          test "$(traces_found)" = 1
+          test -n "$(sudo find /var/lib/tinyobserve/traces -name '*.wal' -size +0)"
+          sudo sed -i -E 's/^(logs|metrics|traces) = "parquet"$/#\1 = "sqlite"/' "$conf"
           mark
           sudo systemctl restart tinyobserve
           wait_ready
           wait_journal 'log days of the parquet engine, which is not selected, kept until retention but not queried: '
+          wait_journal 'trace days of the parquet engine, which is not selected, kept until retention but not queried: '
           test "$(logs_found)" -ge 1
+          test "$(traces_found)" = 1
 
           # Upgrade keeps the edited config and restarts the service
           echo '# local edit' | sudo tee -a "$conf" > /dev/null
