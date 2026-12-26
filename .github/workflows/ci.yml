@@ -56,16 +56,12 @@ jobs:
         run: cargo build --workspace --locked
       - name: Test
         run: cargo test --workspace --locked
-      - name: Clippy without the UI
+      - name: Clippy without default features
         run: cargo clippy -p tinyobserve --no-default-features --all-targets --locked -- -D warnings
-      - name: Build without the UI
+      - name: Build without default features
         run: cargo build -p tinyobserve --no-default-features --locked
-      - name: Test without the UI
+      - name: Test without default features
         run: cargo test -p tinyobserve --no-default-features --locked
-      - name: Clippy with Parquet
-        run: cargo clippy -p tinyobserve --features parquet --all-targets --locked -- -D warnings
-      - name: Test with Parquet
-        run: cargo test -p tinyobserve --features parquet --locked
       - name: Clippy with fault injection
         run: cargo clippy -p tinyobserve --features fault-injection --all-targets --locked -- -D warnings
       - name: Test with fault injection

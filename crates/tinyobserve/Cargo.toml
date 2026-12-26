@@ -22,7 +22,7 @@ maintainer-scripts = "../../deploy/debian/"
 systemd-units = { unit-scripts = "../../deploy", enable = true, start = true, restart-after-upgrade = true, stop-on-upgrade = false }
 
 [features]
-default = ["ui"]
+default = ["ui", "parquet"]
 ui = ["dep:tinyobserve-telemetry-ui"]
 fault-injection = ["tinyobserve-telemetry-sqlite/fault-injection"]
 parquet = ["dep:tinyobserve-telemetry-parquet"]
