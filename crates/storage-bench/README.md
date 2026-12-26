@@ -25,7 +25,7 @@ tinyobserve-storage-bench --scenario replay --from DIR --day DATE --batch-points
 - `--commit` is required. Pass `"$(git rev-parse HEAD)"`; a copy built in Docker has no `.git`.
 - `--runs` is the number of timed samples, at least 1, default 5.
 - `--warmup` is the number of untimed calls before the samples, default 1, `0` allowed. `ingest` ignores it.
-- `--engine` is the metric storage adapter, default `sqlite`. `parquet` takes `--store metrics` only (see Parquet engine).
+- `--engine` is the storage adapter, default `sqlite`. `parquet` takes `--store logs` or `--store metrics` (see Parquet engine).
 
 | Store | Scenario | Port call | Window | Items |
 | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ On day data `severity-counts` can be partial: read it as a lower bound, not as a
 
 `ingest` leaves the store as an acknowledged Batch does: the Points that no automatic flush wrote stay in the WAL and in memory. The tool never calls `flush`. A query replays that WAL when it opens the store, outside the timed region. The replay still counts in the CPU time and peak memory of the process.
 
-`compact` (`--store metrics --engine parquet`) times one `compact()` of the store at `--db`, which includes the flush of the buffer. Opening the store is not timed. There is no warm-up, `--runs` is 1 and can be omitted, and `items` is 0. The store is changed: ingest again to repeat it.
+`compact` (`--store logs` or `--store metrics`, with `--engine parquet`) times one `compact()` of the store at `--db`, which includes the flush of the buffer. Opening the store is not timed. There is no warm-up, `--runs` is 1 and can be omitted, and `items` is 0. The store is changed: ingest again to repeat it.
 
 ## Verify
 

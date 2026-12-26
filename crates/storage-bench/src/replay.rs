@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tinyobserve_telemetry::Point;
-use tinyobserve_telemetry_parquet::ParquetMetricStore;
 use tinyobserve_telemetry_sqlite::{STATEMENT_DEADLINE, SqliteStore};
 use tokio::runtime::Runtime;
 
@@ -234,12 +233,12 @@ impl Merges {
         every: Option<usize>,
         append: impl FnOnce() -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let (Backend::Parquet(store), Some(every)) = (backend, every) else {
+        let (Some(merge), Some(every)) = (backend.merger(), every) else {
             return append();
         };
         thread::scope(|scope| {
             let (appending, stopped) = mpsc::channel();
-            let running = scope.spawn(move || self.merge_while(store, every, &stopped));
+            let running = scope.spawn(move || self.merge_while(&*merge, every, &stopped));
             let appended = append();
             drop(appending);
             // A failed merge can be why an append was refused.
@@ -253,15 +252,13 @@ impl Merges {
     /// Merges until the sender of `appending` is dropped.
     fn merge_while(
         &mut self,
-        store: &ParquetMetricStore,
+        merge: &dyn Fn(usize) -> Result<usize, tinyobserve_telemetry_parquet::Error>,
         every: usize,
         appending: &mpsc::Receiver<()>,
     ) -> Result<(), Failure> {
         while appending.recv_timeout(MERGE_PAUSE) == Err(mpsc::RecvTimeoutError::Timeout) {
             let started = Instant::now();
-            let count = store
-                .merge_segments(every)
-                .map_err(|e| Failure::Io(format!("merge: {e}")))?;
+            let count = merge(every).map_err(|e| Failure::Io(format!("merge: {e}")))?;
             if count > 0 {
                 let taken = started.elapsed();
                 self.count += count;
@@ -329,7 +326,7 @@ pub(crate) fn replay(
     let source =
         SqliteStore::open(from).map_err(|e| Failure::Io(format!("{}: {e}", from.display())))?;
     let dir = claim(db, 1)?.remove(0);
-    let backend = Backend::open(engine, &dir, STATEMENT_DEADLINE)?;
+    let backend = Backend::open(engine, Store::Metrics, &dir, STATEMENT_DEADLINE)?;
     let mut merges = Merges::default();
     let appended = merges.during(&backend, args.merge_every, || {
         runtime.block_on(append_day(&source, day, limit, &backend))

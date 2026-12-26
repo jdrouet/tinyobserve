@@ -4,6 +4,7 @@ Amended by ADR 0050: the preflight records the load and no longer refuses on it;
 
 Amended by ADR 0052: results also record resource use, bench store file sizes, the workstation CPU and k6's dropped iterations; the constant-rate confirmation run is committed as `docs/experiments/results/<sha12>/load-ingest-constant-day-warm.json`; `bench --profile` runs perf under the lock and publishes a profile instead of a result.
 Amended by ADR 0061: `load` takes `--engine sqlite|parquet`; with `parquet` the runner builds with the feature and sets `storage.metrics`.
+Amended by ADR 0062: with `parquet`, `load` also sets `storage.logs` if the measured commit has that key, and `bench` takes the Parquet engines for logs.
 
 Issue #614. The storage benchmarks (ADR 0047) and the load scenarios (ADR 0048) give numbers only when they run the same way each time: the same build, the same dataset, a known cache state and an idle host. Run by hand, the steps drift, two runs can overlap, and oracle2 can be left with a stray process. One script owns the procedure and writes a result file with what a later reader needs to compare two runs.
 
