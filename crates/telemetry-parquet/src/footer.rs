@@ -56,16 +56,25 @@ fn entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str> {
         .as_deref()
 }
 
+/// The offset and length of the blob that the footer entry `name` points to.
+pub(crate) fn location(
+    metadata: &ParquetMetaData,
+    name: &str,
+    signal: Signal,
+) -> Result<(u64, usize), Error> {
+    entry(metadata, name)
+        .and_then(|location| location.split_once(':'))
+        .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
+        .ok_or(Error::Corrupt(signal, "footer metadata"))
+}
+
 pub(crate) fn blob(
     metadata: &ParquetMetaData,
     file: &File,
     name: &str,
     signal: Signal,
 ) -> Result<Bytes, Error> {
-    let (offset, length) = entry(metadata, name)
-        .and_then(|location| location.split_once(':'))
-        .and_then(|(offset, length)| Some((offset.parse().ok()?, length.parse().ok()?)))
-        .ok_or(Error::Corrupt(signal, "footer metadata"))?;
+    let (offset, length) = location(metadata, name, signal)?;
     Ok(file.get_bytes(offset, length)?)
 }
 

@@ -11,6 +11,7 @@ mod rows;
 mod store;
 #[cfg(test)]
 mod tests;
+mod traces;
 mod wal;
 mod walk;
 mod wire;
@@ -28,6 +29,7 @@ use kind::{Day, Inner, Kind};
 
 pub use logs::{ParquetLogHandle, ParquetLogStore};
 pub use metrics::{ParquetMetricHandle, ParquetMetricStore};
+pub use traces::{ParquetTraceHandle, ParquetTraceStore};
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
