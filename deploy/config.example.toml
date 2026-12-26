@@ -7,8 +7,9 @@ read_timeout_secs = 10
 [storage]
 # Keep in sync with StateDirectory in the systemd unit.
 data_dir = "/var/lib/tinyobserve"
-# Engine of the metrics: "sqlite" or "parquet". "parquet" needs a build with the parquet feature,
-# which the release packages and images do not have. See docs/install.md before changing it.
+# Engines of the logs and of the metrics, each "sqlite" or "parquet". "parquet" needs a build with the
+# parquet feature, which the release packages and images do not have. See docs/install.md first.
+#logs = "sqlite"
 #metrics = "sqlite"
 
 # Optional. Serves the query API and the web UI.

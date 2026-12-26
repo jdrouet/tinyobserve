@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
 
@@ -11,8 +11,9 @@ use prost::Message;
 use serde_json::{Value, json};
 use tinyobserve_telemetry::day_name;
 use tinyobserve_telemetry_otlp::{
-    ExportMetricsServiceRequest, Gauge, Metric, NumberDataPoint, ResourceMetrics, ScopeMetrics,
-    metric, number_data_point,
+    ExportLogsServiceRequest, ExportMetricsServiceRequest, Gauge, LogRecord, Metric,
+    NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ScopeLogs, ScopeMetrics, metric,
+    number_data_point,
 };
 use tinyobserve_telemetry_parquet::ParquetMetricStore;
 
@@ -35,16 +36,28 @@ struct Server {
 }
 
 impl Server {
+    /// Metrics on `engine`, logs on `SQLite`.
     fn start(dir: common::Tree, engine: &str) -> Self {
-        Self::launch(dir, engine, 99, "")
+        Self::launch(dir, "sqlite", engine, 99, "")
     }
 
-    fn launch(dir: common::Tree, engine: &str, disk_cap_percent: u8, extra: &str) -> Self {
+    /// Logs on `engine`, metrics on `SQLite`.
+    fn start_logs(dir: common::Tree, engine: &str) -> Self {
+        Self::launch(dir, engine, "sqlite", 99, "")
+    }
+
+    fn launch(
+        dir: common::Tree,
+        logs: &str,
+        metrics: &str,
+        disk_cap_percent: u8,
+        extra: &str,
+    ) -> Self {
         let config = dir.join("config.toml");
         fs::write(
             &config,
             format!(
-                "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nmetrics = \"{engine}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
+                "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nlogs = \"{logs}\"\nmetrics = \"{metrics}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
                 dir.join("data").display().to_string()
             ),
         )
@@ -88,6 +101,25 @@ impl Server {
         self.dir.join("data/metrics")
     }
 
+    fn logs_dir(&self) -> PathBuf {
+        self.dir.join("data/logs")
+    }
+
+    /// The bodies the search returns, newest first.
+    fn bodies(&self) -> Vec<String> {
+        let found = self.post("/api/logs/search", &range());
+        bodies(&found)
+    }
+
+    fn mcp(&self, tool: &str) -> Value {
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": range()}});
+        let answer = self.post("/mcp", &call);
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(text).unwrap()
+    }
+
     fn post(&self, path: &str, body: &Value) -> Value {
         let body = body.to_string();
         let length = body.len().to_string();
@@ -111,17 +143,95 @@ impl Server {
     }
 
     /// The line that counts the days of the engine that is not selected.
-    fn unselected(&self) -> Option<&str> {
+    fn unselected(&self, noun: &str) -> Option<&str> {
+        let start = format!("{noun} days of the ");
         let mut lines = self.startup.iter();
-        let line = lines.find(|line| line.starts_with("metric days of the "));
+        let line = lines.find(|line| line.starts_with(&start));
         line.map(String::as_str)
     }
 }
 
-fn unselected_line(engine: &str, days: usize) -> String {
+fn unselected_line(noun: &str, engine: &str, days: usize) -> String {
     format!(
-        "metric days of the {engine} engine, which is not selected, kept until retention but not queried: {days}"
+        "{noun} days of the {engine} engine, which is not selected, kept until retention but not queried: {days}"
     )
+}
+
+fn bodies(found: &Value) -> Vec<String> {
+    let logs = found["logs"].as_array().unwrap().iter();
+    logs.map(|log| log["body"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn line(time: u64, body: &str) -> LogRecord {
+    LogRecord {
+        time_unix_nano: time,
+        severity_number: 17,
+        body: string(body),
+        ..Default::default()
+    }
+}
+
+fn logs_request(records: Vec<LogRecord>) -> Vec<u8> {
+    ExportLogsServiceRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(Resource {
+                attributes: vec![attr("service.name", string("svc"))],
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: records,
+            }],
+        }],
+    }
+    .encode_to_vec()
+}
+
+fn ingest_logs(server: &Server, records: Vec<LogRecord>) {
+    let body = logs_request(records);
+    let length = body.len().to_string();
+    let headers = [
+        ("authorization", "Bearer secret"),
+        ("content-type", "application/x-protobuf"),
+        ("content-length", &length),
+    ];
+    let response = exchange(server.ingest, "POST", "/v1/logs", &headers, &body);
+    assert_eq!(response.status, 200);
+}
+
+/// A signal with a Parquet engine, and how to store and see one named item of it.
+struct Subject {
+    noun: &'static str,
+    folder: &'static str,
+    ingest: fn(&Server, &str),
+    shown: fn(&Server) -> Vec<String>,
+}
+
+const METRICS: Subject = Subject {
+    noun: "metric",
+    folder: "data/metrics",
+    ingest: |server, name| {
+        ingest_metrics(server.ingest, "svc", vec![gauge(name, now_nanos(), 1)]);
+    },
+    shown: Server::names,
+};
+
+const LOGS: Subject = Subject {
+    noun: "log",
+    folder: "data/logs",
+    ingest: |server, name| ingest_logs(server, vec![line(now_nanos(), name)]),
+    shown: Server::bodies,
+};
+
+impl Subject {
+    /// `engine` for this signal, `SQLite` for the other.
+    fn launch(&self, dir: common::Tree, engine: &str, disk_cap_percent: u8) -> Server {
+        let (logs, metrics) = match self.noun {
+            "log" => (engine, "sqlite"),
+            _ => ("sqlite", engine),
+        };
+        Server::launch(dir, logs, metrics, disk_cap_percent, "")
+    }
 }
 
 /// The last hour and the next minute.
@@ -159,7 +269,7 @@ fn gauge(name: &str, time: u64, value: i64) -> Metric {
 #[test]
 fn points_are_stored_in_parquet_queried_and_kept_once_over_a_retry() {
     let server = Server::start(common::tmp("parquet_query"), "parquet");
-    assert_eq!(server.unselected(), None);
+    assert_eq!(server.unselected("metric"), None);
     let batch = vec![gauge("temp", now_nanos() - SEC, 7)];
     ingest_metrics(server.ingest, "svc", batch.clone());
 
@@ -192,15 +302,55 @@ fn points_are_stored_in_parquet_queried_and_kept_once_over_a_retry() {
 }
 
 #[test]
-fn a_monitor_on_a_metric_fires_from_parquet() {
-    let monitor = "[[alerting.monitors]]\nname = \"hot\"\ninterval_secs = 1\ncondition = { comparison = \">\", threshold = 50 }\nquery = { metric = \"temp\", aggregation = \"max\", step_secs = 1 }\nno_data = false\n";
-    let server = Server::launch(common::tmp("parquet_alert"), "parquet", 99, monitor);
-    // Into the future, so a late evaluation still has data in its Step.
-    let start = now_nanos() - 3 * SEC;
-    let points = (0..600)
-        .map(|n| gauge("temp", start + n * SEC / 10, 90))
-        .collect();
-    ingest_metrics(server.ingest, "svc", points);
+fn logs_are_stored_in_parquet_searched_counted_and_kept_once_over_a_retry() {
+    let server = Server::start_logs(common::tmp("parquet_logs"), "parquet");
+    // The second record has no time, so only its receipt tells a retry apart.
+    let batch = vec![line(now_nanos() - SEC, "timed"), line(0, "untimed")];
+    ingest_logs(&server, batch.clone());
+
+    let stored = ["untimed", "timed"];
+    assert_eq!(server.bodies(), stored);
+    let counts = server.post("/api/logs/counts", &range());
+    assert_eq!(counts["total"], 2, "{counts}");
+    assert_eq!(counts["severity"]["error"], 2, "{counts}");
+    assert_eq!(
+        counts["services"]["top"],
+        json!([{"name": "svc", "count": 2}])
+    );
+    assert_eq!(bodies(&server.mcp("search_logs")), stored);
+    assert_eq!(server.mcp("count_logs")["total"], 2);
+
+    let server = Server::start_logs(server.kill(), "parquet");
+    assert_eq!(server.bodies(), stored);
+    ingest_logs(&server, batch);
+    assert_eq!(server.bodies(), stored);
+    let mut files = fs::read_dir(server.logs_dir()).unwrap();
+    assert!(files.all(|file| !file.unwrap().path().to_string_lossy().contains(".sqlite")));
+}
+
+#[test]
+fn each_signal_uses_its_own_engine() {
+    for (logs, metrics) in [("parquet", "sqlite"), ("sqlite", "parquet")] {
+        let dir = common::tmp(&format!("parquet_mixed_{logs}_logs"));
+        let server = Server::launch(dir, logs, metrics, 99, "");
+        ingest_logs(&server, vec![line(now_nanos(), "hello")]);
+        ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
+        let server = Server::launch(server.kill(), logs, metrics, 99, "");
+        assert_eq!(server.bodies(), ["hello"], "{logs} logs");
+        assert_eq!(server.names(), ["temp"], "{metrics} metrics");
+        for (folder, engine) in [(server.logs_dir(), logs), (server.metrics_dir(), metrics)] {
+            let mut files = fs::read_dir(&folder).unwrap();
+            let sqlite = files.any(|file| {
+                let name = file.unwrap().file_name().into_string().unwrap();
+                name.ends_with(".sqlite")
+            });
+            assert_eq!(sqlite, engine == "sqlite", "{}", folder.display());
+        }
+    }
+}
+
+/// Waits for the Monitor `hot` to fire.
+fn fires(server: &Server) {
     common::wait_for(&server.lines, common::TIMEOUT, |line| {
         (line.starts_with("alert hot ") && line.ends_with("ok -> firing")).then_some(())
     })
@@ -208,22 +358,38 @@ fn a_monitor_on_a_metric_fires_from_parquet() {
 }
 
 #[test]
-fn a_failed_parquet_write_ends_the_process() {
-    let mut server = Server::start(common::tmp("parquet_writer"), "parquet");
-    let time = now_nanos() - SEC;
+fn a_monitor_on_logs_fires_from_parquet() {
+    let monitor = "[[alerting.monitors]]\nname = \"hot\"\ninterval_secs = 1\ncondition = { comparison = \">\", threshold = 1 }\nquery = { signal = \"logs\", min_severity = \"error\", step_secs = 1 }\n";
+    let dir = common::tmp("parquet_log_alert");
+    let server = Server::launch(dir, "parquet", "sqlite", 99, monitor);
+    // Into the future, so a late evaluation still has lines in its Step.
+    let start = now_nanos() - 3 * SEC;
+    let records = (0..600)
+        .map(|n| line(start + n * SEC / 10, "boom"))
+        .collect();
+    ingest_logs(&server, records);
+    fires(&server);
+}
+
+#[test]
+fn a_monitor_on_a_metric_fires_from_parquet() {
+    let monitor = "[[alerting.monitors]]\nname = \"hot\"\ninterval_secs = 1\ncondition = { comparison = \">\", threshold = 50 }\nquery = { metric = \"temp\", aggregation = \"max\", step_secs = 1 }\nno_data = false\n";
+    let dir = common::tmp("parquet_alert");
+    let server = Server::launch(dir, "sqlite", "parquet", 99, monitor);
+    // Into the future, so a late evaluation still has data in its Step.
+    let start = now_nanos() - 3 * SEC;
+    let points = (0..600)
+        .map(|n| gauge("temp", start + n * SEC / 10, 90))
+        .collect();
+    ingest_metrics(server.ingest, "svc", points);
+    fires(&server);
+}
+
+/// Sends `body` once the log of its day cannot be created, and expects the process to end.
+fn write_ends_the_process(mut server: Server, folder: &Path, path: &str, body: &[u8]) {
     // A folder where the log of the day has to be created.
-    let day = day_name(time / DAY);
-    fs::create_dir(server.metrics_dir().join(format!("{day}.0.wal"))).unwrap();
-    let body = ExportMetricsServiceRequest {
-        resource_metrics: vec![ResourceMetrics {
-            resource: None,
-            scope_metrics: vec![ScopeMetrics {
-                scope: None,
-                metrics: vec![gauge("temp", time, 1)],
-            }],
-        }],
-    }
-    .encode_to_vec();
+    let day = day_name(now_nanos() / DAY);
+    fs::create_dir(folder.join(format!("{day}.0.wal"))).unwrap();
     let length = body.len().to_string();
     let headers = [
         ("authorization", "Bearer secret"),
@@ -233,10 +399,10 @@ fn a_failed_parquet_write_ends_the_process() {
     // The process can end before it answers, so the response is not read as HTTP.
     let mut stream = TcpStream::connect(server.ingest).unwrap();
     stream.set_read_timeout(Some(common::TIMEOUT)).unwrap();
-    let head = common::head("POST", "/v1/metrics", &headers);
+    let head = common::head("POST", path, &headers);
     let _ = stream
         .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(&body));
+        .and_then(|()| stream.write_all(body));
     let mut answer = Vec::new();
     let _ = stream.read_to_end(&mut answer);
     assert!(!answer.starts_with(b"HTTP/1.1 200"));
@@ -251,50 +417,97 @@ fn a_failed_parquet_write_ends_the_process() {
 }
 
 #[test]
+fn a_failed_parquet_write_ends_the_process() {
+    let server = Server::start(common::tmp("parquet_writer"), "parquet");
+    let body = ExportMetricsServiceRequest {
+        resource_metrics: vec![ResourceMetrics {
+            resource: None,
+            scope_metrics: vec![ScopeMetrics {
+                scope: None,
+                metrics: vec![gauge("temp", now_nanos(), 1)],
+            }],
+        }],
+    }
+    .encode_to_vec();
+    let folder = server.metrics_dir();
+    write_ends_the_process(server, &folder, "/v1/metrics", &body);
+}
+
+#[test]
+fn a_failed_parquet_log_write_ends_the_process() {
+    let server = Server::start_logs(common::tmp("parquet_log_writer"), "parquet");
+    let body = logs_request(vec![line(now_nanos(), "lost")]);
+    let folder = server.logs_dir();
+    write_ends_the_process(server, &folder, "/v1/logs", &body);
+}
+
+#[test]
 fn each_engine_shows_its_own_days_again_after_switching_back() {
-    let server = Server::start(common::tmp("parquet_switch"), "sqlite");
-    assert_eq!(server.unselected(), None);
-    ingest_metrics(server.ingest, "svc", vec![gauge("first", now_nanos(), 1)]);
+    for subject in [METRICS, LOGS] {
+        let Subject {
+            noun,
+            ingest,
+            shown,
+            ..
+        } = subject;
+        let dir = common::tmp(&format!("parquet_switch_{noun}"));
+        let server = subject.launch(dir, "sqlite", 99);
+        assert_eq!(server.unselected(noun), None);
+        ingest(&server, "first");
 
-    let server = Server::start(server.stop(), "parquet");
-    assert_eq!(server.unselected(), Some(&*unselected_line("sqlite", 1)));
-    assert!(server.names().is_empty());
-    ingest_metrics(server.ingest, "svc", vec![gauge("second", now_nanos(), 2)]);
-    assert_eq!(server.names(), ["second"]);
+        let server = subject.launch(server.stop(), "parquet", 99);
+        let hidden = unselected_line(noun, "sqlite", 1);
+        assert_eq!(server.unselected(noun), Some(&*hidden));
+        assert!(shown(&server).is_empty(), "{noun}");
+        ingest(&server, "second");
+        assert_eq!(shown(&server), ["second"]);
 
-    let server = Server::start(server.stop(), "sqlite");
-    assert_eq!(server.unselected(), Some(&*unselected_line("parquet", 1)));
-    assert_eq!(server.names(), ["first"]);
+        let server = subject.launch(server.stop(), "sqlite", 99);
+        let hidden = unselected_line(noun, "parquet", 1);
+        assert_eq!(server.unselected(noun), Some(&*hidden));
+        assert_eq!(shown(&server), ["first"]);
 
-    let server = Server::start(server.stop(), "parquet");
-    assert_eq!(server.names(), ["second"]);
+        let server = subject.launch(server.stop(), "parquet", 99);
+        assert_eq!(shown(&server), ["second"]);
+    }
 }
 
 #[test]
 fn retention_and_the_disk_cap_delete_days_of_the_unselected_engine() {
-    for (engine, other, ext) in [
-        ("sqlite", "parquet", "parquet"),
-        ("parquet", "sqlite", "sqlite"),
-    ] {
-        let server = Server::start(common::tmp(&format!("parquet_delete_{engine}")), engine);
-        ingest_metrics(server.ingest, "svc", vec![gauge("temp", now_nanos(), 1)]);
-        let metrics = server.metrics_dir();
-        let expired = metrics.join(format!("1970-01-01.{ext}"));
-        let old = metrics.join(format!("{}.{ext}", day_name(now_nanos() / DAY - 3)));
-        let dir = server.stop();
-        fs::write(&expired, b"x").unwrap();
-        fs::write(&old, b"x").unwrap();
+    for subject in [METRICS, LOGS] {
+        for (engine, other, ext) in [
+            ("sqlite", "parquet", "parquet"),
+            ("parquet", "sqlite", "sqlite"),
+        ] {
+            let Subject {
+                noun,
+                ingest,
+                shown,
+                ..
+            } = subject;
+            let case = format!("{noun}s on {engine}");
+            let dir = common::tmp(&format!("parquet_delete_{noun}_{engine}"));
+            let server = subject.launch(dir, engine, 99);
+            ingest(&server, "temp");
+            let folder = server.dir.join(subject.folder);
+            let expired = folder.join(format!("1970-01-01.{ext}"));
+            let old = folder.join(format!("{}.{ext}", day_name(now_nanos() / DAY - 3)));
+            let dir = server.stop();
+            fs::write(&expired, b"x").unwrap();
+            fs::write(&old, b"x").unwrap();
 
-        let server = Server::start(dir, engine);
-        assert!(!expired.exists(), "{engine}");
-        assert!(old.exists(), "{engine}");
-        assert_eq!(server.unselected(), Some(&*unselected_line(other, 1)));
+            let server = subject.launch(dir, engine, 99);
+            assert!(!expired.exists(), "{case}");
+            assert!(old.exists(), "{case}");
+            let hidden = unselected_line(noun, other, 1);
+            assert_eq!(server.unselected(noun), Some(&*hidden));
 
-        // A cap of 1 relies on the host disk being more than 1% used.
-        let server = Server::launch(server.stop(), engine, 1, "");
-        assert!(!old.exists(), "{engine}");
-        assert_eq!(server.unselected(), None, "{engine}");
-        assert_eq!(server.names(), ["temp"], "{engine}");
+            // A cap of 1 relies on the host disk being more than 1% used.
+            let server = subject.launch(server.stop(), engine, 1);
+            assert!(!old.exists(), "{case}");
+            assert_eq!(server.unselected(noun), None, "{case}");
+            assert_eq!(shown(&server), ["temp"], "{case}");
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 
 Amended by ADR 0032: a log record with no time joins the Batch key without its time and is stored once per 60 seconds by a receipt key.
 Amended by ADR 0060: the `parquet` engine keeps the Batch keys of a day in its log records and in the footers of its files.
+Amended by ADR 0062: the `parquet` engine also stores log records, and keeps their Batch keys in its write-ahead logs and footers.
 
 A Batch that spans several UTC days commits one day file at a time, and a collector retries a Batch after a failure or a lost 200. Each day file therefore records which parts of a Batch it already holds, in the same transaction as the rows, so a retry stores each row once. This covers logs, metrics and traces, which share one write path. Reads are untouched.
 
