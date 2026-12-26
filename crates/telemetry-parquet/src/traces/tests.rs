@@ -423,6 +423,28 @@ fn a_search_that_drops_every_trace_stops_at_the_budget() {
 }
 
 #[test]
+fn days_of_one_span_use_the_budget_of_a_search() {
+    let dir = temp_dir("traces_small_days");
+    let store = open(&dir);
+    for day in 0..30 {
+        store.append(vec![span(day, day * DAY)]).unwrap();
+    }
+    store.compact().unwrap();
+    store.inner.lock().unwrap().limits.examined_bytes = 100 * 1024;
+    let errors = TraceQuery {
+        end_unix_nano: 30 * DAY,
+        errors_only: true,
+        ..everything()
+    };
+    // Each trace probes 30 files, so four of them use the budget.
+    let page = store.search_traces(&errors, 20, None).unwrap();
+    assert!(
+        page.next
+            .is_some_and(|next| next.time_unix_nano >= 25 * DAY)
+    );
+}
+
+#[test]
 fn a_lookup_is_cut_at_the_span_and_byte_limits_under_a_whole_summary() {
     let dir = temp_dir("traces_truncated");
     let store = open(&dir);

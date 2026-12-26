@@ -12,6 +12,8 @@ use crate::{Check, Error, hash};
 pub(crate) const KEY: &str = "tinyobserve.traces";
 /// Entries of one positioned read of 4 KiB.
 const BLOCK: u64 = 512;
+/// Bytes a read counts for in the budget, at least.
+const LEAST_CHARGE: usize = 1024;
 
 pub(crate) fn hash32(trace_id: &[u8]) -> u32 {
     let hash = hash(trace_id);
@@ -53,7 +55,8 @@ pub(crate) fn candidates(
         check()?;
         let count = BLOCK.min(entries - block * BLOCK);
         let length = usize::try_from(count * 8).unwrap_or(usize::MAX);
-        *examined += length;
+        // A small read costs about as much as a full one.
+        *examined += length.max(LEAST_CHARGE);
         let bytes = file.get_bytes(offset + block * BLOCK * 8, length)?;
         let (chunks, _) = bytes.as_chunks::<8>();
         chunks

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use super::{Limits, ParquetTraceStore, index};
 use crate::rows::{CHUNK_ROWS, Cache, Rows, SEQUENCE, TIME};
 use crate::walk::{DayData, Next, Position, Walk, before, resume};
 use crate::wire::decode_attributes;
-use crate::{Check, Error, NANOS_PER_DAY, footer, watch, window};
+use crate::{Check, Error, NANOS_PER_DAY, footer, unreadable, watch, window};
 
 /// Decoded column bytes a read keeps.
 const CHUNK_CACHE_BYTES: usize = 8 << 20;
@@ -162,7 +163,7 @@ type Days = Vec<(u64, DayData<Arc<Buffered>>)>;
 /// What the store held when the read started.
 struct Snapshot {
     /// Open handles outlive a later merge or removal. Those of every day, with its index.
-    files: Vec<(u64, File)>,
+    files: Vec<(u64, PathBuf, File)>,
     buffered: Vec<(u64, Vec<Arc<Buffered>>)>,
     deadline: std::time::Duration,
     limits: Limits,
@@ -179,7 +180,8 @@ impl Snapshot {
         let mut files = Vec::new();
         // Every day name sorts between these bounds.
         for (day, _, path) in inner.parquet_files("0", crate::ALL_DAYS)? {
-            files.push((day_index(&day)?, File::open(path)?));
+            let file = File::open(&path)?;
+            files.push((day_index(&day)?, path, file));
         }
         let mut buffered = Vec::new();
         for (name, state) in &inner.days {
@@ -200,7 +202,7 @@ impl Snapshot {
         let mut days: BTreeMap<u64, DayData<Arc<Buffered>>> = BTreeMap::new();
         if start <= top.0 {
             let range = start / NANOS_PER_DAY..=top.0 / NANOS_PER_DAY;
-            for (day, file) in &self.files {
+            for (day, _, file) in &self.files {
                 if range.contains(day) {
                     days.entry(*day).or_default().files.push(file.try_clone()?);
                 }
@@ -260,6 +262,7 @@ impl Probe {
 
 /// One file of the snapshot, opened as far as the read needs it.
 struct Table {
+    path: PathBuf,
     file: File,
     probe: Option<Probe>,
     /// With the page index, once a lookup hits.
@@ -301,7 +304,8 @@ impl<'a> Spans<'a> {
             tables: snapshot
                 .files
                 .into_iter()
-                .map(|(_, file)| Table {
+                .map(|(_, path, file)| Table {
+                    path,
                     file,
                     probe: None,
                     reader: None,
@@ -434,7 +438,7 @@ impl<'a> Spans<'a> {
             let entry = &mut self.tables[table];
             let probe = match entry.probe.take() {
                 Some(probe) => probe,
-                None => Probe::open(&entry.file)?,
+                None => Probe::open(&entry.file).inspect_err(unreadable(&entry.path))?,
             };
             let probe = entry.probe.insert(probe);
             let rows = index::candidates(
@@ -444,7 +448,12 @@ impl<'a> Spans<'a> {
                 trace_id,
                 &mut self.examined,
                 self.check,
-            )?;
+            )
+            .inspect_err(|err| {
+                if matches!(err, Error::Io(_) | Error::Corrupt(..)) {
+                    unreadable(&entry.path)(err);
+                }
+            })?;
             if rows.is_empty() {
                 continue;
             }

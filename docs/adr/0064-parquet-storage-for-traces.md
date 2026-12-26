@@ -14,7 +14,7 @@ The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind 
 
 ## Consequences
 
-- The cost of a lookup grows with the number of kept files, and so does that of each trace a search considers. A file with a damaged index fails every lookup, and every search that finds a candidate.
+- The cost of a lookup grows with the number of kept files, and so does that of each trace a search considers. A file with a damaged index can fail any lookup, and any search that finds a candidate.
 - A search that reaches its budget answers a partial page with a cursor.
 - The Batch keys of every stored day stay in memory.
 - Each merge rebuilds the index of its file, and holds 8 bytes per span in memory to do it.
