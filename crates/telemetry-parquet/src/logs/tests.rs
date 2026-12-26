@@ -6,6 +6,7 @@ use std::time::Duration;
 use tinyobserve_telemetry::{AnyValue, KeyValue, Severity};
 
 use super::*;
+use crate::rows::{CHUNK_ROWS, LARGEST_READ};
 use crate::tests::{TempDir, fail_syncs, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
@@ -463,7 +464,7 @@ fn buffered_rows_are_filtered_only_as_far_as_the_read_gets() {
     let one = examined(1);
     assert!(one > 0, "the newest row was not counted");
     assert_eq!(examined(10), 10 * one);
-    assert_eq!(examined(usize::MAX), segment::CHUNK_ROWS * one);
+    assert_eq!(examined(usize::MAX), CHUNK_ROWS * one);
     assert_eq!(all(&store).len(), 3000);
 }
 
@@ -478,9 +479,9 @@ fn a_merge_reads_its_inputs_a_chunk_at_a_time() {
         // Another Batch for the second segment.
         store.append(vec![log(1, "y")], 1).unwrap();
     }
-    segment::LARGEST_READ.set(0);
+    LARGEST_READ.set(0);
     store.compact().unwrap();
-    assert_eq!(segment::LARGEST_READ.get(), segment::CHUNK_ROWS);
+    assert_eq!(LARGEST_READ.get(), CHUNK_ROWS);
     assert_eq!(all(&store).len(), 3001);
 }
 

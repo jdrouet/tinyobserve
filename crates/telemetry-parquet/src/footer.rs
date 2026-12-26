@@ -13,6 +13,8 @@ use tinyobserve_telemetry::Signal;
 use crate::Error;
 
 pub(crate) const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
+/// The highest sequence number a file knows of.
+pub(crate) const SEQUENCE_KEY: &str = "tinyobserve.seq";
 /// The highest segment number a compacted day holds.
 const THROUGH_KEY: &str = "tinyobserve.through";
 
@@ -91,4 +93,15 @@ pub(crate) fn keys_and_through(
         .transpose()?;
     let keys = embedded::<Keys>(metadata, file, BATCH_KEYS_KEY, signal)?.keys;
     Ok((keys, through))
+}
+
+pub(crate) fn sequence(
+    metadata: &ParquetMetaData,
+    file: &File,
+    signal: Signal,
+) -> Result<u64, Error> {
+    let sequence = blob(metadata, file, SEQUENCE_KEY, signal)?;
+    let sequence = <[u8; 8]>::try_from(sequence.as_ref())
+        .map_err(|_| Error::Corrupt(signal, "sequence number"))?;
+    Ok(u64::from_le_bytes(sequence))
 }

@@ -7,10 +7,12 @@ mod footer;
 mod kind;
 mod logs;
 mod metrics;
+mod rows;
 mod store;
 #[cfg(test)]
 mod tests;
 mod wal;
+mod walk;
 mod wire;
 
 use std::collections::{BTreeMap, HashSet};
