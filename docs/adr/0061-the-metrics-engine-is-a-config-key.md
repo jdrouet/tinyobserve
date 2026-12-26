@@ -1,5 +1,7 @@
 # The metrics engine is a config key, and each engine reads only its own days
 
+Amended by ADR 0062: logs have their own key, `storage.logs`, and decisions 2 to 5 apply to them as to metric points.
+
 The Parquet engine of ADR 0060 has to be tried and measured on real traffic, and left again, without converting data.
 
 ## Decision

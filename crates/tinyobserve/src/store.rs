@@ -1,5 +1,5 @@
-//! The one store of the binary: logs, traces and disk usage in `SQLite`, metrics in the engine of
-//! `storage.metrics`.
+//! The one store of the binary: traces and disk usage in `SQLite`, logs and metrics in the
+//! engines of `storage.logs` and `storage.metrics`.
 
 use std::path::Path;
 #[cfg(feature = "parquet")]
@@ -12,7 +12,7 @@ use tinyobserve_telemetry::{
     TracePage, TraceQuery, TraceStore,
 };
 #[cfg(feature = "parquet")]
-use tinyobserve_telemetry_parquet::{self as parquet, ParquetMetricHandle};
+use tinyobserve_telemetry_parquet::{self as parquet, ParquetLogHandle, ParquetMetricHandle};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
 
 use crate::config;
@@ -29,8 +29,20 @@ pub struct Store {
 #[derive(Clone)]
 struct Parquet {
     root: Arc<Path>,
-    /// Set when Parquet is the selected engine.
-    selected: Option<ParquetMetricHandle>,
+    /// Set when Parquet is the engine of the logs.
+    logs: Option<ParquetLogHandle>,
+    /// Set when Parquet is the engine of the metrics.
+    metrics: Option<ParquetMetricHandle>,
+}
+
+/// The word for a signal that has a Parquet engine, `None` for one that does not.
+#[cfg(feature = "parquet")]
+fn parquet_noun(signal: Signal) -> Option<&'static str> {
+    match signal {
+        Signal::Logs => Some("log"),
+        Signal::Metrics => Some("metric"),
+        Signal::Traces => None,
+    }
 }
 
 impl Store {
@@ -43,7 +55,11 @@ impl Store {
         #[cfg(feature = "parquet")]
         let parquet = Parquet {
             root: data_dir.into(),
-            selected: (storage.metrics == "parquet")
+            logs: (storage.logs == "parquet")
+                .then(|| ParquetLogHandle::start(data_dir))
+                .transpose()
+                .map_err(|err| at(&err))?,
+            metrics: (storage.metrics == "parquet")
                 .then(|| ParquetMetricHandle::start(data_dir))
                 .transpose()
                 .map_err(|err| at(&err))?,
@@ -56,8 +72,13 @@ impl Store {
     }
 
     #[cfg(feature = "parquet")]
-    fn selected(&self) -> Option<&ParquetMetricHandle> {
-        self.parquet.selected.as_ref()
+    fn parquet_logs(&self) -> Option<&ParquetLogHandle> {
+        self.parquet.logs.as_ref()
+    }
+
+    #[cfg(feature = "parquet")]
+    fn parquet_metrics(&self) -> Option<&ParquetMetricHandle> {
+        self.parquet.metrics.as_ref()
     }
 
     pub async fn index_old_series(&self) {
@@ -67,69 +88,93 @@ impl Store {
     /// Says how many days the engine that is not selected holds, if any.
     #[cfg(feature = "parquet")]
     pub async fn report_unselected_days(&self) {
-        let (engine, days) = if self.selected().is_some() {
-            ("sqlite", self.sqlite.stored_days(Signal::Metrics).await)
-        } else {
-            ("parquet", self.parquet_days().await)
-        };
-        match days.map(|days| days.iter().filter(|day| day.has_main).count()) {
-            Ok(0) => {}
-            Ok(days) => eprintln!(
-                "metric days of the {engine} engine, which is not selected, kept until retention but not queried: {days}"
-            ),
-            Err(err) => eprintln!("listing the {engine} metric days failed: {err}"),
+        for signal in Signal::ALL {
+            let Some(noun) = parquet_noun(signal) else {
+                continue;
+            };
+            let selected = match signal {
+                Signal::Logs => self.parquet_logs().is_some(),
+                _ => self.parquet_metrics().is_some(),
+            };
+            let (engine, days) = if selected {
+                ("sqlite", self.sqlite.stored_days(signal).await)
+            } else {
+                ("parquet", self.parquet_days(signal).await)
+            };
+            match days.map(|days| days.iter().filter(|day| day.has_main).count()) {
+                Ok(0) => {}
+                Ok(days) => eprintln!(
+                    "{noun} days of the {engine} engine, which is not selected, kept until retention but not queried: {days}"
+                ),
+                Err(err) => eprintln!("listing the {engine} {noun} days failed: {err}"),
+            }
         }
     }
 
     pub async fn writer_stopped(&self) {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
-            tokio::select! {
-                () = self.sqlite.writer_stopped() => {}
-                () = parquet.writer_stopped() => {}
-            }
-            return;
+        tokio::select! {
+            () = self.sqlite.writer_stopped() => {}
+            () = if_selected(self.parquet_logs().map(ParquetLogHandle::writer_stopped)) => {}
+            () = if_selected(self.parquet_metrics().map(ParquetMetricHandle::writer_stopped)) => {}
         }
+        #[cfg(not(feature = "parquet"))]
         self.sqlite.writer_stopped().await;
     }
 
     pub async fn reader_stopped(&self) {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
-            tokio::select! {
-                () = self.sqlite.reader_stopped() => {}
-                () = parquet.reader_stopped() => {}
-            }
-            return;
+        tokio::select! {
+            () = self.sqlite.reader_stopped() => {}
+            () = if_selected(self.parquet_logs().map(ParquetLogHandle::reader_stopped)) => {}
+            () = if_selected(self.parquet_metrics().map(ParquetMetricHandle::reader_stopped)) => {}
         }
+        #[cfg(not(feature = "parquet"))]
         self.sqlite.reader_stopped().await;
     }
 
     /// Never resolves when there is no merger thread.
     pub async fn merger_stopped(&self) {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
-            return parquet.merger_stopped().await;
+        tokio::select! {
+            () = if_selected(self.parquet_logs().map(ParquetLogHandle::merger_stopped)) => {}
+            () = if_selected(self.parquet_metrics().map(ParquetMetricHandle::merger_stopped)) => {}
         }
+        #[cfg(not(feature = "parquet"))]
         std::future::pending::<()>().await;
     }
 
     #[cfg(feature = "parquet")]
-    async fn parquet_days(&self) -> Result<Vec<StoredDay>, Error> {
-        if let Some(parquet) = self.selected() {
-            return parquet.stored_days().await;
+    async fn parquet_days(&self, signal: Signal) -> Result<Vec<StoredDay>, Error> {
+        match (signal, self.parquet_logs(), self.parquet_metrics()) {
+            (Signal::Logs, Some(logs), _) => logs.stored_days().await,
+            (Signal::Metrics, _, Some(metrics)) => metrics.stored_days().await,
+            _ => {
+                let root = Arc::clone(&self.parquet.root);
+                blocking(move || parquet::stored_days(&root, signal)).await
+            }
         }
-        let root = Arc::clone(&self.parquet.root);
-        blocking(move || parquet::stored_days(&root)).await
     }
 
     #[cfg(feature = "parquet")]
-    async fn drop_parquet_day(&self, day: u64) -> Result<(), Error> {
-        if let Some(parquet) = self.selected() {
-            return parquet.drop_day(day).await;
+    async fn drop_parquet_day(&self, signal: Signal, day: u64) -> Result<(), Error> {
+        match (signal, self.parquet_logs(), self.parquet_metrics()) {
+            (Signal::Logs, Some(logs), _) => logs.drop_day(day).await,
+            (Signal::Metrics, _, Some(metrics)) => metrics.drop_day(day).await,
+            _ => {
+                let root = Arc::clone(&self.parquet.root);
+                blocking(move || parquet::drop_day(&root, signal, day)).await
+            }
         }
-        let root = Arc::clone(&self.parquet.root);
-        blocking(move || parquet::drop_day(&root, day)).await
+    }
+}
+
+/// The stop of a thread of a selected engine; never resolves for the other.
+#[cfg(feature = "parquet")]
+async fn if_selected(stopped: Option<impl Future<Output = ()>>) {
+    match stopped {
+        Some(stopped) => stopped.await,
+        None => std::future::pending().await,
     }
 }
 
@@ -160,8 +205,8 @@ impl PartitionStore for Store {
         let sqlite = self.sqlite.stored_days(signal).await?;
         // Both or neither: the deletion rules are wrong on a part of the days.
         #[cfg(feature = "parquet")]
-        if signal == Signal::Metrics {
-            return Ok(union(sqlite, self.parquet_days().await?));
+        if parquet_noun(signal).is_some() {
+            return Ok(union(sqlite, self.parquet_days(signal).await?));
         }
         Ok(sqlite)
     }
@@ -169,8 +214,8 @@ impl PartitionStore for Store {
     async fn drop_day(&self, signal: Signal, day: u64) -> Result<(), Error> {
         let sqlite = self.sqlite.drop_day(signal, day).await;
         #[cfg(feature = "parquet")]
-        if signal == Signal::Metrics {
-            let parquet = self.drop_parquet_day(day).await;
+        if parquet_noun(signal).is_some() {
+            let parquet = self.drop_parquet_day(signal, day).await;
             return sqlite.and(parquet);
         }
         sqlite
@@ -182,12 +227,15 @@ impl StoredSize for Store {
         #[cfg_attr(not(feature = "parquet"), allow(unused_mut))]
         let mut bytes = self.sqlite.stored_bytes().await?;
         #[cfg(feature = "parquet")]
-        {
+        // The sizes are in the order of `Signal::ALL`.
+        for (signal, total) in Signal::ALL.into_iter().zip(&mut bytes) {
+            let Some(noun) = parquet_noun(signal) else {
+                continue;
+            };
             let root = Arc::clone(&self.parquet.root);
-            match blocking(move || parquet::stored_bytes(&root)).await {
-                // In the order of `Signal::ALL`.
-                Ok(parquet) => bytes[1] += parquet,
-                Err(err) => eprintln!("measuring the parquet metric days failed: {err}"),
+            match blocking(move || parquet::stored_bytes(&root, signal)).await {
+                Ok(parquet) => *total += parquet,
+                Err(err) => eprintln!("measuring the parquet {noun} days failed: {err}"),
             }
         }
         Ok(bytes)
@@ -202,6 +250,10 @@ impl DiskSpace for Store {
 
 impl LogStore for Store {
     async fn append(&self, records: Vec<LogRecord>, received_unix_nano: u64) -> Result<(), Error> {
+        #[cfg(feature = "parquet")]
+        if let Some(parquet) = self.parquet_logs() {
+            return LogStore::append(parquet, records, received_unix_nano).await;
+        }
         LogStore::append(&self.sqlite, records, received_unix_nano).await
     }
 
@@ -211,14 +263,26 @@ impl LogStore for Store {
         limit: usize,
         after: Option<Cursor>,
     ) -> Result<Page, QueryError> {
+        #[cfg(feature = "parquet")]
+        if let Some(parquet) = self.parquet_logs() {
+            return parquet.scan(query, limit, after).await;
+        }
         self.sqlite.scan(query, limit, after).await
     }
 
     async fn count(&self, query: LogCountQuery) -> Result<Vec<LogCount>, QueryError> {
+        #[cfg(feature = "parquet")]
+        if let Some(parquet) = self.parquet_logs() {
+            return LogStore::count(parquet, query).await;
+        }
         self.sqlite.count(query).await
     }
 
     async fn count_filters(&self, query: Query) -> Result<FilterCounts, QueryError> {
+        #[cfg(feature = "parquet")]
+        if let Some(parquet) = self.parquet_logs() {
+            return LogStore::count_filters(parquet, query).await;
+        }
         self.sqlite.count_filters(query).await
     }
 }
@@ -245,7 +309,7 @@ impl TraceStore for Store {
 impl MetricStore for Store {
     async fn append(&self, points: Vec<Point>) -> Result<(), Error> {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
+        if let Some(parquet) = self.parquet_metrics() {
             return parquet.append(points).await;
         }
         MetricStore::append(&self.sqlite, points).await
@@ -253,7 +317,7 @@ impl MetricStore for Store {
 
     async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
+        if let Some(parquet) = self.parquet_metrics() {
             return parquet.aggregate(query).await;
         }
         self.sqlite.aggregate(query).await
@@ -266,7 +330,7 @@ impl MetricStore for Store {
         limit: usize,
     ) -> Result<Vec<MetricName>, QueryError> {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
+        if let Some(parquet) = self.parquet_metrics() {
             return parquet.names(start_unix_nano, end_unix_nano, limit).await;
         }
         self.sqlite
@@ -281,7 +345,7 @@ impl MetricStore for Store {
         end_unix_nano: u64,
     ) -> Result<MetricTags, QueryError> {
         #[cfg(feature = "parquet")]
-        if let Some(parquet) = self.selected() {
+        if let Some(parquet) = self.parquet_metrics() {
             return parquet.tags(name, start_unix_nano, end_unix_nano).await;
         }
         self.sqlite.tags(name, start_unix_nano, end_unix_nano).await
@@ -296,6 +360,26 @@ mod tests {
         let days = days.iter();
         days.map(|&(day, has_main)| StoredDay { day, has_main })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn parquet_bytes_add_to_the_size_of_their_signal() {
+        let dir = std::env::temp_dir().join(format!("tinyobserve-sizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = config::Storage {
+            data_dir: dir.clone(),
+            logs: "sqlite".into(),
+            metrics: "sqlite".into(),
+        };
+        let store = Store::start(&storage).unwrap();
+        let before = store.stored_bytes().await.unwrap();
+        for (folder, bytes) in [("logs", 3), ("metrics", 5)] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            std::fs::write(dir.join(folder).join("2000-01-01.parquet"), vec![0; bytes]).unwrap();
+        }
+        let after = store.stored_bytes().await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(after, [before[0] + 3, before[1] + 5, before[2]]);
     }
 
     #[test]

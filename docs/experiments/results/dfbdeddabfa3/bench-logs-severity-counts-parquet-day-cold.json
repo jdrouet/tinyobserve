@@ -1,0 +1,138 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "cold",
+  "commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "runner_commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "invocation": "scripts/oracle2.sh bench logs severity-counts --mode cold --runs 5 --size day --engine parquet --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.18,
+      0.27,
+      0.27
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.37,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-26T10:45:31Z",
+  "finished_at": "2026-12-26T10:45:42Z",
+  "steal_percent": 23.81,
+  "store": "logs",
+  "engine": "parquet",
+  "scenario": "severity-counts",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        132084678
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 0.33,
+        "user_s": 0.1,
+        "sys_s": 0.13,
+        "max_rss_kib": 13036
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        123109569
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 0.32,
+        "user_s": 0.1,
+        "sys_s": 0.12,
+        "max_rss_kib": 12992
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        154515231
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 0.35,
+        "user_s": 0.09,
+        "sys_s": 0.12,
+        "max_rss_kib": 13032
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        172435925
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 0.37,
+        "user_s": 0.12,
+        "sys_s": 0.15,
+        "max_rss_kib": 12904
+      },
+      "store_files": null
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 1 --warmup 0",
+      "samples": [
+        153950875
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 0.37,
+        "user_s": 0.1,
+        "sys_s": 0.17,
+        "max_rss_kib": 12992
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 153950875,
+  "min": 123109569,
+  "max": 172435925,
+  "samples": [
+    132084678,
+    123109569,
+    154515231,
+    172435925,
+    153950875
+  ],
+  "items": 27360,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 12992,
+    "min": 12904,
+    "max": 13036
+  },
+  "cpu_percent": {
+    "median": 69.69696969696969,
+    "min": 60.00000000000001,
+    "max": 72.97297297297297
+  }
+}

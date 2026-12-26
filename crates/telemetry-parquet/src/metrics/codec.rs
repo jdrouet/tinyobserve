@@ -3,57 +3,12 @@
 use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
-    self as telemetry, AnyValue, KeyValue, MetricKind, Number, Point, PointValue, QueryError,
-    Temporality, day_name,
+    self as telemetry, KeyValue, MetricKind, Number, Point, PointValue, QueryError, Temporality,
 };
 
-use crate::Error;
-
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct WireKeyValue {
-    #[prost(string, tag = "1")]
-    pub key: String,
-    #[prost(message, optional, tag = "2")]
-    pub value: Option<WireAnyValue>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct WireAnyValue {
-    #[prost(oneof = "any_value::Value", tags = "1, 2, 3, 4, 5, 6, 7")]
-    pub value: Option<any_value::Value>,
-}
-
-pub(crate) mod any_value {
-    #[derive(Clone, PartialEq, prost::Oneof)]
-    pub enum Value {
-        #[prost(string, tag = "1")]
-        String(String),
-        #[prost(bool, tag = "2")]
-        Bool(bool),
-        #[prost(int64, tag = "3")]
-        Int(i64),
-        #[prost(double, tag = "4")]
-        Double(f64),
-        #[prost(message, tag = "5")]
-        Array(super::ArrayValue),
-        #[prost(message, tag = "6")]
-        Kvlist(super::KeyValueList),
-        #[prost(bytes = "vec", tag = "7")]
-        Bytes(Vec<u8>),
-    }
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct ArrayValue {
-    #[prost(message, repeated, tag = "1")]
-    pub values: Vec<WireAnyValue>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct KeyValueList {
-    #[prost(message, repeated, tag = "1")]
-    pub values: Vec<WireKeyValue>,
-}
+use super::corrupt;
+use crate::wire::{KeyValueList, decode_attributes, key_value_to_wire};
+use crate::{Error, FNV_OFFSET, fnv};
 
 // Tags follow OTLP HistogramDataPoint.
 #[derive(Clone, PartialEq, Message)]
@@ -92,8 +47,8 @@ pub(crate) struct ValueAtQuantile {
 }
 
 /// A catalogue entry. `first_row` and `rows` are only set in a segment.
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct Series {
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct Series {
     #[prost(int64, tag = "1")]
     pub id: i64,
     #[prost(string, tag = "2")]
@@ -125,7 +80,7 @@ pub(crate) struct SeriesName {
 
 /// One Point as stored: histogram bounds are kept apart from the value blob.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Row {
+pub struct Row {
     #[prost(int64, tag = "1")]
     pub series: i64,
     #[prost(uint64, tag = "2")]
@@ -141,7 +96,7 @@ pub(crate) struct Row {
 }
 
 #[derive(Clone, PartialEq, prost::Oneof)]
-pub(crate) enum Value {
+pub enum Value {
     #[prost(int64, tag = "6")]
     Int(i64),
     #[prost(double, tag = "7")]
@@ -152,7 +107,7 @@ pub(crate) enum Value {
 
 /// One WAL record: a Batch's part for one day, and the Series the WAL has not defined yet.
 #[derive(Clone, PartialEq, Message)]
-pub(crate) struct Record {
+pub struct Record {
     #[prost(fixed64, tag = "1")]
     pub key: u64,
     #[prost(message, repeated, tag = "2")]
@@ -171,54 +126,6 @@ pub(crate) struct Catalogue {
 pub(crate) struct BoundsList {
     #[prost(bytes = "bytes", repeated, tag = "1")]
     pub bounds: Vec<Bytes>,
-}
-
-#[derive(Clone, PartialEq, Message)]
-pub(crate) struct Keys {
-    #[prost(fixed64, repeated, tag = "1")]
-    pub keys: Vec<u64>,
-}
-
-/// The day whose name is `name`.
-pub(crate) fn day_index(name: &str) -> Option<u64> {
-    let mut parts = name.splitn(3, '-').map(|part| part.parse::<u64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // The inverse of `day_name`, with the year starting in March.
-    let year = year - u64::from(month <= 2);
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let day_of_era = year % 400 * 365 + year % 400 / 4 - year % 400 / 100 + day_of_year;
-    let index = (year / 400 * 146_097 + day_of_era).checked_sub(719_468)?;
-    (day_name(index) == name).then_some(index)
-}
-
-fn any_to_wire(value: &AnyValue) -> WireAnyValue {
-    use any_value::Value;
-    WireAnyValue {
-        value: match value {
-            AnyValue::Empty => None,
-            AnyValue::String(v) => Some(Value::String(v.clone())),
-            AnyValue::Bool(v) => Some(Value::Bool(*v)),
-            AnyValue::Int(v) => Some(Value::Int(*v)),
-            AnyValue::Double(v) => Some(Value::Double(*v)),
-            AnyValue::Array(v) => Some(Value::Array(ArrayValue {
-                values: v.iter().map(any_to_wire).collect(),
-            })),
-            AnyValue::KeyValueList(v) => Some(Value::Kvlist(KeyValueList {
-                values: v.iter().map(key_value_to_wire).collect(),
-            })),
-            AnyValue::Bytes(v) => Some(Value::Bytes(v.clone())),
-        },
-    }
-}
-
-fn key_value_to_wire(kv: &KeyValue) -> WireKeyValue {
-    WireKeyValue {
-        key: kv.key.clone(),
-        value: kv.value.as_ref().map(any_to_wire),
-    }
 }
 
 /// Sorted by key, so the order a client sent attributes in does not split a Series.
@@ -270,18 +177,6 @@ fn series_id(point: &Point, resource: &[u8], attributes: &[u8]) -> i64 {
         hash = fnv(hash, field);
     }
     hash.cast_signed()
-}
-
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-
-fn fnv(hash: u64, bytes: &[u8]) -> u64 {
-    bytes.iter().fold(hash, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-pub(crate) fn hash(bytes: &[u8]) -> u64 {
-    fnv(FNV_OFFSET, bytes)
 }
 
 fn number(number: Number) -> Value {
@@ -364,40 +259,12 @@ pub(crate) fn new_series(point: &Point, id: i64, resource: &[u8], attributes: Ve
     }
 }
 
-pub(crate) fn any_from_wire(value: WireAnyValue) -> AnyValue {
-    use any_value::Value;
-    match value.value {
-        None => AnyValue::Empty,
-        Some(Value::String(v)) => AnyValue::String(v),
-        Some(Value::Bool(v)) => AnyValue::Bool(v),
-        Some(Value::Int(v)) => AnyValue::Int(v),
-        Some(Value::Double(v)) => AnyValue::Double(v),
-        Some(Value::Array(v)) => AnyValue::Array(v.values.into_iter().map(any_from_wire).collect()),
-        Some(Value::Kvlist(v)) => {
-            AnyValue::KeyValueList(v.values.into_iter().map(key_value_from_wire).collect())
-        }
-        Some(Value::Bytes(v)) => AnyValue::Bytes(v),
-    }
-}
-
-fn key_value_from_wire(kv: WireKeyValue) -> KeyValue {
-    KeyValue {
-        key: kv.key,
-        value: kv.value.map(any_from_wire),
-    }
-}
-
-pub(crate) fn decode_attributes(blob: &[u8]) -> Result<Vec<KeyValue>, Error> {
-    let list = KeyValueList::decode(blob)?;
-    Ok(list.values.into_iter().map(key_value_from_wire).collect())
-}
-
 pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
     let temporality = match series.temporality {
         0 => Temporality::Unspecified,
         1 => Temporality::Delta,
         2 => Temporality::Cumulative,
-        _ => return Err(Error::Corrupt("temporality")),
+        _ => return Err(corrupt("temporality")),
     };
     Ok(match series.kind {
         1 => MetricKind::Gauge,
@@ -407,7 +274,7 @@ pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
         },
         3 => MetricKind::Histogram { temporality },
         4 => MetricKind::Summary,
-        _ => return Err(Error::Corrupt("kind")),
+        _ => return Err(corrupt("kind")),
     })
 }
 
@@ -417,11 +284,11 @@ pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<Po
         Some(Value::Int(v)) => Ok(Number::Int(v)),
         Some(Value::Double(v)) if v.is_nan() => Ok(Number::Double(f64::NAN)),
         Some(Value::Double(v)) => Ok(Number::Double(v)),
-        _ => Err(Error::Corrupt("value")),
+        _ => Err(corrupt("value")),
     };
     let blob = || match &row.value {
         Some(Value::Blob(blob)) => Ok(blob.as_ref()),
-        _ => Err(Error::Corrupt("value")),
+        _ => Err(corrupt("value")),
     };
     Ok(match kind {
         MetricKind::Gauge => PointValue::Gauge(number()?),
@@ -490,6 +357,8 @@ pub(crate) fn decode_point(series: &Series, row: &Row) -> Result<Point, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::day_index;
+    use tinyobserve_telemetry::{Signal, day_name};
 
     #[test]
     fn series_id_is_pinned() {
@@ -522,11 +391,11 @@ mod tests {
         };
         assert!(matches!(
             metric_kind(&series(2, 9)),
-            Err(Error::Corrupt("temporality"))
+            Err(Error::Corrupt(Signal::Metrics, "temporality"))
         ));
         assert!(matches!(
             metric_kind(&series(9, 0)),
-            Err(Error::Corrupt("kind"))
+            Err(Error::Corrupt(Signal::Metrics, "kind"))
         ));
 
         // A value in the column of another kind.
@@ -544,7 +413,7 @@ mod tests {
             };
             assert!(matches!(
                 decode_value("m", kind, &row),
-                Err(Error::Corrupt("value"))
+                Err(Error::Corrupt(Signal::Metrics, "value"))
             ));
         }
     }

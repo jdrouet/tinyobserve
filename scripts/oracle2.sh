@@ -334,12 +334,15 @@ k6_cpu() {
 # Prints "self% total% name" rows from folded stacks, largest total first.
 shares() { x awk "$SHARES" "$1" | x env LC_ALL=C sort -k2,2nr -k3; }
 
-# Takes the ingest token, the API token, the data directory and the metrics engine.
+# Takes the ingest token, the API token, the data directory, the engine and the config.rs of the commit.
 load_config() {
   printf '[ingest]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[api]\nlisten = "127.0.0.1:%s"\ntokens = ["%s"]\n\n[storage]\ndata_dir = "%s"\n' \
     "$REMOTE_INGEST" "$1" "$REMOTE_API" "$2" "$3"
   # SQLite is the default and the key is left out, so that older commits can be measured.
-  [ "$4" = sqlite ] || printf 'metrics = "%s"\n' "$4"
+  [ "$4" = sqlite ] && return 0
+  printf 'metrics = "%s"\n' "$4"
+  # A commit without the logs key refuses it.
+  ! grep -qE '^ *pub logs: ' "$5" || printf 'logs = "%s"\n' "$4"
 }
 
 # Takes the commit, the name, the engine, the size and the mode: the default result path without its extension.
@@ -519,15 +522,23 @@ run_check() {
   engine_case '^usage:' load ingest --engine duckdb
   engine_case 'commit not found' load ingest --engine sqlite
   engine_case 'commit not found' load mixed --engine parquet
-  expect "load config" "$(load_config a b /d sqlite | tail -n 2)" $'[storage]\ndata_dir = "/d"'
-  expect "parquet load config" "$(load_config a b /d parquet | tail -n 1)" 'metrics = "parquet"'
-  engine_case '^usage:' bench logs ingest --engine parquet
+  printf 'pub struct Storage {\n    pub metrics: String,\n}\n' >"$t/config-old.rs"
+  printf 'pub struct Storage {\n    pub metrics: String,\n    pub logs: String,\n}\n' >"$t/config-new.rs"
+  expect "load config" "$(load_config a b /d sqlite "$t/config-new.rs" | tail -n 2)" $'[storage]\ndata_dir = "/d"'
+  expect "parquet load config without the logs key" "$(load_config a b /d parquet "$t/config-old.rs" | tail -n 2)" $'data_dir = "/d"\nmetrics = "parquet"'
+  expect "parquet load config" "$(load_config a b /d parquet "$t/config-new.rs" | tail -n 2)" $'metrics = "parquet"\nlogs = "parquet"'
   engine_case '^usage:' bench traces search --engine parquet-compacted
   engine_case '^usage:' bench metrics ingest --engine parquet-compacted
   engine_case '^usage:' bench metrics compact
   engine_case '^usage:' bench metrics compact --engine parquet-compacted
   engine_case '^usage:' bench metrics compact --engine parquet-merged
-  engine_case '^usage:' bench logs ingest --engine parquet-merged
+  engine_case '^usage:' bench logs compact
+  engine_case '^usage:' bench logs compact --engine parquet-merged
+  engine_case '^usage:' bench logs ingest --engine parquet-compacted
+  engine_case 'commit not found' bench logs ingest --engine parquet
+  engine_case 'commit not found' bench logs ingest --engine parquet-merged
+  engine_case 'commit not found' bench logs text-search --engine parquet-compacted
+  engine_case 'commit not found' bench logs compact --engine parquet
   engine_case '^usage:' bench metrics rate --engine duckdb
   engine_case 'commit not found' bench metrics ingest --engine parquet-merged
   engine_case 'commit not found' bench logs ingest --engine sqlite
@@ -1087,7 +1098,7 @@ case $cmd in
     store=$2 scenario=$3
     shift 3
     case "$store $scenario" in
-      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "traces ingest" | "traces search" | "traces lookup") ;;
+      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "logs compact" | "traces ingest" | "traces search" | "traces lookup") ;;
       *) usage ;;
     esac
     name=bench-$store-$scenario
@@ -1122,8 +1133,8 @@ case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
 engine=${engine:-sqlite}
 case $cmd:$engine:${store:-}:$scenario in
   load:sqlite:* | load:parquet:*) ;;
-  load:* | bench:sqlite:*:compact | bench:parquet-merged:metrics:compact | bench:parquet-compacted:metrics:ingest | bench:parquet-compacted:metrics:compact) usage ;;
-  bench:sqlite:* | bench:parquet:metrics:* | bench:parquet-merged:metrics:* | bench:parquet-compacted:metrics:*) ;;
+  load:* | bench:sqlite:*:compact | bench:parquet-merged:*:compact | bench:parquet-compacted:*:ingest | bench:parquet-compacted:*:compact) usage ;;
+  bench:sqlite:* | bench:parquet*:logs:* | bench:parquet*:metrics:*) ;;
   *) usage ;;
 esac
 [[ $runs =~ ^[1-9][0-9]*$ ]] || usage
@@ -1189,7 +1200,7 @@ fi
 
 lock_start
 if [ "$cmd" = load ]; then
-  (umask 077 && load_config "$ingest_token" "$api_token" "$run/store" "$engine" >"$work/remote/config.toml")
+  (umask 077 && load_config "$ingest_token" "$api_token" "$run/store" "$engine" "$work/src/crates/tinyobserve/src/config.rs" >"$work/remote/config.toml")
   x cp "$work/release/usr/bin/tinyobserve" "$work/remote/"
 fi
 log "copying to oracle2"

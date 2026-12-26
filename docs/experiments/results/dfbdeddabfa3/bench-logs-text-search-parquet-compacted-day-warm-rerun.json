@@ -1,0 +1,106 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "runner_commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "invocation": "scripts/oracle2.sh bench logs text-search --mode warm --runs 15 --size day --engine parquet-compacted --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --out docs/experiments/results/dfbdeddabfa3/bench-logs-text-search-parquet-compacted-day-warm-rerun.json",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.13,
+      0.12,
+      0.09
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.29,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-26T13:36:47Z",
+  "finished_at": "2026-12-26T13:36:49Z",
+  "steal_percent": 30.26,
+  "store": "logs",
+  "engine": "parquet-compacted",
+  "scenario": "text-search",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet && ./tinyobserve-storage-bench --store logs --scenario compact --data data --db db/run-1 --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario text-search --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 15",
+      "samples": [
+        6994342,
+        7063434,
+        6953094,
+        6959496,
+        58602757,
+        7210952,
+        6932335,
+        6881599,
+        7244174,
+        7063002,
+        6927084,
+        57430200,
+        7320449,
+        7709256,
+        6835302
+      ],
+      "items": 100,
+      "rusage": {
+        "wall_s": 0.3,
+        "user_s": 0.14,
+        "sys_s": 0.15,
+        "max_rss_kib": 5364
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 7063002,
+  "min": 6835302,
+  "max": 58602757,
+  "samples": [
+    6994342,
+    7063434,
+    6953094,
+    6959496,
+    58602757,
+    7210952,
+    6932335,
+    6881599,
+    7244174,
+    7063002,
+    6927084,
+    57430200,
+    7320449,
+    7709256,
+    6835302
+  ],
+  "items": 100,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5364,
+    "min": 5364,
+    "max": 5364
+  },
+  "cpu_percent": {
+    "median": 96.66666666666669,
+    "min": 96.66666666666669,
+    "max": 96.66666666666669
+  }
+}

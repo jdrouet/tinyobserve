@@ -1,48 +1,66 @@
-//! Metric storage in Parquet files, one set per UTC day under `metrics/`: `D.N.wal` logs
+//! Storage in Parquet files, one set per UTC day in a folder per signal: `D.N.wal` logs
 //! appends, `D.N.seg.parquet` holds flushed WAL `N`, `D.parquet` is a compacted day holding the
 //! segments numbered up to its `through`.
 
-mod codec;
 mod compact;
-mod read;
-mod segment;
+mod footer;
+mod kind;
+mod logs;
+mod metrics;
 mod store;
 #[cfg(test)]
 mod tests;
 mod wal;
+mod wire;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use prost::Message;
-use prost::bytes::Bytes;
-use tinyobserve_telemetry::{
-    KeyValue, MetricName, MetricQuery, MetricResult, MetricTags, Point, QueryError, StoredDay,
-    day_name,
-};
+use tinyobserve_telemetry::{QueryError, Signal, StoredDay, day_name};
 
-use codec::{Record, Row, Series};
-use segment::SegmentWriter;
+use kind::{Day, Inner, Kind};
 
-pub use store::ParquetMetricHandle;
+pub use logs::{ParquetLogHandle, ParquetLogStore};
+pub use metrics::{ParquetMetricHandle, ParquetMetricStore};
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// Estimated size of the buffers of all days at which the largest one is flushed.
 const FLUSH_BYTES: usize = 16 * 1024 * 1024;
-const SEGMENT_PAGE_ROWS: usize = 1024;
-const COMPACT_PAGE_ROWS: usize = 4096;
-/// A row group is cut at either limit.
-const GROUP_ROWS: usize = 64 * 1024;
-const GROUP_BYTES: usize = 8 * 1024 * 1024;
+/// The statement deadline of the `SQLite` adapter, here for a whole read.
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// Sorts after every day name.
 const ALL_DAYS: &str = ":";
 
 /// Runs before each sync and removal of a write, so that a test can fail it.
 type Fault = fn() -> std::io::Result<()>;
+
+/// `range` as inclusive bounds, `None` when no time a `SQLite` day file can hold lies in it.
+fn window(range: Range<u64>) -> Option<(u64, u64)> {
+    let end = range.end.min(i64::MAX as u64 + 1);
+    (range.start < end).then(|| (range.start, end - 1))
+}
+
+/// Says whether a read has to stop.
+type Check<'a> = &'a dyn Fn() -> Result<(), Error>;
+
+/// Fails once the caller is gone, or `limit` from now.
+fn watch(limit: Duration, cancelled: &dyn Fn() -> bool) -> impl Fn() -> Result<(), Error> {
+    let end = Instant::now() + limit;
+    move || {
+        if cancelled() {
+            Err(Error::Cancelled)
+        } else if Instant::now() >= end {
+            Err(QueryError::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
+}
 
 /// Why the store could not open, append, flush or read.
 #[derive(Debug, thiserror::Error)]
@@ -60,79 +78,32 @@ pub enum Error {
     #[error(transparent)]
     Decode(#[from] prost::DecodeError),
     /// Stored data breaks an invariant of the format.
-    #[error("corrupt metrics storage: {0}")]
-    Corrupt(&'static str),
+    #[error("corrupt {} storage: {}", .0.as_str(), .1)]
+    Corrupt(Signal, &'static str),
     /// The caller of a read stopped waiting. A read answers it with an empty result.
     #[error("the read was cancelled")]
     Cancelled,
     /// Two processes would merge and remove each other's files.
-    #[error("another process has the metric store in {} open", .0.display())]
-    Locked(PathBuf),
+    #[error("another process has the {} store in {} open", noun(*.0), .1.display())]
+    Locked(Signal, PathBuf),
     /// An earlier write failed, so what is on disk is unknown until the store is reopened.
-    #[error("the metric store refuses writes after a failed write")]
-    Refused,
+    #[error("the {} store refuses writes after a failed write", noun(*.0))]
+    Refused(Signal),
 }
 
-#[derive(Default)]
-struct Day {
-    /// Keys of every stored Batch part.
-    keys: HashSet<u64>,
-    /// Number of the current WAL, above every segment number and `through`.
-    next: u64,
-    /// The segments up to this number are in `D.parquet`; any still on disk is stale.
-    through: Option<u64>,
-    wal: Option<File>,
-    /// The Series, rows and keys of the current WAL.
-    series: HashMap<i64, Series>,
-    rows: Vec<Row>,
-    buffered_keys: Vec<u64>,
-    bytes: usize,
-}
-
-impl Day {
-    fn buffer(&mut self, record: Record) {
-        for series in record.series {
-            self.bytes += size_of::<Series>()
-                + series.name.len()
-                + series.unit.len()
-                + series.resource.len()
-                + series.attributes.len();
-            self.series.insert(series.id, series);
-        }
-        for row in &record.points {
-            let blob = match &row.value {
-                Some(codec::Value::Blob(blob)) => blob.len(),
-                _ => 0,
-            };
-            self.bytes += size_of::<Row>() + blob + row.bounds.as_ref().map_or(0, Bytes::len);
-        }
-        self.rows.extend(record.points);
-        self.keys.insert(record.key);
-        self.buffered_keys.push(record.key);
+/// The signal as messages call its store.
+fn noun(signal: Signal) -> &'static str {
+    match signal {
+        Signal::Logs => "log",
+        Signal::Metrics => "metric",
+        Signal::Traces => "trace",
     }
 }
 
-struct Inner {
-    dir: PathBuf,
-    days: BTreeMap<String, Day>,
-    flush_bytes: usize,
-    page_rows: usize,
-    compact_page_rows: usize,
-    group_rows: usize,
-    group_bytes: usize,
-    max_rows: usize,
-    /// Segments written since the store opened.
-    flushes: u64,
-    /// How long one read may take.
-    deadline: Duration,
-    failed: bool,
-    #[cfg(test)]
-    fault: Fault,
-}
-
-/// The metric store. Calls block and are serialised, except that they go on during a merge.
-pub struct ParquetMetricStore {
-    inner: Mutex<Inner>,
+/// The store of one signal. Calls block and are serialised, except that they go on during a
+/// merge.
+pub struct ParquetStore<K: Kind> {
+    inner: Mutex<Inner<K>>,
     /// Held by the one merge that runs. Always taken before `inner`, never after it.
     merging: Mutex<()>,
     /// Locked for the life of the store.
@@ -149,16 +120,43 @@ fn parquet_file(name: &str) -> Option<(&str, Option<u64>)> {
         [day, n, "seg", "parquet"] => Some((day, Some(n.parse().ok()?))),
         _ => None,
     }
-    .filter(|(day, _)| codec::day_index(day).is_some())
+    .filter(|(day, _)| day_index(day).is_some())
+}
+
+/// The day whose name is `name`.
+fn day_index(name: &str) -> Option<u64> {
+    let mut parts = name.splitn(3, '-').map(|part| part.parse::<u64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // The inverse of `day_name`, with the year starting in March.
+    let year = year - u64::from(month <= 2);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year % 400 * 365 + year % 400 / 4 - year % 400 / 100 + day_of_year;
+    let index = (year / 400 * 146_097 + day_of_era).checked_sub(719_468)?;
+    (day_name(index) == name).then_some(index)
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    fnv(FNV_OFFSET, bytes)
 }
 
 /// Takes the lock of the one process that may change the files of `dir`, until it is closed.
-fn lock(dir: &Path) -> Result<File, Error> {
+fn lock(dir: &Path, signal: Signal) -> Result<File, Error> {
     let path = dir.join("lock");
     let file = OpenOptions::new().append(true).create(true).open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Locked(dir.to_owned())),
+        Err(TryLockError::WouldBlock) => Err(Error::Locked(signal, dir.to_owned())),
         Err(TryLockError::Error(err)) => Err(err.into()),
     }
 }
@@ -172,14 +170,14 @@ fn sync_dir(dir: &Path) -> Result<(), Error> {
     Ok(File::open(dir)?.sync_all()?)
 }
 
-impl ParquetMetricStore {
+impl<K: Kind> ParquetStore<K> {
     /// Opens the store under `root`, recovering what a crash left behind.
     pub fn open(root: &Path) -> Result<Self, Error> {
-        let dir = root.join("metrics");
+        let dir = root.join(K::SIGNAL.as_str());
         fs::create_dir_all(&dir)?;
-        let lock = lock(&dir)?;
+        let lock = lock(&dir, K::SIGNAL)?;
         sync_dir(root)?;
-        let mut days: BTreeMap<String, Day> = BTreeMap::new();
+        let mut days: BTreeMap<String, Day<K>> = BTreeMap::new();
         let mut wals = Vec::new();
         let mut segments = Vec::new();
         for entry in fs::read_dir(&dir)? {
@@ -196,10 +194,13 @@ impl ParquetMetricStore {
                 continue;
             }
             if let Some((day, segment)) = parquet_file(name) {
-                let (keys, through) =
-                    segment::keys_and_through(&path).inspect_err(unreadable(&path))?;
                 let state = days.entry(day.to_string()).or_default();
-                state.keys.extend(keys);
+                let through = K::load(&mut state.state, &path).inspect_err(unreadable(&path))?;
+                // It says which segments to delete, so a day file has one and a segment none.
+                if segment.is_some() == through.is_some() {
+                    return Err(Error::Corrupt(K::SIGNAL, "footer metadata"))
+                        .inspect_err(unreadable(&path));
+                }
                 state.through = state.through.max(through);
                 if let Some(n) = segment.or(through) {
                     state.next = state.next.max(n + 1);
@@ -217,7 +218,7 @@ impl ParquetMetricStore {
         }
         // A file must be durably named before the files it replaces are deleted.
         sync_dir(&dir)?;
-        let in_day_file = |days: &BTreeMap<String, Day>, name: &str, n: u64| {
+        let in_day_file = |days: &BTreeMap<String, Day<K>>, name: &str, n: u64| {
             days.get(name).is_some_and(|state| Some(n) <= state.through)
         };
         let mut flushed = HashSet::new();
@@ -236,7 +237,7 @@ impl ParquetMetricStore {
             let (file, records) = wal::replay(&path).inspect_err(unreadable(&path))?;
             let state = days.entry(day).or_default();
             if state.wal.is_some() {
-                return Err(Error::Corrupt("two live WALs for one day"));
+                return Err(Error::Corrupt(K::SIGNAL, "two live WALs for one day"));
             }
             state.next = n;
             state.wal = Some(file);
@@ -249,13 +250,13 @@ impl ParquetMetricStore {
                 dir,
                 days,
                 flush_bytes: FLUSH_BYTES,
-                page_rows: SEGMENT_PAGE_ROWS,
-                compact_page_rows: COMPACT_PAGE_ROWS,
-                group_rows: GROUP_ROWS,
-                group_bytes: GROUP_BYTES,
-                max_rows: read::MAX_ROWS,
+                page_rows: K::SEGMENT_PAGE_ROWS,
+                compact_page_rows: K::COMPACT_PAGE_ROWS,
+                group_rows: K::GROUP_ROWS,
+                group_bytes: K::GROUP_BYTES,
+                limits: K::Limits::default(),
                 flushes: 0,
-                deadline: read::DEADLINE,
+                deadline: DEADLINE,
                 failed: false,
                 #[cfg(test)]
                 fault: || Ok(()),
@@ -267,9 +268,8 @@ impl ParquetMetricStore {
         })
     }
 
-    /// Stores a Batch. On `Ok` it is durable, and an exact retry is not stored again.
-    pub fn append(&self, points: Vec<Point>) -> Result<(), Error> {
-        self.write(|inner| inner.append(&points))
+    fn append_batch(&self, batch: K::Batch) -> Result<(), Error> {
+        self.write(|inner| inner.append(batch))
     }
 
     /// Whether a write failed, or panicked, so that no more are taken.
@@ -277,11 +277,11 @@ impl ParquetMetricStore {
         self.inner.lock().map_or(true, |inner| inner.failed)
     }
 
-    /// `append`, saying whether it wrote a segment.
-    pub(crate) fn append_flushing(&self, points: &[Point]) -> Result<bool, Error> {
+    /// `append_batch`, saying whether it wrote a segment.
+    pub(crate) fn append_flushing(&self, batch: K::Batch) -> Result<bool, Error> {
         self.write(|inner| {
             let before = inner.flushes;
-            inner.append(points)?;
+            inner.append(batch)?;
             Ok(inner.flushes != before)
         })
     }
@@ -302,42 +302,15 @@ impl ParquetMetricStore {
     }
 
     fn compact_days(&self, before: &str) -> Result<(), Error> {
-        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         self.write(|inner| inner.flush_days(before))?;
         self.merge_days(1, before)?;
         Ok(())
     }
 
-    /// `MetricStore::aggregate` on the calling thread. The port is on the handle.
-    pub fn aggregate(&self, query: &MetricQuery) -> Result<MetricResult, QueryError> {
-        read::aggregate(self, query, &|| false).map_err(query_error)
-    }
-
-    /// `MetricStore::names` on the calling thread.
-    pub fn names(
-        &self,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-        limit: usize,
-    ) -> Result<Vec<MetricName>, QueryError> {
-        let range = start_unix_nano..end_unix_nano;
-        read::names(self, range, limit, &|| false).map_err(query_error)
-    }
-
-    /// `MetricStore::tags` on the calling thread.
-    pub fn tags(
-        &self,
-        name: &str,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-    ) -> Result<MetricTags, QueryError> {
-        let range = start_unix_nano..end_unix_nano;
-        read::tags(self, name, range, &|| false).map_err(query_error)
-    }
-
     /// Deletes a day. No merge runs meanwhile, so none can write it back.
     pub(crate) fn drop_day(&self, day: u64) -> Result<(), Error> {
-        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         // A day half removed must not be appended to, so a failure refuses later writes.
         self.write(|inner| {
             remove_day(&inner.dir, day, inner.fault())?;
@@ -349,19 +322,14 @@ impl ParquetMetricStore {
     /// Merges, without flushing, each day that has at least `at_least` segments, and at least
     /// one, into its `D.parquet`. Returns the number of merges. Other calls go on meanwhile.
     pub fn merge_segments(&self, at_least: usize) -> Result<usize, Error> {
-        let _merging = self.merging.lock().map_err(|_| Error::Refused)?;
+        let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         self.merge_days(at_least.max(1), ALL_DAYS)
     }
 
-    /// Every Point with a time in `start..end`, ordered by time, signed Series id and arrival.
-    pub fn scan_metrics(&self, start: u64, end: u64) -> Result<Vec<Point>, Error> {
-        read::scan(self, start..end)
-    }
-
-    fn write<T>(&self, run: impl FnOnce(&mut Inner) -> Result<T, Error>) -> Result<T, Error> {
-        let mut inner = self.inner.lock().map_err(|_| Error::Refused)?;
+    fn write<T>(&self, run: impl FnOnce(&mut Inner<K>) -> Result<T, Error>) -> Result<T, Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         if inner.failed {
-            return Err(Error::Refused);
+            return Err(Error::Refused(K::SIGNAL));
         }
         let result = run(&mut inner);
         inner.failed = result.is_err();
@@ -369,7 +337,7 @@ impl ParquetMetricStore {
     }
 }
 
-impl Inner {
+impl<K: Kind> Inner<K> {
     #[cfg_attr(not(test), allow(clippy::unused_self))]
     fn fault(&self) -> Fault {
         #[cfg(test)]
@@ -402,59 +370,8 @@ impl Inner {
         Ok(files)
     }
 
-    fn append(&mut self, points: &[Point]) -> Result<(), Error> {
-        let fault = self.fault();
-        let mut by_day: BTreeMap<u64, Vec<&Point>> = BTreeMap::new();
-        for point in points {
-            by_day
-                .entry(point.time_unix_nano / NANOS_PER_DAY)
-                .or_default()
-                .push(point);
-        }
-        for (day, points) in by_day {
-            let name = day_name(day);
-            let state = self.days.entry(name.clone()).or_default();
-            let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
-            let mut rows = Vec::with_capacity(points.len());
-            let mut new_series = Vec::new();
-            let mut added = HashSet::new();
-            for point in points {
-                let cached = match resource.take() {
-                    Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
-                    _ => (
-                        &point.resource_attributes,
-                        codec::encode_sorted(&point.resource_attributes),
-                    ),
-                };
-                let (row, attributes) = codec::encode_point(point, &cached.1);
-                if !state.series.contains_key(&row.series) && added.insert(row.series) {
-                    new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
-                }
-                rows.push(row);
-                resource = Some(cached);
-            }
-            let mut record = Record {
-                points: rows,
-                ..Record::default()
-            };
-            // Taken before the Series are added, so it depends on the Batch alone.
-            record.key = codec::hash(&record.encode_to_vec());
-            if state.keys.contains(&record.key) {
-                continue;
-            }
-            record.series = new_series;
-            let wal = match &mut state.wal {
-                Some(wal) => wal,
-                none => {
-                    let path = self.dir.join(format!("{name}.{}.wal", state.next));
-                    let file = OpenOptions::new().append(true).create(true).open(path)?;
-                    sync_dir(&self.dir)?;
-                    none.insert(file)
-                }
-            };
-            wal::append(wal, &record, fault)?;
-            state.buffer(record);
-        }
+    fn append(&mut self, batch: K::Batch) -> Result<(), Error> {
+        K::append(self, batch)?;
         while self.days.values().map(|day| day.bytes).sum::<usize>() >= self.flush_bytes {
             let largest = self.days.iter().max_by_key(|(_, day)| day.bytes);
             let Some(largest) = largest.map(|(name, _)| name.clone()) else {
@@ -462,6 +379,24 @@ impl Inner {
             };
             self.flush_day(&largest)?;
         }
+        Ok(())
+    }
+
+    /// Makes the part of a Batch for the day `name` durable, then buffers it.
+    fn log(&mut self, name: &str, record: K::Record) -> Result<(), Error> {
+        let fault = self.fault();
+        let state = self.days.entry(name.to_string()).or_default();
+        let wal = match &mut state.wal {
+            Some(wal) => wal,
+            none => {
+                let path = self.dir.join(format!("{name}.{}.wal", state.next));
+                let file = OpenOptions::new().append(true).create(true).open(path)?;
+                sync_dir(&self.dir)?;
+                none.insert(file)
+            }
+        };
+        wal::append(wal, &record, fault, K::SIGNAL)?;
+        state.buffer(record);
         Ok(())
     }
 
@@ -476,42 +411,28 @@ impl Inner {
         let Some(day) = self.days.get_mut(name) else {
             return Ok(());
         };
-        if day.rows.is_empty() {
+        if K::is_empty(&day.buffer) {
             return Ok(());
         }
-        let Day { series, rows, .. } = &*day;
-        let mut ordered: Vec<&Series> = series.values().collect();
-        ordered.sort_unstable_by_key(|series| (&series.name, series.id));
-        let ranks: HashMap<i64, usize> = ordered.iter().map(|s| s.id).zip(0..).collect();
-        // The index comes last, so equal times keep their arrival order.
-        let mut sorted = Vec::with_capacity(rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            let rank = ranks
-                .get(&row.series)
-                .ok_or(Error::Corrupt("row without a Series"))?;
-            sorted.push((*rank, row.time, index));
-        }
-        sorted.sort_unstable();
         let path = self.dir.join(format!("{name}.{}.seg.parquet", day.next));
         let tmp = path.with_extension("parquet.tmp");
-        let mut writer =
-            SegmentWriter::create(&tmp, self.page_rows, self.group_rows, self.group_bytes)?;
-        for (rank, _, index) in sorted {
-            writer.push(ordered[rank], rows[index].clone())?;
-        }
-        let segment = writer.finish(&day.buffered_keys, None)?;
+        let segment = K::write_segment(
+            &day.buffer,
+            &tmp,
+            self.page_rows,
+            self.group_rows,
+            self.group_bytes,
+        )?;
         fault()?;
         segment.sync_all()?;
         fs::rename(&tmp, &path)?;
         // Readers now find the segment, so the buffer must not hold the same rows.
-        day.series.clear();
-        day.rows = Vec::new();
+        day.buffer = K::Buffer::default();
         fault()?;
         sync_dir(&self.dir)?;
         let wal = self.dir.join(format!("{name}.{}.wal", day.next));
         day.next += 1;
         day.wal = None;
-        day.buffered_keys.clear();
         day.bytes = 0;
         fs::remove_file(wal)?;
         self.flushes += 1;
@@ -533,12 +454,12 @@ fn owned_file(name: &str) -> Option<(u64, bool)> {
             _ => return None,
         },
     };
-    Some((codec::day_index(day)?, data))
+    Some((day_index(day)?, data))
 }
 
 /// Each day with a file in the store under `root`, ascending.
-pub fn stored_days(root: &Path) -> Result<Vec<StoredDay>, Error> {
-    let entries = match fs::read_dir(root.join("metrics")) {
+pub fn stored_days(root: &Path, signal: Signal) -> Result<Vec<StoredDay>, Error> {
+    let entries = match fs::read_dir(root.join(signal.as_str())) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err.into()),
@@ -556,8 +477,8 @@ pub fn stored_days(root: &Path) -> Result<Vec<StoredDay>, Error> {
 }
 
 /// Bytes of the files of the store under `root`.
-pub fn stored_bytes(root: &Path) -> Result<u64, Error> {
-    let entries = match fs::read_dir(root.join("metrics")) {
+pub fn stored_bytes(root: &Path, signal: Signal) -> Result<u64, Error> {
+    let entries = match fs::read_dir(root.join(signal.as_str())) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err.into()),
@@ -580,15 +501,15 @@ pub fn stored_bytes(root: &Path) -> Result<u64, Error> {
 
 /// Deletes a day of the store under `root`, which must not be open. Fails with `Error::Locked`
 /// while another process has it open.
-pub fn drop_day(root: &Path, day: u64) -> Result<(), Error> {
+pub fn drop_day(root: &Path, signal: Signal, day: u64) -> Result<(), Error> {
     // The lock refuses a second caller of this process too.
     static DROPPING: Mutex<()> = Mutex::new(());
-    let _dropping = DROPPING.lock().map_err(|_| Error::Refused)?;
-    let dir = root.join("metrics");
+    let _dropping = DROPPING.lock().map_err(|_| Error::Refused(signal))?;
+    let dir = root.join(signal.as_str());
     if !dir.try_exists()? {
         return Ok(());
     }
-    let _lock = lock(&dir)?;
+    let _lock = lock(&dir, signal)?;
     remove_day(&dir, day, || Ok(()))
 }
 
@@ -618,7 +539,7 @@ fn remove_day(dir: &Path, day: u64, fault: Fault) -> Result<(), Error> {
 fn query_error(err: Error) -> QueryError {
     match err {
         Error::Query(err) => err,
-        Error::Refused => QueryError::StorageUnavailable,
+        Error::Refused(_) => QueryError::StorageUnavailable,
         err => QueryError::ReadFailed(err.into()),
     }
 }

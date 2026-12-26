@@ -74,7 +74,7 @@ _Avoid_: time series, stream, metric (when the labelled instance is meant)
 A resource attribute or data-point attribute of a Series. Shown together on the Metrics page, marked by kind, since queries filter them differently.
 
 **Engine**:
-The storage format that holds the metric Points, `sqlite` or `parquet`, chosen by `storage.metrics`. Each engine reads only its own days.
+The storage format that holds the log records or the metric Points, `sqlite` or `parquet`, chosen by `storage.logs` and `storage.metrics`. Each engine reads only its own days.
 _Avoid_: backend, driver
 
 **Segment**:

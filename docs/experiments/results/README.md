@@ -15,7 +15,7 @@ docs/experiments/results/<sha12>/<name>-<size>-<mode>.json
 - Alternated ingest pairs may be committed with an explicit `--out` name that ends in `-pair1`, `-pair2` and so on.
 - A constant-rate confirmation run of the ingest load is committed as `<sha12>/load-ingest-constant-day-warm.json`, with that path passed to `--out`.
 - A rerun of the ingest ramp that records `refused_by_reason` (#653) at a commit whose ramp was published before #653 is committed as `<sha12>/load-ingest-reasons-day-warm.json`, with that path passed to `--out`.
-- A rerun of a load at the same commit, made because CPU steal was high in the first run, is committed as `<name>-<size>-<mode>-rerun.json`, with that path passed to `--out`. The first result stays.
+- A rerun of a bench or a load at the same commit, made because CPU steal was high in the first run, is committed as `<name>-<size>-<mode>-rerun.json`, with that path passed to `--out`. The first result stays.
 - A profile is `<name>-<size>-<mode>-profile.folded` and `.txt` (see Profiles).
 
 `tunnel-oracle2-upload.json` sits in `docs/experiments/results/`, outside `<sha12>/`.
@@ -40,16 +40,16 @@ scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|d
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `metrics compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the metrics storage engine of a bench and defaults to `sqlite`. The measured commit must have the engine.
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `logs compact` and `metrics compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the storage engine of a bench on logs or metrics and defaults to `sqlite`. The measured commit must have the engine.
 
 | `--engine` | Allowed | What runs |
 |---|---|---|
-| `sqlite` | Every pair but `metrics compact` | The bench without `--engine` |
-| `parquet` | `metrics` only | The bench and its setup ingest with `--engine parquet` |
-| `parquet-merged` | `metrics` only, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
-| `parquet-compacted` | `metrics` queries only | As `parquet`, with a `compact` step after the setup ingest |
+| `sqlite` | Every pair but `logs compact` and `metrics compact` | The bench without `--engine` |
+| `parquet` | `logs` and `metrics` | The bench and its setup ingest with `--engine parquet` |
+| `parquet-merged` | `logs` and `metrics`, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
+| `parquet-compacted` | `logs` and `metrics` queries | As `parquet`, with a `compact` step after the setup ingest |
 
-For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
+For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config, and `storage.logs = "parquet"` if the measured commit has that key. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
 
 `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 
@@ -84,7 +84,7 @@ A cold sample starts after the page cache of oracle2 was dropped. A warm run nev
 | bench query | N fresh processes after a cache drop, each with one sample and no warm-up | One invocation with N samples after one warm-up call |
 | load | A cache drop before each run, and a fresh tinyobserve with an empty store for each run | The same without the drop |
 
-`metrics compact` times one compaction per run. Each run first ingests into a fresh directory without timing it, drops the cache when cold, then removes the store after listing its files. `started_at`, `finished_at` and `steal_percent` therefore cover these ingests too.
+`logs compact` and `metrics compact` time one compaction per run. Each run first ingests into a fresh directory without timing it, drops the cache when cold, then removes the store after listing its files. `started_at`, `finished_at` and `steal_percent` therefore cover these ingests too.
 
 A warm bench query therefore has one entry in `runs`, and that entry holds all N samples. Every other result has one entry per run.
 

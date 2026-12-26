@@ -6,13 +6,11 @@ use std::sync::{Arc, mpsc as commands};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tinyobserve_telemetry::{
-    self as telemetry, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags, Point,
-    QueryError, StoredDay,
-};
+use tinyobserve_telemetry::{self as telemetry, QueryError, StoredDay};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{Error, NANOS_PER_DAY, ParquetMetricStore, query_error, read, stored_days};
+use crate::kind::Kind;
+use crate::{Error, NANOS_PER_DAY, ParquetStore, query_error, stored_days};
 
 // Those of the SQLite adapter.
 pub(crate) const QUEUE_DEPTH: usize = 4;
@@ -30,7 +28,7 @@ const TICK: Duration = Duration::from_mins(1);
 pub(crate) type Clock = fn() -> u64;
 
 type Reply = oneshot::Sender<Result<(), Error>>;
-type ReadJob = Box<dyn FnOnce(&ParquetMetricStore) + Send>;
+type ReadJob<K> = Box<dyn FnOnce(&ParquetStore<K>) + Send>;
 
 pub(crate) enum Command {
     Flushed,
@@ -44,26 +42,26 @@ fn system_clock() -> u64 {
     u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The metric store for async callers. Its threads end once every clone is dropped.
+/// The store for async callers. Its threads end once every clone is dropped.
 #[derive(Clone)]
-pub struct ParquetMetricHandle {
-    pub(crate) jobs: mpsc::Sender<(Vec<Point>, Reply)>,
-    pub(crate) reads: mpsc::Sender<ReadJob>,
+pub struct ParquetHandle<K: Kind> {
+    pub(crate) jobs: mpsc::Sender<(K::Batch, Reply)>,
+    pub(crate) reads: mpsc::Sender<ReadJob<K>>,
     pub(crate) commands: commands::Sender<Command>,
     /// The merger holds the receiver until its thread ends.
     merger: mpsc::Sender<Infallible>,
     root: Arc<Path>,
 }
 
-impl ParquetMetricHandle {
+impl<K: Kind> ParquetHandle<K> {
     /// Opens the store under `root` and starts its threads.
     pub fn start(root: &Path) -> Result<Self, Error> {
-        let store = Arc::new(ParquetMetricStore::open(root)?);
+        let store = Arc::new(ParquetStore::open(root)?);
         Self::spawn(store, root.to_owned(), system_clock)
     }
 
     pub(crate) fn spawn(
-        store: Arc<ParquetMetricStore>,
+        store: Arc<ParquetStore<K>>,
         root: PathBuf,
         clock: Clock,
     ) -> Result<Self, Error> {
@@ -76,7 +74,7 @@ impl ParquetMetricHandle {
                 let _running = running;
                 merger.run(&received);
             })?;
-        let (reads, mut read_queue) = mpsc::channel::<ReadJob>(READ_QUEUE_DEPTH);
+        let (reads, mut read_queue) = mpsc::channel::<ReadJob<K>>(READ_QUEUE_DEPTH);
         let reader = Arc::clone(&store);
         thread::Builder::new()
             .name("storage-reader".into())
@@ -85,13 +83,13 @@ impl ParquetMetricHandle {
                     job(&reader);
                 }
             })?;
-        let (jobs, mut queue) = mpsc::channel::<(Vec<Point>, Reply)>(QUEUE_DEPTH);
+        let (jobs, mut queue) = mpsc::channel::<(K::Batch, Reply)>(QUEUE_DEPTH);
         let flushed = commands.clone();
         thread::Builder::new()
             .name("storage-writer".into())
             .spawn(move || {
-                while let Some((points, reply)) = queue.blocking_recv() {
-                    let result = store.append_flushing(&points);
+                while let Some((batch, reply)) = queue.blocking_recv() {
+                    let result = store.append_flushing(batch);
                     match &result {
                         // The process ends with the writer, and starts again from the disk.
                         Err(err) => eprintln!("storage writer stopped: write failed: {err}"),
@@ -134,8 +132,8 @@ impl ParquetMetricHandle {
     pub async fn stored_days(&self) -> Result<Vec<StoredDay>, telemetry::Error> {
         let root = Arc::clone(&self.root);
         let (reply, listed) = oneshot::channel();
-        let job: ReadJob = Box::new(move |_| {
-            let _ = reply.send(stored_days(&root));
+        let job: ReadJob<K> = Box::new(move |_| {
+            let _ = reply.send(stored_days(&root, K::SIGNAL));
         });
         self.reads
             .send(job)
@@ -153,14 +151,23 @@ impl ParquetMetricHandle {
         answered(dropped.await, "merger stopped")
     }
 
+    /// Queues a Batch for the writer thread and waits for its commit.
+    pub(crate) async fn append_batch(&self, batch: K::Batch) -> Result<(), telemetry::Error> {
+        let (reply, committed) = oneshot::channel();
+        self.jobs
+            .try_send((batch, reply))
+            .map_err(|_| telemetry::Error::StorageUnavailable)?;
+        answered(committed.await, "writer stopped")
+    }
+
     /// Queues `run` for the reader thread and waits for its result. `run` gets a probe that
     /// turns true once the caller stops waiting; a job whose caller is already gone is skipped.
     pub(crate) async fn read<T: Send + 'static>(
         &self,
-        run: impl FnOnce(&ParquetMetricStore, &dyn Fn() -> bool) -> Result<T, Error> + Send + 'static,
+        run: impl FnOnce(&ParquetStore<K>, &dyn Fn() -> bool) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, QueryError> {
         let (reply, answer) = oneshot::channel();
-        let job: ReadJob = Box::new(move |reader| {
+        let job: ReadJob<K> = Box::new(move |reader| {
             if reply.is_closed() {
                 return;
             }
@@ -187,56 +194,17 @@ fn answered<T>(
     }
 }
 
-impl MetricStore for ParquetMetricHandle {
-    async fn append(&self, points: Vec<Point>) -> Result<(), telemetry::Error> {
-        let (reply, committed) = oneshot::channel();
-        self.jobs
-            .try_send((points, reply))
-            .map_err(|_| telemetry::Error::StorageUnavailable)?;
-        answered(committed.await, "writer stopped")
-    }
-
-    async fn aggregate(&self, query: MetricQuery) -> Result<MetricResult, QueryError> {
-        self.read(move |store, cancelled| read::aggregate(store, &query, cancelled))
-            .await
-    }
-
-    async fn names(
-        &self,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-        limit: usize,
-    ) -> Result<Vec<MetricName>, QueryError> {
-        self.read(move |store, cancelled| {
-            read::names(store, start_unix_nano..end_unix_nano, limit, cancelled)
-        })
-        .await
-    }
-
-    async fn tags(
-        &self,
-        name: String,
-        start_unix_nano: u64,
-        end_unix_nano: u64,
-    ) -> Result<MetricTags, QueryError> {
-        self.read(move |store, cancelled| {
-            read::tags(store, &name, start_unix_nano..end_unix_nano, cancelled)
-        })
-        .await
-    }
-}
-
 /// Merges after flushes, compacts once a day and deletes days.
-pub(crate) struct Merger {
-    store: Arc<ParquetMetricStore>,
+pub(crate) struct Merger<K: Kind> {
+    store: Arc<ParquetStore<K>>,
     clock: Clock,
     /// The day whose compaction of the days before it succeeded.
     compacted: Option<u64>,
     retry_at: u64,
 }
 
-impl Merger {
-    pub(crate) fn new(store: Arc<ParquetMetricStore>, clock: Clock) -> Self {
+impl<K: Kind> Merger<K> {
+    pub(crate) fn new(store: Arc<ParquetStore<K>>, clock: Clock) -> Self {
         Self {
             store,
             clock,
@@ -280,7 +248,7 @@ impl Merger {
                 Ok(Command::Drop(day, reply)) => {
                     let result = self.store.drop_day(day);
                     if let Err(err) = &result {
-                        eprintln!("retention failed for metrics: {err}");
+                        eprintln!("retention failed for {}: {err}", K::SIGNAL.as_str());
                     }
                     let _ = reply.send(result);
                     continue;
