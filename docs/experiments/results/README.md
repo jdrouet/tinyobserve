@@ -40,16 +40,16 @@ scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|d
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `logs compact` and `metrics compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the storage engine of a bench on logs or metrics and defaults to `sqlite`. The measured commit must have the engine.
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `logs compact`, `metrics compact` and `traces compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the storage engine of a bench and defaults to `sqlite`. The measured commit must have the engine.
 
 | `--engine` | Allowed | What runs |
 |---|---|---|
-| `sqlite` | Every pair but `logs compact` and `metrics compact` | The bench without `--engine` |
-| `parquet` | `logs` and `metrics` | The bench and its setup ingest with `--engine parquet` |
-| `parquet-merged` | `logs` and `metrics`, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
-| `parquet-compacted` | `logs` and `metrics` queries | As `parquet`, with a `compact` step after the setup ingest |
+| `sqlite` | Every pair but `logs compact`, `metrics compact` and `traces compact` | The bench without `--engine` |
+| `parquet` | Every store | The bench and its setup ingest with `--engine parquet` |
+| `parquet-merged` | Every store, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
+| `parquet-compacted` | Queries of every store | As `parquet`, with a `compact` step after the setup ingest |
 
-For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config, and `storage.logs = "parquet"` if the measured commit has that key. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
+For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config, and `storage.logs = "parquet"` and `storage.traces = "parquet"` if the measured commit has these keys. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
 
 `check` tests the runner's aggregation, exit statuses and wait on inline fixtures and needs neither ssh nor Docker.
 

@@ -1,5 +1,7 @@
 # Release builds have the Parquet engine
 
+Amended by ADR 0064: `storage.traces` also selects Parquet, for spans.
+
 The Parquet engine of ADR 0060 and ADR 0062 has to run on real traffic before it can become the default. That needs a normal release, not a build made for one host.
 
 ## Decision

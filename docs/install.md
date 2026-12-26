@@ -508,8 +508,8 @@ The summary covers the whole trace, not only the spans that match:
 - Traces come newest first, ordered by their newest matching span. A trace appears once per search, even when many of its spans match.
 - The `next_cursor` has the form `<start_time>.<rowid>`, like the logs cursor. Pass it back unchanged to get the next page. It is `null` after the last page. A page can hold fewer traces than `limit`, or none, and still have a `next_cursor`: the page stops when it has read its share of the data, so keep following the cursor.
 - A span that is stored above the cursor between two pages can hide its trace from the later page, because tinyobserve then treats the trace as already shown.
-- A day file that this version creates or writes to gets an index on the span start time, so a search reads its range newest first. If adding the index fails, tinyobserve logs a line that starts with `Start time index failed for traces day file`, stores the spans anyway, and tries again the next time it opens the file. A file without the index is sorted in memory on each page until Retention deletes it. Narrow the range or add filters to speed up a search.
-- The 10 second limit applies to each database step: the in-memory sort before the first row of a day file without the start time index, an aggregate query, or fetching one row. A step that exceeds it is stopped, and the request gets a 503 response with `Retry-After: 1`. A search read is also bounded by the row and byte budget, checked after each row, so one candidate trace can overshoot it. A lookup is bounded by its cap of 10000 spans or about 2 MiB returned, and its summary reads every span of the trace by trace ID. Both stop when the request is cancelled or the API timeout answers 503.
+- With the `sqlite` engine, a day file that this version creates or writes to gets an index on the span start time, so a search reads its range newest first. If adding the index fails, tinyobserve logs a line that starts with `Start time index failed for traces day file`, stores the spans anyway, and tries again the next time it opens the file. A file without the index is sorted in memory on each page until Retention deletes it. Narrow the range or add filters to speed up a search.
+- With the `sqlite` engine, the 10 second limit applies to each database step: the in-memory sort before the first row of a day file without the start time index, an aggregate query, or fetching one row. A step that exceeds it is stopped, and the request gets a 503 response with `Retry-After: 1`. A search read is also bounded by the row and byte budget, checked after each row, so one candidate trace can overshoot it. A lookup is bounded by its cap of 10000 spans or about 2 MiB returned, and its summary reads every span of the trace by trace ID. Both stop when the request is cancelled or the API timeout answers 503.
 - A search response body is at most 4 MiB of JSON (`MAX_RESPONSE_BYTES`). When the matching summaries do not fit, the response stops early and sets `next_cursor`, so a page can hold fewer traces than `limit` while `next_cursor` is not `null`. The only exception is a single summary whose own response does not fit in 4 MiB: it is returned alone, on purpose, so paging moves forward.
 - Two caps apply to get. The storage read returns at most 10000 spans, or about 2 MiB of stored span data. The JSON response is at most 4 MiB. Get returns the earliest spans that fit both, possibly none. When it returns fewer spans than `span_count`, it sets `truncated` and `incomplete` to `true`. The `span_count` still holds the full count. When even the summary does not fit in 4 MiB, `root.name` and `root.service` are shortened.
 
@@ -611,40 +611,46 @@ Then run `sudo systemctl restart tinyobserve`.
 
 ### Storage engines
 
-`storage.logs` selects how log records are stored, and `storage.metrics` how metric points are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the two are independent. Traces are always in SQLite. `"parquet"` is being evaluated: it stores more Batches per second in less disk space and searches logs faster, but it uses more memory, and some metric queries are slower. To use it for both:
+`storage.logs` selects how log records are stored, `storage.metrics` how metric points are stored, and `storage.traces` how spans are stored. Each is `"sqlite"`, the default, or `"parquet"`, and the three are independent. `"parquet"` is being evaluated: for logs and metrics, it stores more Batches per second in less disk space and searches logs faster, but it uses more memory, and some metric queries are slower. A `parquet` lookup by trace ID reads an index in every kept file, so its cost grows with the number of days that are kept. To use it for all three:
 
 ```toml
 [storage]
 logs = "parquet"
 metrics = "parquet"
+traces = "parquet"
 ```
+
+Each engine keeps its days in the `logs`, `metrics` and `traces` directories of `storage.data_dir`: `parquet` in `.parquet` and `.wal` files, `sqlite` in `.sqlite` files.
 
 A reload does not change an engine: restart the service.
 
-A build with `--no-default-features` does not have the engine. It refuses to start with either key set to `"parquet"`, and so does `--check`.
+A build with `--no-default-features` does not have the engine. It refuses to start with any of these keys set to `"parquet"`, and so does `--check`.
 
-No data is converted. Each engine reads only the days it wrote, so after a change the earlier logs or metrics of that key are hidden from queries, dashboards and Monitors. Changing back shows them again. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are, one line per signal:
+No data is converted. Each engine reads only the days it wrote, so after a change the earlier logs, metrics or traces of that key are hidden from queries, dashboards and Monitors. Changing back shows them again. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are, one line per signal:
 
 ```
 log days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 metric days of the sqlite engine, which is not selected, kept until retention but not queried: 30
+trace days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 ```
 
 With the `parquet` engine for logs, one log search request reads up to 256 MiB of log data. A search that reaches the limit returns what it found, with `next_cursor` to continue, and the filter counts of the Logs page and of `count_logs` answer with `"partial": true`.
 
-Before you install a version that does not know the `storage.logs` or `storage.metrics` key, remove that line from the config, or that version refuses to start.
+With the `parquet` engine for traces, one trace search reads up to 256 MiB of span data. A search that reaches the limit returns what it found, with `next_cursor` to continue. Each search or lookup has one 10 second deadline.
 
-A build without the `parquet` feature never deletes Parquet files. Their space still counts for `disk_cap_percent`, so the disk cap deletes other data in their place. After you return to such a build, stop tinyobserve and remove them by hand. This deletes the logs and metrics that the `parquet` engine stored:
+Before you install a version that does not know the `storage.logs`, `storage.metrics` or `storage.traces` key, remove that line from the config, or that version refuses to start.
+
+A build without the `parquet` feature never deletes Parquet files. Their space still counts for `disk_cap_percent`, so the disk cap deletes other data in their place. After you return to such a build, stop tinyobserve and remove them by hand. This deletes the logs, metrics and traces that the `parquet` engine stored:
 
 ```sh
 sudo systemctl stop tinyobserve
-sudo find /var/lib/tinyobserve/logs /var/lib/tinyobserve/metrics -maxdepth 1 \( -name '*.parquet' -o -name '*.wal' -o -name '*.parquet.tmp' \) -delete
+sudo find /var/lib/tinyobserve/logs /var/lib/tinyobserve/metrics /var/lib/tinyobserve/traces -maxdepth 1 \( -name '*.parquet' -o -name '*.wal' -o -name '*.parquet.tmp' \) -delete
 sudo systemctl start tinyobserve
 ```
 
-With the `parquet` engine, only one tinyobserve process can have a data directory open. A second one stops with `another process has the log store in <directory> open`, or `metric store` for metrics.
+With the `parquet` engine, only one tinyobserve process can have a data directory open. A second one stops with `another process has the log store in <directory> open`, or `metric store` for metrics and `trace store` for traces.
 
-At startup, tinyobserve reads the footer of each Parquet file and every log of the selected engines. A Parquet file whose footer cannot be read stops the start, and the line `cannot read <path>: <error>` names it. Damage elsewhere in a Parquet file does not stop the start: queries over that day fail, and the line `cannot merge <paths>: <error>` names the files of a failed merge. In both cases, stop the service, move the files of that day out of `/var/lib/tinyobserve/logs` or `/var/lib/tinyobserve/metrics`, whichever the line names, and start it again. The logs or metrics of that day are then missing. A damaged log is cut at the first damaged record, and tinyobserve logs `cut <n> bytes after the last intact record of <path>`.
+At startup, tinyobserve reads the footer of each Parquet file and every log of the selected engines. A Parquet file whose footer cannot be read stops the start, and the line `cannot read <path>: <error>` names it. Damage elsewhere in a Parquet file does not stop the start: queries over that day fail, and the line `cannot merge <paths>: <error>` names the files of a failed merge. In both cases, stop the service, move the files of that day out of `/var/lib/tinyobserve/logs`, `/var/lib/tinyobserve/metrics` or `/var/lib/tinyobserve/traces`, whichever the line names, and start it again. The logs, metrics or traces of that day are then missing. A damaged log is cut at the first damaged record, and tinyobserve logs `cut <n> bytes after the last intact record of <path>`.
 
 ### Monitors and Connectors
 
