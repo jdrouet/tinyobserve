@@ -9,12 +9,12 @@ The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind 
 3. **A trace index in each file.** A lookup has no time, so it probes every kept day. Each file holds 8 bytes per span, a hash of the trace ID and the row number, sorted by hash. A read verifies the trace ID of each row the index names, because hashes collide.
 4. **Summaries over every day.** The summary of a trace found by a search reads its spans in every file and in the buffer.
 5. **Duplicates as in ADR 0016.** A day part of a Batch has a key over its rows. Every span has a start time, so there are no receipts.
-6. **Budgets.** A search examines at most 256 MiB of column data. A lookup returns at most 10000 spans and 2 MiB, as the SQLite adapter does. Every read has a 10 s deadline, which starts after its first wait for the writes in progress.
+6. **Budgets.** A search examines at most 256 MiB of column data and trace indexes. A lookup returns at most 10000 spans and 2 MiB, as the SQLite adapter does. Every read has a 10 s deadline, which starts after its first wait for the writes in progress.
 7. **A config key.** `storage.traces` is `"sqlite"`, the default, or `"parquet"`, with the rules of ADR 0061 and independent of the other keys.
 
 ## Consequences
 
-- The cost of a lookup grows with the number of kept files.
+- The cost of a lookup grows with the number of kept files, and so does that of each trace a search considers. A file with a damaged index fails every lookup, and every search that finds a candidate.
 - A search that reaches its budget answers a partial page with a cursor.
 - The Batch keys of every stored day stay in memory.
 - Each merge rebuilds the index of its file, and holds 8 bytes per span in memory to do it.

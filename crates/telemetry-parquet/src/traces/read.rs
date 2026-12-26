@@ -290,7 +290,7 @@ struct Spans<'a> {
     /// Decoded chunks by (file, column, first row).
     chunks: HashMap<(usize, usize, usize), Rc<Values>>,
     cached_bytes: usize,
-    /// Column bytes decoded.
+    /// Bytes of columns decoded and of trace indexes read.
     examined: usize,
     check: Check<'a>,
 }
@@ -405,6 +405,27 @@ impl<'a> Spans<'a> {
             .collect()
     }
 
+    /// Adds the `rows` of a file that are of the trace: hashes collide.
+    fn verify(
+        &mut self,
+        table: usize,
+        rows: &[usize],
+        trace_id: &[u8],
+        found: &mut Vec<Found>,
+    ) -> Result<(), Error> {
+        let mut places: Vec<_> = (0..rows.len()).map(|at| (table, rows[at], at)).collect();
+        let mut read: Vec<Buffered> = rows.iter().map(|_| Buffered::default()).collect();
+        self.fill(segment::TRACE_ID, &places, &mut read)?;
+        places.retain(|&(.., at)| read[at].row.trace_id == trace_id);
+        self.fill(TIME, &places, &mut read)?;
+        self.fill(SEQUENCE, &places, &mut read)?;
+        found.extend(places.into_iter().map(|(table, row, at)| Found {
+            position: read[at].position(),
+            at: At::File { table, row },
+        }));
+        Ok(())
+    }
+
     /// The spans of a trace in every file and the buffer, ascending.
     fn of(&mut self, trace_id: &[u8]) -> Result<Vec<Found>, Error> {
         let mut found = Vec::new();
@@ -416,32 +437,24 @@ impl<'a> Spans<'a> {
                 None => Probe::open(&entry.file)?,
             };
             let probe = entry.probe.insert(probe);
-            let rows =
-                index::candidates(&entry.file, probe.offset, probe.rows, trace_id, self.check)?;
+            let rows = index::candidates(
+                &entry.file,
+                probe.offset,
+                probe.rows,
+                trace_id,
+                &mut self.examined,
+                self.check,
+            )?;
             if rows.is_empty() {
                 continue;
             }
             if entry.reader.is_none() {
                 entry.reader = Some(segment::open(entry.file.try_clone()?, true)?);
             }
-            // Hashes collide.
-            let places: Vec<_> = rows
-                .iter()
-                .enumerate()
-                .map(|(at, &row)| (table, row, at))
-                .collect();
-            let mut read: Vec<Buffered> = rows.iter().map(|_| Buffered::default()).collect();
-            self.fill(segment::TRACE_ID, &places, &mut read)?;
-            let places: Vec<_> = places
-                .into_iter()
-                .filter(|&(.., at)| read[at].row.trace_id == trace_id)
-                .collect();
-            self.fill(TIME, &places, &mut read)?;
-            self.fill(SEQUENCE, &places, &mut read)?;
-            found.extend(places.into_iter().map(|(table, row, at)| Found {
-                position: read[at].position(),
-                at: At::File { table, row },
-            }));
+            // A trace can have most rows of a file, and a decoded row is large.
+            for rows in rows.chunks(CHUNK_ROWS) {
+                self.verify(table, rows, trace_id, &mut found)?;
+            }
         }
         let buffered = &self.buffered;
         let by_trace = self.by_trace.get_or_insert_with(|| {

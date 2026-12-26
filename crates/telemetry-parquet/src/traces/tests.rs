@@ -393,6 +393,36 @@ fn pages_cut_by_the_limit_and_the_budget_lose_and_repeat_nothing() {
 }
 
 #[test]
+fn a_search_that_drops_every_trace_stops_at_the_budget() {
+    let dir = temp_dir("traces_no_errors");
+    let store = open(&dir);
+    for day in 0..4 {
+        let spans = (0..300).map(|n| span(day * 300 + n, day * DAY + n));
+        store.append(spans.collect()).unwrap();
+        store.compact().unwrap();
+    }
+    // Far more than the columns read, so the probes of the indexes use it.
+    store.inner.lock().unwrap().limits.examined_bytes = 1 << 20;
+    let errors = TraceQuery {
+        errors_only: true,
+        ..everything()
+    };
+    let (mut after, mut pages) = (None, 0);
+    loop {
+        let page = store.search_traces(&errors, 20, after).unwrap();
+        assert!(page.traces.is_empty());
+        pages += 1;
+        let Some(next) = page.next else { break };
+        let earlier = |last: Cursor| {
+            (next.time_unix_nano, next.sequence) < (last.time_unix_nano, last.sequence)
+        };
+        assert!(after.is_none_or(earlier), "page {pages}");
+        after = Some(next);
+    }
+    assert!((4..100).contains(&pages), "{pages}");
+}
+
+#[test]
 fn a_lookup_is_cut_at_the_span_and_byte_limits_under_a_whole_summary() {
     let dir = temp_dir("traces_truncated");
     let store = open(&dir);

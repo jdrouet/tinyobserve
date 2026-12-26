@@ -61,7 +61,7 @@ pub struct Limits {
     kept_bytes: usize,
     /// Spans a lookup returns.
     max_spans: usize,
-    /// Column bytes a search examines.
+    /// Bytes of columns and trace indexes a search examines.
     examined_bytes: usize,
 }
 
