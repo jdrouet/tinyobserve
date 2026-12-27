@@ -310,6 +310,7 @@ struct PreviousSummary {
     sum: f64,
 }
 
+#[derive(Default)]
 struct PreviousHistogram {
     start_time: u64,
     count: u64,
@@ -649,10 +650,10 @@ impl Aggregator {
         start_time_unix_nano: u64,
         time_unix_nano: u64,
         flags: u32,
-        value: PointValue,
+        value: &PointValue,
     ) -> Result<(), QueryError> {
         let n = match value {
-            PointValue::Gauge(n) | PointValue::Sum { value: n, .. } => n,
+            PointValue::Gauge(n) | PointValue::Sum { value: n, .. } => *n,
             PointValue::Histogram { histogram, .. } => {
                 return self.histogram_point(
                     id,
@@ -663,7 +664,7 @@ impl Aggregator {
                 );
             }
             PointValue::Summary(s) => {
-                return self.summary_point(id, start_time_unix_nano, time_unix_nano, flags, &s);
+                return self.summary_point(id, start_time_unix_nano, time_unix_nano, flags, s);
             }
         };
         let v = as_f64(n);
@@ -809,15 +810,15 @@ impl Aggregator {
         start_time: u64,
         time: u64,
         flags: u32,
-        h: Histogram,
+        h: &Histogram,
     ) -> Result<(), QueryError> {
-        let Some(state) = self.series.get(&id) else {
+        let Some(state) = self.series.get_mut(&id) else {
             return Ok(());
         };
         if self.query.aggregation.quantile().is_none()
             || flags & 1 != 0
             || state.last_time.is_some_and(|t| time <= t)
-            || !well_formed(&h)
+            || !well_formed(h)
             || time >= self.query.end_unix_nano
         {
             return Ok(());
@@ -830,7 +831,7 @@ impl Aggregator {
         );
         if time < self.query.start_unix_nano {
             if !delta && state.previous_histogram.is_none() {
-                self.store_previous(id, start_time, time, h)?;
+                self.store_previous(id, start_time, time, h, None)?;
             }
             return Ok(());
         }
@@ -842,62 +843,49 @@ impl Aggregator {
             return Ok(());
         }
         let group = state.group;
-        let increase = if delta {
-            Some(h.buckets.counts().to_vec())
-        } else {
-            state.previous_histogram.as_ref().and_then(|p| {
-                let same_bounds = p.bounds == h.buckets.bounds();
-                let shrank = h.count < p.count
-                    || h.buckets.counts().iter().zip(&p.counts).any(|(a, b)| a < b);
-                if !continues(p.start_time, start_time) || (same_bounds && shrank) {
-                    Some(h.buckets.counts().to_vec())
-                } else if !same_bounds {
-                    None
-                } else {
-                    Some(
-                        h.buckets
-                            .counts()
-                            .iter()
-                            .zip(&p.counts)
-                            .map(|(a, b)| a - b)
-                            .collect(),
-                    )
-                }
-            })
-        };
-        if let Some(increase) = increase {
-            self.add_histogram(group, index, h.buckets.bounds(), increase)?;
-        }
+        let counts = h.buckets.counts();
         if delta {
-            if let Some(state) = self.series.get_mut(&id) {
-                state.last_time = Some(time);
-            }
-            Ok(())
-        } else {
-            self.store_previous(id, start_time, time, h)
+            state.last_time = Some(time);
+            return self.add_histogram(group, index, h.buckets.bounds(), counts);
         }
+        // Its lists are reused, so a point allocates nothing.
+        let mut previous = state.previous_histogram.take();
+        if let Some(p) = &mut previous {
+            let same_bounds = p.bounds == h.buckets.bounds();
+            let shrank = h.count < p.count || counts.iter().zip(&p.counts).any(|(a, b)| a < b);
+            if !continues(p.start_time, start_time) || (same_bounds && shrank) {
+                self.add_histogram(group, index, h.buckets.bounds(), counts)?;
+            } else if same_bounds {
+                for (previous, count) in p.counts.iter_mut().zip(counts) {
+                    *previous = count - *previous;
+                }
+                self.add_histogram(group, index, h.buckets.bounds(), &p.counts)?;
+            }
+        }
+        self.store_previous(id, start_time, time, h, previous)
     }
 
+    /// `reuse` is the previous histogram of the Series, whose lists are filled again.
     fn store_previous(
         &mut self,
         id: u64,
         start_time: u64,
         time: u64,
-        h: Histogram,
+        h: &Histogram,
+        reuse: Option<PreviousHistogram>,
     ) -> Result<(), QueryError> {
-        let (counts, bounds) = h.buckets.into_parts();
-        let buckets = counts.len();
+        let buckets = h.buckets.counts().len();
         let charged = self.series.get(&id).map_or(0, |s| s.charged_buckets);
         self.charge(buckets.saturating_sub(charged).saturating_mul(BUCKET_BYTES))?;
         if let Some(state) = self.series.get_mut(&id) {
+            let mut previous = reuse.unwrap_or_default();
+            previous.start_time = start_time;
+            previous.count = h.count;
+            h.buckets.counts().clone_into(&mut previous.counts);
+            h.buckets.bounds().clone_into(&mut previous.bounds);
             state.charged_buckets = charged.max(buckets);
             state.last_time = Some(time);
-            state.previous_histogram = Some(PreviousHistogram {
-                start_time,
-                count: h.count,
-                bounds,
-                counts,
-            });
+            state.previous_histogram = Some(previous);
         }
         Ok(())
     }
@@ -907,14 +895,14 @@ impl Aggregator {
         group: usize,
         index: usize,
         bounds: &[f64],
-        counts: Vec<u64>,
+        counts: &[u64],
     ) -> Result<(), QueryError> {
         const OVERFLOW: QueryError = QueryError::InvalidQuery("histogram bucket counts overflow");
         if self.groups[group].histograms[index].is_none() {
             self.charge(counts.len().saturating_mul(BUCKET_BYTES))?;
             self.groups[group].histograms[index] = Some(HistCell {
                 bounds: bounds.to_vec(),
-                counts,
+                counts: counts.to_vec(),
             });
             return Ok(());
         }
@@ -922,7 +910,7 @@ impl Aggregator {
             return Ok(());
         };
         let same = cell.bounds == bounds;
-        for (i, count) in counts.into_iter().enumerate() {
+        for (i, &count) in counts.iter().enumerate() {
             let target = if same {
                 i
             } else {
@@ -1039,7 +1027,7 @@ mod tests {
     }
 
     fn put(a: &mut Aggregator, id: u64, time: u64, value: PointValue) {
-        a.point(id, 0, time, 0, value).unwrap();
+        a.point(id, 0, time, 0, &value).unwrap();
     }
 
     fn values(result: &MetricResult) -> Vec<Vec<Option<f64>>> {
@@ -1135,7 +1123,7 @@ mod tests {
     fn skipped_points_are_not_counted() {
         let mut a = agg(&query(Aggregation::Sum));
         one(&mut a, 1);
-        a.point(1, 0, 101, 1, gauge(100)).unwrap();
+        a.point(1, 0, 101, 1, &gauge(100)).unwrap();
         put(&mut a, 1, 102, PointValue::Gauge(Number::Double(f64::NAN)));
         put(
             &mut a,
@@ -1151,7 +1139,7 @@ mod tests {
     fn skipped_point_does_not_block_an_earlier_time() {
         let mut a = agg(&query(Aggregation::Sum));
         one(&mut a, 1);
-        a.point(1, 0, 105, 1, gauge(100)).unwrap();
+        a.point(1, 0, 105, 1, &gauge(100)).unwrap();
         put(&mut a, 1, 103, gauge(1));
         assert_eq!(values(&a.finish())[0][0], Some(1.0));
     }
@@ -1434,7 +1422,7 @@ mod tests {
 
     /// `at` is in seconds.
     fn rate_put(a: &mut Aggregator, id: u64, start: u64, at: u64, value: PointValue) {
-        a.point(id, start, at * SEC, 0, value).unwrap();
+        a.point(id, start, at * SEC, 0, &value).unwrap();
     }
 
     fn rate_of(a: Aggregator) -> Vec<Option<f64>> {
@@ -1692,7 +1680,7 @@ mod tests {
             start,
             at * SEC,
             0,
-            PointValue::Histogram {
+            &PointValue::Histogram {
                 histogram: h,
                 temporality: Temporality::Cumulative,
             },
@@ -1913,8 +1901,8 @@ mod tests {
     #[test]
     fn differing_bounds_are_remapped_to_the_first_cell_bounds() {
         let mut a = histogram_series(Aggregation::P50, DELTA);
-        a.add_histogram(0, 0, &[1.0, 2.0], vec![1, 1, 1]).unwrap();
-        a.add_histogram(0, 0, &[1.5, 3.0], vec![2, 3, 4]).unwrap();
+        a.add_histogram(0, 0, &[1.0, 2.0], &[1, 1, 1]).unwrap();
+        a.add_histogram(0, 0, &[1.5, 3.0], &[2, 3, 4]).unwrap();
         let cell = a.groups[0].histograms[0].as_ref().unwrap();
         assert_eq!(cell.counts, vec![1, 3, 8]);
     }
@@ -1950,7 +1938,7 @@ mod tests {
                 0,
                 102 * SEC,
                 0,
-                PointValue::Histogram {
+                &PointValue::Histogram {
                     histogram: hist(&[1.0], &[1, 0]),
                     temporality: Temporality::Delta,
                 },
@@ -1975,7 +1963,7 @@ mod tests {
                 0,
                 101 * SEC,
                 0,
-                PointValue::Histogram {
+                &PointValue::Histogram {
                     histogram: h,
                     temporality: Temporality::Delta,
                 },
@@ -2106,7 +2094,7 @@ mod tests {
         let q = |v| Aggregation::Quantile(Quantile::try_from(v).unwrap());
         let run = |asked, stored: &[(f64, f64)]| {
             let mut a = summary_agg(q(asked), &query(q(asked)));
-            a.point(1, 0, 105, 0, summary(1, 1.0, stored))
+            a.point(1, 0, 105, 0, &summary(1, 1.0, stored))
                 .map(|()| values(&a.finish()))
         };
         assert_eq!(
@@ -2164,14 +2152,14 @@ mod tests {
     fn missing_quantile_names_the_ones_present() {
         let mut a = summary_agg(Aggregation::P95, &query(Aggregation::P95));
         let err = a
-            .point(1, 0, 105, 0, summary(1, 1.0, &[(0.5, 1.0), (0.99, 2.0)]))
+            .point(1, 0, 105, 0, &summary(1, 1.0, &[(0.5, 1.0), (0.99, 2.0)]))
             .unwrap_err();
         assert!(matches!(err, QueryError::MissingQuantile { .. }));
         assert_eq!(
             err.to_string(),
             "summary has no 0.95 quantile, it has 0.5, 0.99"
         );
-        let err = a.point(1, 0, 106, 0, summary(1, 1.0, &[])).unwrap_err();
+        let err = a.point(1, 0, 106, 0, &summary(1, 1.0, &[])).unwrap_err();
         assert_eq!(err.to_string(), "summary has no 0.95 quantile, it has none");
     }
 
@@ -2274,7 +2262,7 @@ mod tests {
     #[test]
     fn unusable_summary_baseline_leaves_the_series_unseeded() {
         let mut a = summary_agg(Aggregation::Rate, &rate_query());
-        a.point(1, 1, 95 * SEC, 1, summary(999, 0.0, &[])).unwrap();
+        a.point(1, 1, 95 * SEC, 1, &summary(999, 0.0, &[])).unwrap();
         assert!(!a.has_baseline(1));
         rate_put(&mut a, 1, 1, 90, summary(100, 0.0, &[]));
         assert!(a.has_baseline(1));
@@ -2286,7 +2274,8 @@ mod tests {
     fn flagged_summary_does_not_block_a_tied_usable_rate_point() {
         let mut a = summary_agg(Aggregation::Rate, &rate_query());
         rate_put(&mut a, 1, 1, 95, summary(100, 0.0, &[]));
-        a.point(1, 1, 105 * SEC, 1, summary(999, 0.0, &[])).unwrap();
+        a.point(1, 1, 105 * SEC, 1, &summary(999, 0.0, &[]))
+            .unwrap();
         rate_put(&mut a, 1, 1, 105, summary(150, 0.0, &[]));
         assert_eq!(rate_of(a), vec![Some(5.0), None, None]);
     }
@@ -2295,7 +2284,7 @@ mod tests {
     fn flagged_summary_does_not_block_a_tied_usable_avg_point() {
         let mut a = summary_agg(Aggregation::Avg, &query(Aggregation::Avg));
         put(&mut a, 1, 95, summary(1, 0.0, &[]));
-        a.point(1, 0, 105, 1, summary(999, 999.0, &[])).unwrap();
+        a.point(1, 0, 105, 1, &summary(999, 999.0, &[])).unwrap();
         put(&mut a, 1, 105, summary(3, 20.0, &[]));
         assert_eq!(values(&a.finish()), vec![vec![Some(10.0), None, None]]);
     }
