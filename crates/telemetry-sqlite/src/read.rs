@@ -1116,7 +1116,7 @@ fn feed_point(
         u64::try_from(row.get::<_, i64>(1)?)?,
         u64::try_from(row.get::<_, i64>(0)?)?,
         u32::try_from(row.get::<_, i64>(2)?)?,
-        value,
+        &value,
     )?;
     Ok(())
 }

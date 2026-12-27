@@ -240,11 +240,12 @@ impl SegmentWriter {
 }
 
 /// The Series called `name`, or all of them, one at a time so a reader keeps only what it needs.
-pub(crate) fn for_each_series(
+/// `T` is `Series` or `SeriesName`.
+pub(crate) fn for_each_series<T: Message + Default>(
     metadata: &ParquetMetaData,
     file: &File,
     name: Option<&str>,
-    mut visit: impl FnMut(Series) -> Result<(), Error>,
+    mut visit: impl FnMut(T) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut rest = footer::blob(metadata, file, SERIES_KEY, Signal::Metrics)?;
     while !rest.is_empty() {
@@ -262,7 +263,7 @@ pub(crate) fn for_each_series(
         {
             continue;
         }
-        visit(Series::decode(entry)?)?;
+        visit(T::decode(entry)?)?;
     }
     Ok(())
 }

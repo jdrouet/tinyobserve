@@ -49,7 +49,8 @@ impl Default for Limits {
 /// The Series, rows and Batch keys of the current WAL.
 #[derive(Default)]
 pub struct Buffer {
-    pub(crate) series: HashMap<i64, Series>,
+    /// Shared with the queries that read it.
+    pub(crate) series: HashMap<i64, Arc<Series>>,
     pub(crate) rows: Vec<Row>,
     keys: Vec<u64>,
 }
@@ -135,7 +136,7 @@ impl Kind for Metrics {
                 + series.unit.len()
                 + series.resource.len()
                 + series.attributes.len();
-            buffer.series.insert(series.id, series);
+            buffer.series.insert(series.id, Arc::new(series));
         }
         for row in &record.points {
             let blob = match &row.value {
@@ -162,7 +163,7 @@ impl Kind for Metrics {
         group_bytes: usize,
     ) -> Result<File, Error> {
         let Buffer { series, rows, keys } = buffer;
-        let mut ordered: Vec<&Series> = series.values().collect();
+        let mut ordered: Vec<&Series> = series.values().map(AsRef::as_ref).collect();
         ordered.sort_unstable_by_key(|series| (&series.name, series.id));
         let ranks: HashMap<i64, usize> = ordered.iter().map(|s| s.id).zip(0..).collect();
         // The index comes last, so equal times keep their arrival order.

@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use parquet::column::reader::{ColumnReaderImpl, get_typed_column_reader};
-use parquet::data_type::{ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
+use parquet::data_type::{ByteArray, ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
 use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::serialized_reader::ReadOptionsBuilder;
@@ -15,11 +16,11 @@ use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
     Aggregator, DEFAULT_METRIC_LIMITS, MAX_TAG_VALUES, MetricKind, MetricName, MetricNameKind,
-    MetricQuery, MetricResult, MetricTags, Point, QueryError, Signal, Tag, TagKind, TagValue,
-    day_name,
+    MetricQuery, MetricResult, MetricTags, Point, PointValue, QueryError, Signal, Tag, TagKind,
+    TagValue, day_name,
 };
 
-use super::codec::{self, BoundsList, Row, Series, Value};
+use super::codec::{self, BoundsList, Row, Series, SeriesName, Value};
 use super::corrupt;
 use super::segment::{self, BOUNDS_KEY};
 use crate::wire::{KeyValueList, WireAnyValue, any_from_wire, decode_attributes};
@@ -40,7 +41,7 @@ struct DayData {
     /// In arrival order. Open handles outlive a later removal.
     files: Vec<File>,
     /// Buffered Series and their rows, each ascending by time then arrival.
-    buffer: BTreeMap<i64, (Series, Vec<Row>)>,
+    buffer: BTreeMap<i64, (Arc<Series>, Vec<Row>)>,
 }
 
 /// One copy of each Series, shared by every file that holds it.
@@ -99,7 +100,8 @@ fn snapshot(
             };
             for series in state.buffer.series.values() {
                 if name.is_none_or(|name| series.name == name) {
-                    data.buffer.insert(series.id, (series.clone(), Vec::new()));
+                    data.buffer
+                        .insert(series.id, (Arc::clone(series), Vec::new()));
                 }
             }
             let Some((start, last)) = rows else {
@@ -165,7 +167,8 @@ fn read_column<T: DataType>(
         .column_descr()
         .max_def_level()
         > 0;
-    let (mut values, mut levels) = (Vec::new(), Vec::new());
+    let mut values = Vec::with_capacity(len);
+    let mut levels = Vec::with_capacity(if nullable { len } else { 0 });
     let mut read = 0;
     while read < len {
         let levels = nullable.then_some(&mut levels);
@@ -220,7 +223,7 @@ impl SegmentFile {
         let metadata = reader.metadata();
         let narrow = |n: u64| u32::try_from(n).map_err(|_| corrupt("row number"));
         let mut entries = Vec::new();
-        segment::for_each_series(metadata, &file, name, |found| {
+        segment::for_each_series(metadata, &file, name, |found: Series| {
             entries.push(Entry {
                 id: found.id,
                 first_row: narrow(found.first_row)?,
@@ -310,10 +313,11 @@ impl SegmentFile {
     fn times(&mut self, group: usize, rows: Range<usize>) -> Result<Vec<u64>, Error> {
         let (file, columns) = self.columns(group);
         let len = rows.len();
-        read_column(&mut columns.time, file, group, TIME_COLUMN, rows.start, len)?
-            .into_iter()
-            .map(|time| Ok(time.ok_or(corrupt("null time"))?.cast_unsigned()))
-            .collect()
+        let mut times = Vec::with_capacity(len);
+        for time in read_column(&mut columns.time, file, group, TIME_COLUMN, rows.start, len)? {
+            times.push(time.ok_or(corrupt("null time"))?.cast_unsigned());
+        }
+        Ok(times)
     }
 
     /// The rows from `from`, whose times were already read. A column the kind never fills is
@@ -350,41 +354,44 @@ impl SegmentFile {
         } else {
             read_column(&mut columns.blob, file, group, 7, from, len)?
         };
+        // One allocation for the blobs of all rows.
+        let mut joined = Vec::with_capacity(blob.iter().flatten().map(ByteArray::len).sum());
+        for blob in blob.iter().flatten() {
+            joined.extend_from_slice(blob.data());
+        }
+        let mut joined = Bytes::from(joined);
+        let columns = start.into_iter().zip(flags).zip(bounds);
         let values = int.into_iter().zip(double).zip(blob);
-        times
-            .iter()
-            .zip(start)
-            .zip(flags)
-            .zip(bounds)
-            .zip(values)
-            .map(
-                |((((&time, start), flags), bounds), ((int, double), blob))| {
-                    let (Some(start), Some(flags)) = (start, flags) else {
-                        return Err(corrupt("null column"));
-                    };
-                    let bounds = bounds
-                        .map(|b| {
-                            usize::try_from(b)
-                                .ok()
-                                .and_then(|b| self.bounds.get(b))
-                                .cloned()
-                                .ok_or(corrupt("bounds id"))
-                        })
-                        .transpose()?;
-                    Ok(Row {
-                        series: id,
-                        time,
-                        start_time: start.cast_unsigned(),
-                        flags: flags.cast_unsigned(),
-                        bounds,
-                        value: int
-                            .map(Value::Int)
-                            .or(double.map(Value::Double))
-                            .or(blob.map(|b| Value::Blob(b.data().to_vec().into()))),
-                    })
-                },
-            )
-            .collect()
+        // Not collected into a `Result`: that hides the length, so the buffer would grow in steps.
+        let mut rows = VecDeque::with_capacity(len);
+        for ((&time, ((start, flags), bounds)), ((int, double), blob)) in
+            times.iter().zip(columns).zip(values)
+        {
+            let (Some(start), Some(flags)) = (start, flags) else {
+                return Err(corrupt("null column"));
+            };
+            let bounds = bounds
+                .map(|b| {
+                    usize::try_from(b)
+                        .ok()
+                        .and_then(|b| self.bounds.get(b))
+                        .cloned()
+                        .ok_or(corrupt("bounds id"))
+                })
+                .transpose()?;
+            rows.push_back(Row {
+                series: id,
+                time,
+                start_time: start.cast_unsigned(),
+                flags: flags.cast_unsigned(),
+                bounds,
+                value: int
+                    .map(Value::Int)
+                    .or(double.map(Value::Double))
+                    .or(blob.map(|b| Value::Blob(joined.split_to(b.len())))),
+            });
+        }
+        Ok(rows)
     }
 }
 
@@ -661,7 +668,8 @@ fn aggregated(
     }
 
     let mut rows_read = 0usize;
-    let mut feed = |aggregator: &mut Aggregator, id: i64, row: Row| -> Result<(), Error> {
+    let mut lists = Default::default();
+    let mut feed = |aggregator: &mut Aggregator, kind: MetricKind, row: Row| {
         rows_read += 1;
         if rows_read > max_rows {
             return Err(QueryError::InvalidQuery(
@@ -669,10 +677,13 @@ fn aggregated(
             )
             .into());
         }
-        let id = id.cast_unsigned();
-        let value = codec::decode_value(&query.name, kinds[&id], &row)?;
-        aggregator.point(id, row.start_time, row.time, row.flags, value)?;
-        Ok(())
+        let id = row.series.cast_unsigned();
+        let value = codec::decode_value(&query.name, kind, &row, &mut lists)?;
+        aggregator.point(id, row.start_time, row.time, row.flags, &value)?;
+        if let PointValue::Histogram { histogram, .. } = value {
+            lists = histogram.buckets.into_parts();
+        }
+        Ok::<_, Error>(())
     };
 
     // The point before the range is in the first day, or else in the one before.
@@ -698,7 +709,7 @@ fn aggregated(
                 for (files, day) in first.into_iter().chain(before) {
                     let cursors = cursors(files, day, id, kind, backward)?;
                     merge(cursors, backward, &check, |row| {
-                        feed(&mut aggregator, id, row)?;
+                        feed(&mut aggregator, kind, row)?;
                         Ok(!aggregator.has_baseline(unsigned))
                     })?;
                     if aggregator.has_baseline(unsigned) {
@@ -708,7 +719,7 @@ fn aggregated(
             }
             let cursors = cursors(&mut files, day, id, kind, forward)?;
             merge(cursors, forward, &check, |row| {
-                feed(&mut aggregator, id, row)?;
+                feed(&mut aggregator, kind, row)?;
                 Ok(true)
             })?;
         }
@@ -746,30 +757,37 @@ fn named(
         None,
     )?;
     // Keyed in the stored order of (name, kind, monotonic, unit).
-    let mut entries: BTreeMap<(String, u32, bool, String), HashSet<i64>> = BTreeMap::new();
-    let mut add = |series: Series| {
-        let key = (series.name, series.kind, series.monotonic, series.unit);
-        entries.entry(key).or_default().insert(series.id);
-    };
+    let mut entries: BTreeMap<(Bytes, u32, bool, Bytes), u64> = BTreeMap::new();
+    let mut seen = HashSet::new();
     for day in days {
         for file in day.files {
             check()?;
             let reader = SerializedFileReader::new(file.try_clone()?)?;
-            segment::for_each_series(reader.metadata(), &file, None, |series| {
+            segment::for_each_series(reader.metadata(), &file, None, |series: SeriesName| {
                 check()?;
-                add(series);
+                // The id is a hash of the name and of the rest of the key.
+                if seen.insert(series.id) {
+                    let key = (series.name, series.kind, series.monotonic, series.unit);
+                    *entries.entry(key).or_default() += 1;
+                }
                 Ok(())
             })?;
         }
-        for (series, _) in day.buffer.into_values() {
+        for (series, _) in day.buffer.values() {
             check()?;
-            add(series);
+            if seen.insert(series.id) {
+                let name = Bytes::copy_from_slice(series.name.as_bytes());
+                let unit = Bytes::copy_from_slice(series.unit.as_bytes());
+                let key = (name, series.kind, series.monotonic, unit);
+                *entries.entry(key).or_default() += 1;
+            }
         }
     }
+    let text = |bytes: Bytes| String::from_utf8(bytes.into()).map_err(|_| corrupt("text"));
     entries
         .into_iter()
         .take(limit)
-        .map(|((name, kind, monotonic, unit), ids)| {
+        .map(|((name, kind, monotonic, unit), series)| {
             let kind = match (kind, monotonic) {
                 (1, _) => MetricNameKind::Gauge,
                 (2, true) => MetricNameKind::Counter,
@@ -779,10 +797,10 @@ fn named(
                 _ => return Err(corrupt("kind")),
             };
             Ok(MetricName {
-                name,
+                name: text(name)?,
                 kind,
-                unit,
-                series: ids.len() as u64,
+                unit: text(unit)?,
+                series,
             })
         })
         .collect()
@@ -907,7 +925,7 @@ fn tagged(
         for file in day.files {
             check()?;
             let reader = SerializedFileReader::new(file.try_clone()?)?;
-            segment::for_each_series(reader.metadata(), &file, Some(name), |series| {
+            segment::for_each_series(reader.metadata(), &file, Some(name), |series: Series| {
                 check()?;
                 counts.add(&series)
             })?;

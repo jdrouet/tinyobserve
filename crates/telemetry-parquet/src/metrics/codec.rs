@@ -71,11 +71,19 @@ pub struct Series {
     pub rows: u64,
 }
 
-/// The name of an encoded `Series`, read without copying or allocating.
+/// The fields of an encoded `Series` that name it, read without copying or allocating.
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct SeriesName {
+    #[prost(int64, tag = "1")]
+    pub id: i64,
     #[prost(bytes = "bytes", tag = "2")]
     pub name: Bytes,
+    #[prost(bytes = "bytes", tag = "3")]
+    pub unit: Bytes,
+    #[prost(uint32, tag = "4")]
+    pub kind: u32,
+    #[prost(bool, tag = "5")]
+    pub monotonic: bool,
 }
 
 /// One Point as stored: histogram bounds are kept apart from the value blob.
@@ -278,7 +286,14 @@ pub(crate) fn metric_kind(series: &Series) -> Result<MetricKind, Error> {
     })
 }
 
-pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<PointValue, Error> {
+/// `lists` are the counts and bounds of an earlier histogram, to fill again instead of
+/// allocating per row, which is slow under musl.
+pub(crate) fn decode_value(
+    name: &str,
+    kind: MetricKind,
+    row: &Row,
+    lists: &mut (Vec<u64>, Vec<f64>),
+) -> Result<PointValue, Error> {
     // The SQLite adapter stores any NaN as NULL, so it reads back the canonical one.
     let number = || match row.value {
         Some(Value::Int(v)) => Ok(Number::Int(v)),
@@ -302,10 +317,15 @@ pub(crate) fn decode_value(name: &str, kind: MetricKind, row: &Row) -> Result<Po
         },
         MetricKind::Histogram { temporality } => {
             let (blob, bounds) = (blob()?, row.bounds.as_deref().unwrap_or_default());
-            // Sized up front: prost grows a list value by value, which is slow under musl.
+            let (mut bucket_counts, mut explicit_bounds) = std::mem::take(lists);
+            bucket_counts.clear();
+            explicit_bounds.clear();
+            // Sized up front: prost grows a list value by value.
+            bucket_counts.reserve(blob.len() / size_of::<u64>());
+            explicit_bounds.reserve(bounds.len() / size_of::<f64>());
             let mut histogram = Histogram {
-                bucket_counts: Vec::with_capacity(blob.len() / size_of::<u64>()),
-                explicit_bounds: Vec::with_capacity(bounds.len() / size_of::<f64>()),
+                bucket_counts,
+                explicit_bounds,
                 ..Histogram::default()
             };
             histogram.merge(blob)?;
@@ -350,7 +370,12 @@ pub(crate) fn decode_point(series: &Series, row: &Row) -> Result<Point, Error> {
         start_time_unix_nano: row.start_time,
         time_unix_nano: row.time,
         flags: row.flags,
-        value: decode_value(&series.name, metric_kind(series)?, row)?,
+        value: decode_value(
+            &series.name,
+            metric_kind(series)?,
+            row,
+            &mut Default::default(),
+        )?,
     })
 }
 
@@ -412,7 +437,7 @@ mod tests {
                 value: Some(value),
             };
             assert!(matches!(
-                decode_value("m", kind, &row),
+                decode_value("m", kind, &row, &mut Default::default()),
                 Err(Error::Corrupt(Signal::Metrics, "value"))
             ));
         }
