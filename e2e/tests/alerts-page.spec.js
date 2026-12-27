@@ -722,6 +722,23 @@ for (const [label, status, wait] of [
   });
 }
 
+test("The Alerts link keeps its count while the server is busy, then updates it", async ({ page }) => {
+  let answer = (route) => route.fulfill({ body: withStates(["firing"]), contentType: "application/json" });
+  await page.route("**/api/alerts", (route) => answer(route));
+  await signIn(page, "/");
+  await expect(badge(page)).toHaveText("1");
+
+  answer = (route) => {
+    answer = (retry) => retry.fulfill({ body: withStates(["firing", "firing"]), contentType: "application/json" });
+    return route.fulfill({ status: 503, headers: { "retry-after": "1" }, json: { error: "busy" } });
+  };
+  const busy = alertsReply(page);
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name: "Metrics" }).click();
+  expect((await busy).status()).toBe(503);
+  await expect(badge(page)).toHaveText("1");
+  await expect(badge(page)).toHaveText("2");
+});
+
 test("On the Alerts page the count comes from its own request, once per load and Refresh", async ({ page }) => {
   let body = withStates(["firing", "no_data", "ok"]);
   let calls = 0;

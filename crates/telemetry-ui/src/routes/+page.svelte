@@ -406,6 +406,7 @@
             <span class="label">Time</span><span class="label">Level</span><span class="label">Service</span>
             <span class="label">Message</span>
           </div>
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <ol
             class="logs"
             aria-label="Logs, newest first"

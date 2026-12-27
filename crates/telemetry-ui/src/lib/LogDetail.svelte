@@ -10,6 +10,7 @@
   const href = $derived(traceHref(log, range));
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside
   class="panel detail"
   id="log-detail"

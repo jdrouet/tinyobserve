@@ -81,8 +81,12 @@ const uplotTrimmed = {
   },
 };
 
+const onwarn = (warning) => {
+  throw new Error(`${warning.filename}: ${warning.message}`);
+};
+
 export default defineConfig({
-  plugins: [uplotTrimmed, announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }), compilerOptions: { discloseVersion: false, cssHash } })],
+  plugins: [uplotTrimmed, announcerWithoutStyle, clientChunks, sveltekit({ adapter: adapter({ fallback: "index.html" }), compilerOptions: { discloseVersion: false, cssHash }, onwarn })],
   // The CSP allows no data: URLs, so no asset may be inlined.
   build: { assetsInlineLimit: 0 },
   environments: {

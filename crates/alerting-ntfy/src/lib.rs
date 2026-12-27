@@ -61,9 +61,11 @@ impl NtfyNotifier {
         let authority = server.authority().ok_or("server has no host")?;
         let request = self.request(connector, &server, authority, n)?;
 
-        let stream = TcpStream::connect((authority.host(), port(&server))).await?;
+        // An IPv6 address has brackets in a URL only.
+        let host = authority.host().trim_matches(['[', ']']);
+        let stream = TcpStream::connect((host, port(&server))).await?;
         if server.scheme_str() == Some("https") {
-            let name = ServerName::try_from(authority.host().to_owned())?;
+            let name = ServerName::try_from(host.to_owned())?;
             let stream = self.tls.connect(name, stream).await?;
             post(stream, request).await
         } else {
@@ -203,10 +205,11 @@ mod tests {
 
     /// Answers one request with `status` (or never, when `None`) and returns the request text.
     fn serve(status: Option<u16>) -> (String, JoinHandle<String>) {
-        serve_with(status, None)
+        serve_with("127.0.0.1:0", status, None)
     }
 
     fn serve_tls(
+        bind: &str,
         status: Option<u16>,
         cert: &CertifiedKey<KeyPair>,
     ) -> (String, JoinHandle<String>) {
@@ -217,14 +220,15 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key)
             .unwrap();
-        serve_with(status, Some(Arc::new(config)))
+        serve_with(bind, status, Some(Arc::new(config)))
     }
 
     fn serve_with(
+        bind: &str,
         status: Option<u16>,
         tls: Option<Arc<ServerConfig>>,
     ) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind(bind).unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let thread = std::thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
@@ -396,7 +400,7 @@ mod tests {
     #[test]
     fn https_delivers_over_tls_with_a_verified_certificate() {
         let cert = self_signed("127.0.0.1");
-        let (addr, thread) = serve_tls(Some(200), &cert);
+        let (addr, thread) = serve_tls("127.0.0.1:0", Some(200), &cert);
         let c = connector(&format!("https://{addr}"), "alerts", Some("NTFY_TOKEN"));
         block_on(trusting(&cert).send(&c, &notification(State::Firing))).unwrap();
         let request = thread.join().unwrap();
@@ -409,9 +413,20 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv6_address_delivers_with_a_verified_certificate() {
+        let cert = self_signed("::1");
+        let (addr, thread) = serve_tls("[::1]:0", Some(200), &cert);
+        let c = connector(&format!("https://{addr}"), "alerts", None);
+        let n = notification(State::Firing);
+        block_on(trusting(&cert).send(&c, &n)).unwrap();
+        let request = thread.join().unwrap().to_lowercase();
+        assert!(request.contains(&format!("host: {addr}")), "{request}");
+    }
+
+    #[test]
     fn an_untrusted_certificate_fails_and_names_the_error() {
         let cert = self_signed("127.0.0.1");
-        let (addr, thread) = serve_tls(Some(200), &cert);
+        let (addr, thread) = serve_tls("127.0.0.1:0", Some(200), &cert);
         let c = connector(&format!("https://{addr}"), "alerts", None);
         let notifier = NtfyNotifier::new(env).with_timeout(Duration::from_secs(5));
         let error = block_on(notifier.send(&c, &notification(State::Firing))).unwrap_err();
@@ -430,7 +445,7 @@ mod tests {
     #[test]
     fn a_certificate_for_another_name_fails() {
         let cert = self_signed("localhost");
-        let (addr, thread) = serve_tls(Some(200), &cert);
+        let (addr, thread) = serve_tls("127.0.0.1:0", Some(200), &cert);
         let c = connector(&format!("https://{addr}"), "alerts", None);
         let error = block_on(trusting(&cert).send(&c, &notification(State::Firing))).unwrap_err();
         thread.join().unwrap();
