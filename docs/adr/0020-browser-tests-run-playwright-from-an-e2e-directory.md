@@ -6,6 +6,8 @@ Amended by ADR 0026: the suite runs in a compose stack against the release image
 
 Amended by ADR 0028: Firefox is installed too, and every browser test runs in Chromium and Firefox.
 
+Amended by ADR 0065: CI runs the suite in one job per browser, and `e2e` joins them.
+
 The UI is tested in a real browser with Playwright. The tests live in `e2e/`, outside the Cargo workspace, and run in their own CI job.
 
 1. **Toolchain.** `@playwright/test` is pinned to an exact version with a lockfile. Only the chromium headless shell is installed. One CI job, `e2e`, runs the suite. It is separate from the `check` matrix.

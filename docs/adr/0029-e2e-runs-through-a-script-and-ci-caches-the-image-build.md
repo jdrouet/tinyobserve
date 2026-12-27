@@ -1,5 +1,7 @@
 # The e2e suite runs through a script and CI caches the image build
 
+Amended by ADR 0065: each browser has its own CI job, which builds the image and runs its own projects.
+
 Amends ADR 0026: the one command changes, and CI builds the image before the suite runs.
 
 The one command is `scripts/e2e.sh up --build --exit-code-from playwright`.
