@@ -578,6 +578,43 @@ fn a_corrupt_index_fails_the_lookup() {
 }
 
 #[test]
+fn damage_that_panics_the_parquet_crate_fails_only_its_day() {
+    let dir = temp_dir("traces_panic");
+    let store = Arc::new(open(&dir));
+    for day in [0, DAY] {
+        for n in 1..=2 {
+            store.append(vec![span(n, day + n)]).unwrap();
+            store.flush().unwrap();
+        }
+    }
+    let handle = ParquetTraceHandle::spawn(Arc::clone(&store), dir.0.clone(), || 0).unwrap();
+    let (path, columns, _) = indexed(&dir);
+    let good = fs::read(&path).unwrap();
+    let panicked = (0..columns).any(|at| {
+        let mut bytes = good.clone();
+        bytes[at] = 0xff;
+        fs::write(&path, bytes).unwrap();
+        let found = wait(handle.search_traces(everything(), 10, None));
+        found.is_err_and(|err| format!("{err:?}").contains("a read panicked"))
+    });
+    assert!(panicked, "no byte panics the crate, so nothing is tested");
+
+    let failed = store.merge_segments(2).unwrap_err();
+    assert!(failed.to_string().contains("a read panicked"), "{failed}");
+    assert!(dir.0.join("traces/1970-01-02.parquet").exists());
+    let next_day = TraceQuery {
+        start_unix_nano: DAY,
+        ..everything()
+    };
+    wait(async {
+        handle.append(vec![span(3, DAY + 3)]).await.unwrap();
+        handle.drop_day(0).await.unwrap();
+        let page = handle.search_traces(next_day, 10, None).await.unwrap();
+        assert_eq!(page.traces.len(), 3);
+    });
+}
+
+#[test]
 fn more_rows_than_the_index_can_number_are_an_error() {
     assert!(index::entry(b"id", u32::MAX as usize).is_ok());
     assert!(matches!(
