@@ -36,4 +36,4 @@ services:
     volumes:
       - .:/work
     working_dir: /work
-    command: sh -c "npm ci && exec npx playwright test"
+    command: sh -c "npm ci && exec npx playwright test ${E2E_ARGS:-}"

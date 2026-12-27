@@ -69,9 +69,18 @@ jobs:
       - name: Build a release with fault injection
         run: cargo build -p tinyobserve --release --features fault-injection --locked
 
-  e2e:
-    name: e2e
+  e2e-browser:
+    name: e2e (${{ matrix.browser }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The projects without a browser run once, next to the faster browser.
+          - browser: chromium
+            projects: --project=collector --project=mcp --project=chromium
+          - browser: firefox
+            projects: --project=firefox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,18 +100,31 @@ jobs:
           load: true
           tags: e2e-tinyobserve
           cache-from: type=gha
-          cache-to: type=gha,mode=max,ignore-error=true
+          # Both jobs build the same layers, so one upload is enough.
+          cache-to: ${{ matrix.browser == 'chromium' && 'type=gha,mode=max,ignore-error=true' || '' }}
       - name: Test
         # Project name "e2e" makes Compose use the e2e-tinyobserve image built above.
         run: scripts/e2e.sh up --no-build --exit-code-from playwright
         env:
           COMPOSE_PROJECT_NAME: e2e
+          E2E_ARGS: ${{ matrix.projects }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-test-results
+          name: e2e-test-results-${{ matrix.browser }}
           path: e2e/test-results
           retention-days: 7
+
+  # The required check. It always runs, because GitHub counts a skipped required check as passed.
+  e2e:
+    name: e2e
+    if: always()
+    needs: e2e-browser
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.e2e-browser.result }}
 
   shellcheck:
     name: shellcheck
