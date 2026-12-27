@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::kind::Kind;
-use crate::{Error, Fault, ParquetStore, sync_dir};
+use crate::{Error, Fault, ParquetStore, caught, sync_dir};
 
 /// What the merge of one day needs, copied from the store so that it runs unlocked.
 struct Merge<K: Kind> {
@@ -31,7 +31,7 @@ impl<K: Kind> ParquetStore<K> {
         for merge in &merges {
             let path = merge.dir.join(format!("{}.parquet", merge.day));
             let tmp = path.with_extension("parquet.tmp");
-            let committed = merge.write(&tmp).and_then(|()| {
+            let committed = caught(K::SIGNAL, || merge.write(&tmp)).and_then(|()| {
                 #[cfg(test)]
                 self.pause();
                 self.commit(merge, &tmp, &path)

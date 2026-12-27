@@ -10,7 +10,7 @@ use tinyobserve_telemetry::{self as telemetry, QueryError, StoredDay};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::kind::Kind;
-use crate::{Error, NANOS_PER_DAY, ParquetStore, query_error, stored_days};
+use crate::{Error, NANOS_PER_DAY, ParquetStore, caught, query_error, stored_days};
 
 // Those of the SQLite adapter.
 pub(crate) const QUEUE_DEPTH: usize = 4;
@@ -171,7 +171,7 @@ impl<K: Kind> ParquetHandle<K> {
             if reply.is_closed() {
                 return;
             }
-            let result = run(reader, &|| reply.is_closed());
+            let result = caught(K::SIGNAL, || run(reader, &|| reply.is_closed()));
             let _ = reply.send(result);
         });
         self.reads

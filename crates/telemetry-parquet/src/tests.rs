@@ -1281,13 +1281,13 @@ fn a_failed_or_panicking_write_stops_the_writer() {
 }
 
 #[test]
-fn a_panicking_read_stops_the_reader() {
+fn a_panicking_read_fails_and_the_reader_goes_on() {
     let dir = temp_dir("reader_panic");
     let (_, handle) = handle(&dir);
     wait(async {
         let failed = handle.read(|_, _| -> Result<(), Error> { panic!("injected") });
         assert!(matches!(failed.await, Err(QueryError::ReadFailed(_))));
-        handle.reader_stopped().await;
+        handle.read(|_, _| Ok(())).await.unwrap();
     });
 }
 

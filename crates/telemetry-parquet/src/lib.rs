@@ -19,6 +19,7 @@ mod wire;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -168,6 +169,12 @@ fn lock(dir: &Path, signal: Signal) -> Result<File, Error> {
 /// Names the file that keeps the store from opening, for the operator to move away.
 fn unreadable(path: &Path) -> impl Fn(&Error) {
     move |err| eprintln!("cannot read {}: {err}", path.display())
+}
+
+/// Runs a read of Parquet files, some of which make the `parquet` crate panic when damaged.
+/// A panic with the store locked still poisons it, which ends the process.
+fn caught<T>(signal: Signal, read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or(Err(Error::Corrupt(signal, "a read panicked")))
 }
 
 fn sync_dir(dir: &Path) -> Result<(), Error> {
