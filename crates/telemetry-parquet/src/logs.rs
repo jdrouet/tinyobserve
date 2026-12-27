@@ -127,6 +127,7 @@ fn finish(writer: LogWriter, footer: &Footer, through: Option<u64>) -> Result<Fi
 
 impl Kind for Logs {
     const SIGNAL: Signal = Signal::Logs;
+    const FLUSH_BYTES: usize = 4 * 1024 * 1024;
     const SEGMENT_PAGE_ROWS: usize = 1024;
     const COMPACT_PAGE_ROWS: usize = 1024;
     const GROUP_ROWS: usize = 8192;

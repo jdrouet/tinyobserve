@@ -7,8 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::pin::Pin;
 use std::pin::pin;
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Barrier, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -18,6 +18,7 @@ use tinyobserve_telemetry::{
 };
 
 use super::*;
+use crate::compact::WRITING;
 use crate::metrics::codec;
 use crate::metrics::read;
 use crate::metrics::segment::test_reader;
@@ -1352,6 +1353,27 @@ fn a_drop_waits_for_the_merge_that_runs() {
         merging.join().unwrap().unwrap();
     });
     assert!(files(&dir).is_empty());
+}
+
+#[test]
+fn a_merge_waits_for_the_one_another_store_writes() {
+    let dir = temp_dir("merge_turn");
+    let store = open(&dir);
+    segments(&store, 1..3);
+    let (done, merged) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = &store;
+        scope.spawn(move || done.send(store.merge_segments(2)));
+        // A merge that did not wait would be done well within this.
+        let early = merged.recv_timeout(Duration::from_millis(200));
+        // Appends and queries of the waiting store go on.
+        store.append(vec![gauge(3, 1)]).unwrap();
+        assert_eq!(scanned(store, 0, 10), gauges(1..4));
+        drop(writing);
+        assert!(early.is_err(), "two merges were written at once");
+        assert_eq!(merged.recv().unwrap().unwrap(), 1);
+    });
 }
 
 #[test]

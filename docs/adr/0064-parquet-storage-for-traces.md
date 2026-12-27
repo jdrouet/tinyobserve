@@ -1,5 +1,7 @@
 # Parquet storage for traces
 
+Amended by ADR 0066: traces are flushed at 4 MiB, and the merges of the stores take turns.
+
 The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind the `TraceStore` and `PartitionStore` ports, in the adapter crate `telemetry-parquet`, and matches traces as the SQLite adapter does.
 
 ## Decision

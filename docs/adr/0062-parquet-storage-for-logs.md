@@ -1,5 +1,7 @@
 # Parquet storage for logs
 
+Amended by ADR 0066: logs are flushed at 4 MiB, and the merges of the stores take turns.
+
 The `parquet` engine of ADR 0060 also stores log records, to gain ingest performance and disk space. It sits behind the `LogStore` and `PartitionStore` ports, in the adapter crate `telemetry-parquet`, and matches records as the SQLite adapter does.
 
 ## Decision

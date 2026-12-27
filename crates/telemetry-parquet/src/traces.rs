@@ -77,6 +77,7 @@ impl Default for Limits {
 
 impl Kind for Traces {
     const SIGNAL: Signal = Signal::Traces;
+    const FLUSH_BYTES: usize = 4 * 1024 * 1024;
     const SEGMENT_PAGE_ROWS: usize = 1024;
     const COMPACT_PAGE_ROWS: usize = 1024;
     const GROUP_ROWS: usize = 8192;

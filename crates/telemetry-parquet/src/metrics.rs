@@ -61,6 +61,8 @@ pub(crate) const fn corrupt(what: &'static str) -> Error {
 
 impl Kind for Metrics {
     const SIGNAL: Signal = Signal::Metrics;
+    // The buffer also holds every Series of its points, which can fill most of a small one.
+    const FLUSH_BYTES: usize = 16 * 1024 * 1024;
     const SEGMENT_PAGE_ROWS: usize = 1024;
     const COMPACT_PAGE_ROWS: usize = 4096;
     const GROUP_ROWS: usize = 64 * 1024;

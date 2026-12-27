@@ -15,6 +15,8 @@ use crate::Fault;
 pub trait Kind: Clone + Default + Send + Sync + 'static {
     /// Names the folder of the store, and its messages.
     const SIGNAL: Signal;
+    /// Estimated size of the buffers of all days at which the largest one is flushed.
+    const FLUSH_BYTES: usize;
     const SEGMENT_PAGE_ROWS: usize;
     const COMPACT_PAGE_ROWS: usize;
     /// A row group is cut at either limit.

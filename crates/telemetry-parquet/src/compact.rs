@@ -3,9 +3,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::kind::Kind;
 use crate::{Error, Fault, ParquetStore, caught, sync_dir};
+
+/// Held while a merged file is written, by one store of the process at a time, so that the memory
+/// of their merges does not add up. No other lock is taken under it.
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
 
 /// What the merge of one day needs, copied from the store so that it runs unlocked.
 struct Merge<K: Kind> {
@@ -124,6 +129,8 @@ impl<K: Kind> ParquetStore<K> {
 
 impl<K: Kind> Merge<K> {
     fn write(&self, tmp: &Path) -> Result<(), Error> {
+        // It guards no data, so a merge that panicked does not stop the next ones.
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let file = K::merge(
             &self.inputs,
             &self.footer,

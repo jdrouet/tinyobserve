@@ -33,8 +33,6 @@ pub use metrics::{ParquetMetricHandle, ParquetMetricStore};
 pub use traces::{ParquetTraceHandle, ParquetTraceStore};
 
 const NANOS_PER_DAY: u64 = 86_400 * 1_000_000_000;
-/// Estimated size of the buffers of all days at which the largest one is flushed.
-const FLUSH_BYTES: usize = 16 * 1024 * 1024;
 /// The statement deadline of the `SQLite` adapter, here for a whole read.
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -260,7 +258,7 @@ impl<K: Kind> ParquetStore<K> {
             inner: Mutex::new(Inner {
                 dir,
                 days,
-                flush_bytes: FLUSH_BYTES,
+                flush_bytes: K::FLUSH_BYTES,
                 page_rows: K::SEGMENT_PAGE_ROWS,
                 compact_page_rows: K::COMPACT_PAGE_ROWS,
                 group_rows: K::GROUP_ROWS,
