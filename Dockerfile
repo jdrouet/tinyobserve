@@ -17,12 +17,14 @@ WORKDIR /src
 COPY . .
 COPY --from=ui /ui/build crates/telemetry-ui/build
 ENV TINYOBSERVE_REQUIRE_UI=1
+# Cargo features added to the defaults, for a measurement of one that is not a default.
+ARG FEATURES=
 # target/ is a cache mount, so it is not in the layer: the binary is copied out in this RUN.
 # Touching the workspace sources makes their crates rebuild; dependencies stay cached.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     find crates -type f -exec touch {} + \
- && cargo build -p tinyobserve --release --locked \
+ && cargo build -p tinyobserve --release --locked --features "$FEATURES" \
  && cp target/release/tinyobserve /tinyobserve
 
 # Dev tools for the load stack (ADR 0054, ADR 0055). The release image never includes them.

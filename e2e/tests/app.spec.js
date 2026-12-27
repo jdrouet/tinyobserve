@@ -237,7 +237,8 @@ test("A sign-out reply that arrives after a new sign-in does not end it", async 
   const signOut = page.getByRole("button", { name: "Sign out" });
   await expect(signOut).toBeVisible();
   expect(order).toEqual(["delete finished", "post started"]);
-  await page.waitForLoadState("networkidle");
+  // Not networkidle: Firefox reports no end for the count request that the 401 aborts as it starts.
+  await expect(page.getByRole("heading", { level: 1, name: "Checkout" })).toBeVisible();
   await expect(signOut).toBeVisible();
   expect(await flag(page)).toBe("1");
 });

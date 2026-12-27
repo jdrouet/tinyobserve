@@ -569,6 +569,24 @@ fn check_reports_an_unreadable_dashboard_and_passes() {
 }
 
 #[test]
+fn check_rejects_an_unknown_metrics_engine() {
+    let dir = tmp("config_engine");
+    let config = write_config(
+        &dir,
+        "127.0.0.1:0",
+        &dir.join("data"),
+        "metrics = \"csv\"\n",
+    );
+    let out = exec(&["--check".as_ref(), "--config".as_ref(), config.as_os_str()]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("storage.metrics must be"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn check_rejects_what_a_reload_rejects() {
     let dir = tmp("config_check");
     let data = dir.join("data");

@@ -1,0 +1,106 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "runner_commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "invocation": "scripts/oracle2.sh bench logs severity-counts --mode warm --runs 15 --size day --engine parquet-compacted --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --out docs/experiments/results/dfbdeddabfa3/bench-logs-severity-counts-parquet-compacted-day-warm-rerun.json",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.33,
+      0.19,
+      0.18
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.50,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 44
+  },
+  "started_at": "2026-12-26T14:22:35Z",
+  "finished_at": "2026-12-26T14:22:39Z",
+  "steal_percent": 32.5,
+  "store": "logs",
+  "engine": "parquet-compacted",
+  "scenario": "severity-counts",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet && ./tinyobserve-storage-bench --store logs --scenario compact --data data --db db/run-1 --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario severity-counts --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db db/run-1 --runs 15",
+      "samples": [
+        166382035,
+        106584700,
+        100077386,
+        99586690,
+        102053336,
+        97249107,
+        92866275,
+        44929377,
+        97786754,
+        104762511,
+        98108753,
+        97041134,
+        99287843,
+        101563119,
+        102640999
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 1.9,
+        "user_s": 1.22,
+        "sys_s": 0.55,
+        "max_rss_kib": 5456
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 99586690,
+  "min": 44929377,
+  "max": 166382035,
+  "samples": [
+    166382035,
+    106584700,
+    100077386,
+    99586690,
+    102053336,
+    97249107,
+    92866275,
+    44929377,
+    97786754,
+    104762511,
+    98108753,
+    97041134,
+    99287843,
+    101563119,
+    102640999
+  ],
+  "items": 27360,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5456,
+    "min": 5456,
+    "max": 5456
+  },
+  "cpu_percent": {
+    "median": 93.15789473684211,
+    "min": 93.15789473684211,
+    "max": 93.15789473684211
+  }
+}

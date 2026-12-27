@@ -7,6 +7,7 @@ Amended by ADR 0046: a dev-tool binary crate outside the release build may use t
 Amended by ADR 0033: the UI crate also hands the binary the hash of its inline bootstrap script, for the CSP.
 
 Note: a storage adapter may encode its own private types with `prost`, as `telemetry-sqlite` does. Point 1 forbids `prost` derives only in the core, and OTLP wire types still stay in `telemetry-otlp`.
+Amended by ADR 0060: `telemetry-parquet` is a second storage adapter, an optional one behind the cargo feature `parquet`. Like `telemetry-sqlite`, it owns its threads.
 
 The code follows a hexagonal layout. Domain crates are the core: they own the rules, do no network or disk access, and only declare ports. Adapter crates implement or call those ports, and one binary wires everything together.
 

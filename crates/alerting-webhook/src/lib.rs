@@ -62,9 +62,11 @@ impl WebhookNotifier {
         let authority = url.authority().ok_or("url has no host")?;
         let request = self.request(connector, &url, authority, n)?;
 
-        let stream = TcpStream::connect((authority.host(), port(&url))).await?;
+        // An IPv6 address has brackets in a URL only.
+        let host = authority.host().trim_matches(['[', ']']);
+        let stream = TcpStream::connect((host, port(&url))).await?;
         if url.scheme_str() == Some("https") {
-            let name = ServerName::try_from(authority.host().to_owned())?;
+            let name = ServerName::try_from(host.to_owned())?;
             let stream = self.tls.connect(name, stream).await?;
             post(stream, request).await
         } else {
@@ -202,10 +204,11 @@ mod tests {
 
     /// Answers one request with `status` (or never, when `None`) and returns the request text.
     fn serve(status: Option<u16>) -> (String, JoinHandle<String>) {
-        serve_with(status, None)
+        serve_with("127.0.0.1:0", status, None)
     }
 
     fn serve_tls(
+        bind: &str,
         status: Option<u16>,
         cert: &CertifiedKey<KeyPair>,
     ) -> (String, JoinHandle<String>) {
@@ -216,14 +219,15 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![cert.cert.der().clone()], key)
             .unwrap();
-        serve_with(status, Some(Arc::new(config)))
+        serve_with(bind, status, Some(Arc::new(config)))
     }
 
     fn serve_with(
+        bind: &str,
         status: Option<u16>,
         tls: Option<Arc<ServerConfig>>,
     ) -> (String, JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = TcpListener::bind(bind).unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let thread = std::thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
@@ -448,7 +452,7 @@ mod tests {
     #[test]
     fn https_delivers_over_tls_with_a_verified_certificate() {
         let cert = self_signed("127.0.0.1");
-        let (addr, thread) = serve_tls(Some(200), &cert);
+        let (addr, thread) = serve_tls("127.0.0.1:0", Some(200), &cert);
         let c = connector(&format!("https://{addr}/hook"), Some("HOOK_TOKEN"));
         let n = notification(State::Ok, State::Firing, HOST_A);
         block_on(trusting(&cert).send(&c, &n)).unwrap();
@@ -463,9 +467,20 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv6_address_delivers_with_a_verified_certificate() {
+        let cert = self_signed("::1");
+        let (addr, thread) = serve_tls("[::1]:0", Some(200), &cert);
+        let c = connector(&format!("https://{addr}/hook"), None);
+        let n = notification(State::Ok, State::Firing, HOST_A);
+        block_on(trusting(&cert).send(&c, &n)).unwrap();
+        let request = thread.join().unwrap().to_lowercase();
+        assert!(request.contains(&format!("host: {addr}")), "{request}");
+    }
+
+    #[test]
     fn an_untrusted_certificate_fails_and_sends_nothing() {
         let cert = self_signed("127.0.0.1");
-        let (addr, thread) = serve_tls(Some(200), &cert);
+        let (addr, thread) = serve_tls("127.0.0.1:0", Some(200), &cert);
         let c = connector(&format!("https://{addr}"), Some("HOOK_TOKEN"));
         let n = notification(State::Ok, State::Firing, HOST_A);
         let notifier = WebhookNotifier::new(env).with_timeout(Duration::from_secs(5));

@@ -309,6 +309,13 @@ impl FakeNtfy {
                         break;
                     }
                 }
+                // Local tools probe new ports with GET; only a POST is a notification.
+                if !seen.starts_with(b"POST ") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 405 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
                 let code = status.load(Ordering::SeqCst);
                 let reply =
                     format!("HTTP/1.1 {code} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");

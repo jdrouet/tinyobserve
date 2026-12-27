@@ -135,7 +135,9 @@ export async function post(path, body, signal, expired, isObsolete = () => false
   return response;
 }
 
-function pause(ms, signal) {
+// Waits for the Retry-After of a 503, capped at 5 s.
+function retryAfter(response, signal) {
+  const ms = Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000;
   return new Promise((done) => {
     const timer = setTimeout(done, ms);
     signal.addEventListener("abort", () => (clearTimeout(timer), done()), { once: true });
@@ -143,7 +145,7 @@ function pause(ms, signal) {
 }
 
 // Resolves to {data}, {error: {status, message}}, or null when aborted or the session changed.
-// One 503 is retried after its Retry-After, capped at 5 s.
+// One 503 is retried after its Retry-After.
 export async function request(path, text, signal, expired, isObsolete = () => false) {
   const started = session.generation;
   const stale = () => signal.aborted || session.generation !== started || isObsolete();
@@ -152,7 +154,7 @@ export async function request(path, text, signal, expired, isObsolete = () => fa
     let response = await send();
     if (stale()) return null;
     if (response?.status === 503) {
-      await pause(Math.min(Number(response.headers.get("retry-after")) || 1, 5) * 1000, signal);
+      await retryAfter(response, signal);
       response = stale() ? null : await send();
     }
     if (!response || stale()) return null;
@@ -166,9 +168,12 @@ export async function request(path, text, signal, expired, isObsolete = () => fa
   }
 }
 
-// Sets the nav count from a plain fetch, so a 401 here never ends the session. Any failure counts 0.
+// Sets the nav count from a plain fetch, so a 401 here never ends the session. One 503
+// is retried, as in `request`. Any other failure counts 0.
 export async function countAlerts(signal) {
-  const n = await fetch("/api/alerts", { ...json("POST", "{}"), signal })
+  const send = () => fetch("/api/alerts", { ...json("POST", "{}"), signal });
+  const n = await send()
+    .then((r) => (r.status === 503 ? retryAfter(r, signal).then(send) : r))
     .then((r) => (r.ok ? r.json() : { monitors: [] }))
     .then((body) => needAttention(body.monitors))
     .catch(() => 0);

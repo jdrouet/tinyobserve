@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::{Error, PartitionStore, QueryError};
+use crate::{Error, PartitionStore, QueryError, Signal, day_name, day_of};
 
 /// Usage of the disk that holds the data, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,12 +94,23 @@ impl DiskGate {
     }
 }
 
+/// Outcome of one deletion. `Refused` holds the newest stored day, which was the oldest day
+/// before today and more than 1 day behind it, so nothing was deleted.
+#[derive(Debug, PartialEq, Eq)]
+enum DroppedOldest {
+    Day(u64),
+    Nothing,
+    Refused(u64),
+}
+
 /// Keeps disk usage under a cap by dropping the oldest days, and drives the `DiskGate`.
 pub struct DiskCap<S, D> {
     store: S,
     space: D,
     cap_percent: u8,
     gate: DiskGate,
+    // A refusal is logged once, until a day is deleted again.
+    refused: AtomicBool,
 }
 
 impl<S: PartitionStore, D: DiskSpace> DiskCap<S, D> {
@@ -110,6 +121,7 @@ impl<S: PartitionStore, D: DiskSpace> DiskCap<S, D> {
             space,
             cap_percent,
             gate: DiskGate::default(),
+            refused: AtomicBool::new(false),
         }
     }
 
@@ -133,7 +145,7 @@ impl<S: PartitionStore, D: DiskSpace> DiskCap<S, D> {
             return Ok(());
         }
         self.gate.set_full(true);
-        while self.store.drop_oldest_day(now_unix_nano).await? {
+        while self.drop_logged(now_unix_nano).await? {
             if !self.measure().await?.above(self.cap_percent) {
                 self.gate.set_full(false);
                 return Ok(());
@@ -141,13 +153,76 @@ impl<S: PartitionStore, D: DiskSpace> DiskCap<S, D> {
         }
         Ok(())
     }
+
+    /// `drop_oldest` with its log lines; `false` when nothing was deleted.
+    async fn drop_logged(&self, now_unix_nano: u64) -> Result<bool, Error> {
+        match self.drop_oldest(now_unix_nano).await {
+            Ok(DroppedOldest::Day(day)) => {
+                self.refused.store(false, Ordering::SeqCst);
+                eprintln!("disk cap deleted {}", day_name(day));
+                Ok(true)
+            }
+            Ok(DroppedOldest::Nothing) => Ok(false),
+            Ok(DroppedOldest::Refused(day)) => {
+                if !self.refused.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "disk cap refused for {}: it is the newest stored day and more than 1 day behind today, check the clock",
+                        day_name(day)
+                    );
+                }
+                Ok(false)
+            }
+            Err(err) => {
+                if let Error::WriteFailed(cause) = &err {
+                    eprintln!("disk cap failed: {cause}");
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Deletes the oldest day before today across all signals, from every signal that has it.
+    /// Refuses when that day is the newest stored day and more than 1 day behind today, which
+    /// points at a wrong clock.
+    async fn drop_oldest(&self, now_unix_nano: u64) -> Result<DroppedOldest, Error> {
+        let today = day_of(now_unix_nano);
+        let mut stored = Vec::new();
+        for signal in Signal::ALL {
+            let days = self.store.stored_days(signal).await?;
+            stored.extend(days.into_iter().map(|stored| (signal, stored)));
+        }
+        stored.retain(|(_, stored)| stored.day <= today);
+        let Some(oldest) = stored
+            .iter()
+            .map(|(_, stored)| stored.day)
+            .filter(|day| *day < today)
+            .min()
+        else {
+            return Ok(DroppedOldest::Nothing);
+        };
+        let newest = stored
+            .iter()
+            .filter(|(_, stored)| stored.has_main)
+            .map(|(_, stored)| stored.day)
+            .max();
+        if newest == Some(oldest) && today - oldest > 1 {
+            return Ok(DroppedOldest::Refused(oldest));
+        }
+
+        for (signal, stored) in &stored {
+            if stored.day == oldest {
+                self.store.drop_day(*signal, oldest).await?;
+            }
+        }
+        Ok(DroppedOldest::Day(oldest))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Signal;
-    use crate::test_support::poll_ready;
+    use crate::StoredDay;
+    use crate::test_support::{Days, poll_ready};
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -166,6 +241,7 @@ mod tests {
         .above(cap)
     }
 
+    const DAY: u64 = 86_400_000_000_000;
     const OVER: (u64, u64) = (90, 10);
     const UNDER: (u64, u64) = (50, 50);
 
@@ -190,33 +266,38 @@ mod tests {
         gate: Mutex<Option<DiskGate>>,
     }
 
+    /// `drops` scripts one deletion attempt each: a day to delete, none left, or a failure.
     impl PartitionStore for Store {
-        fn drop_partitions_before(
+        fn stored_days(
             &self,
-            _signal: Signal,
-            _cutoff_unix_nano: u64,
-            _now_unix_nano: u64,
-        ) -> impl Future<Output = Result<(), Error>> + Send {
-            std::future::ready(Ok(()))
+            signal: Signal,
+        ) -> impl Future<Output = Result<Vec<StoredDay>, Error>> + Send {
+            std::future::ready(if signal == Signal::Logs {
+                *self.calls.lock().unwrap() += 1;
+                let drop = self.drops.lock().unwrap().pop_front();
+                drop.expect("unexpected drop").map(|old| {
+                    let day = StoredDay {
+                        day: 9,
+                        has_main: true,
+                    };
+                    old.then_some(day).into_iter().collect()
+                })
+            } else {
+                Ok(Vec::new())
+            })
         }
 
-        fn drop_oldest_day(
+        fn drop_day(
             &self,
-            _now_unix_nano: u64,
-        ) -> impl Future<Output = Result<bool, Error>> + Send {
-            *self.calls.lock().unwrap() += 1;
+            _signal: Signal,
+            _day: u64,
+        ) -> impl Future<Output = Result<(), Error>> + Send {
             let gate = self.gate.lock().unwrap();
             assert!(
                 gate.as_ref().unwrap().is_full(),
                 "gate open during deletion"
             );
-            std::future::ready(
-                self.drops
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .expect("unexpected drop"),
-            )
+            std::future::ready(Ok(()))
         }
     }
 
@@ -234,7 +315,7 @@ mod tests {
     }
 
     fn enforce(cap: &DiskCap<Store, Space>) -> Result<(), Error> {
-        poll_ready(cap.enforce(0))
+        poll_ready(cap.enforce(10 * DAY))
     }
 
     fn calls(cap: &DiskCap<Store, Space>) -> usize {
@@ -412,5 +493,86 @@ mod tests {
     #[test]
     fn huge_values_do_not_overflow() {
         assert!(above(u64::MAX, 1, 99));
+    }
+
+    fn drop_oldest(store: &Days, now: u64) -> DroppedOldest {
+        let cap = DiskCap::new(store, Space(Mutex::default()), 80);
+        poll_ready(cap.drop_oldest(now)).unwrap()
+    }
+
+    #[test]
+    fn oldest_day_across_signals_goes_first() {
+        let store = Days::with(&[(Signal::Logs, &[3, 10]), (Signal::Metrics, &[2, 10])]);
+        assert_eq!(drop_oldest(&store, 10 * DAY), DroppedOldest::Day(2));
+        assert_eq!(store.days(Signal::Metrics), [10]);
+        assert_eq!(store.days(Signal::Logs), [3, 10]);
+        assert_eq!(drop_oldest(&store, 10 * DAY), DroppedOldest::Day(3));
+        assert_eq!(store.days(Signal::Logs), [10]);
+    }
+
+    #[test]
+    fn same_day_is_removed_from_every_signal() {
+        let store = Days::with(&[
+            (Signal::Logs, &[2, 5]),
+            (Signal::Metrics, &[2, 5]),
+            (Signal::Traces, &[5, 10]),
+        ]);
+        assert_eq!(drop_oldest(&store, 10 * DAY), DroppedOldest::Day(2));
+        assert_eq!(store.days(Signal::Logs), [5]);
+        assert_eq!(store.days(Signal::Metrics), [5]);
+        assert_eq!(store.days(Signal::Traces), [5, 10]);
+        assert_eq!(drop_oldest(&store, 10 * DAY), DroppedOldest::Day(5));
+        assert!(store.days(Signal::Logs).is_empty());
+        assert!(store.days(Signal::Metrics).is_empty());
+        assert_eq!(store.days(Signal::Traces), [10]);
+    }
+
+    #[test]
+    fn today_and_later_days_are_never_dropped() {
+        let store = Days::with(&[(Signal::Logs, &[10, 11]), (Signal::Metrics, &[10])]);
+        assert_eq!(drop_oldest(&store, 10 * DAY + 5), DroppedOldest::Nothing);
+        assert_eq!(store.days(Signal::Logs), [10, 11]);
+        assert_eq!(store.days(Signal::Metrics), [10]);
+    }
+
+    #[test]
+    fn forward_clock_jump_keeps_the_newest_day() {
+        let store = Days::with(&[(Signal::Logs, &[8, 9, 10]), (Signal::Metrics, &[9])]);
+        let now = 1000 * DAY;
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(8));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(9));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Refused(10));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Refused(10));
+        assert_eq!(store.days(Signal::Logs), [10]);
+        assert!(store.days(Signal::Metrics).is_empty());
+    }
+
+    #[test]
+    fn yesterday_is_deleted_right_after_midnight() {
+        let store = Days::with(&[(Signal::Logs, &[3, 9])]);
+        let now = 10 * DAY + 5;
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(3));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(9));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Nothing);
+        assert!(store.days(Signal::Logs).is_empty());
+    }
+
+    #[test]
+    fn newest_day_two_days_behind_is_refused() {
+        let store = Days::with(&[(Signal::Logs, &[3, 8])]);
+        let now = 10 * DAY + 5;
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(3));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Refused(8));
+        assert_eq!(store.days(Signal::Logs), [8]);
+    }
+
+    #[test]
+    fn orphan_only_oldest_day_does_not_count_as_newest() {
+        let store = Days::with(&[(Signal::Logs, &[5])]);
+        store.sidecars(Signal::Logs, 0);
+        let now = 1000 * DAY;
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Day(0));
+        assert_eq!(drop_oldest(&store, now), DroppedOldest::Refused(5));
+        assert_eq!(store.days(Signal::Logs), [5]);
     }
 }

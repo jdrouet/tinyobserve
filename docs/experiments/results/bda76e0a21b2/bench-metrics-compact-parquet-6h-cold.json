@@ -1,0 +1,123 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "cold",
+  "commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "runner_commit": "bda76e0a21b2599f5c112198a33281c506604fe7",
+  "invocation": "scripts/oracle2.sh bench metrics compact --engine parquet --mode cold --runs 3 --size 6h --commit bda76e0a21b2599f5c112198a33281c506604fe7",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.39,
+      0.66,
+      0.77
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.19,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-23T12:49:28Z",
+  "finished_at": "2026-12-23T12:51:23Z",
+  "steal_percent": 20.31,
+  "store": "metrics",
+  "engine": "parquet",
+  "scenario": "compact",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db compact-1 --commit bda76e0a21b2599f5c112198a33281c506604fe7 --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario compact --data data --commit bda76e0a21b2599f5c112198a33281c506604fe7 --engine parquet --db compact-1/run-1 --runs 1",
+      "samples": [
+        6183284807
+      ],
+      "items": 0,
+      "rusage": {
+        "wall_s": 6.34,
+        "user_s": 3.91,
+        "sys_s": 1.88,
+        "max_rss_kib": 36732
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.parquet",
+          "bytes": 18460218
+        }
+      ]
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario compact --data data --commit bda76e0a21b2599f5c112198a33281c506604fe7 --engine parquet --db compact-2/run-1 --runs 1",
+      "samples": [
+        6202744082
+      ],
+      "items": 0,
+      "rusage": {
+        "wall_s": 6.36,
+        "user_s": 3.96,
+        "sys_s": 1.8,
+        "max_rss_kib": 36656
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.parquet",
+          "bytes": 18460218
+        }
+      ]
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario compact --data data --commit bda76e0a21b2599f5c112198a33281c506604fe7 --engine parquet --db compact-3/run-1 --runs 1",
+      "samples": [
+        6081387269
+      ],
+      "items": 0,
+      "rusage": {
+        "wall_s": 6.23,
+        "user_s": 3.87,
+        "sys_s": 1.83,
+        "max_rss_kib": 36560
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.parquet",
+          "bytes": 18460218
+        }
+      ]
+    }
+  ],
+  "unit": "ns",
+  "median": 6183284807,
+  "min": 6081387269,
+  "max": 6202744082,
+  "samples": [
+    6183284807,
+    6202744082,
+    6081387269
+  ],
+  "items": 0,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 36656,
+    "min": 36560,
+    "max": 36732
+  },
+  "cpu_percent": {
+    "median": 91.32492113564669,
+    "min": 90.56603773584905,
+    "max": 91.4927768860353
+  }
+}

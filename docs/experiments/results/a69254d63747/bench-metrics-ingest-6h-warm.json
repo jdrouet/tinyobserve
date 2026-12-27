@@ -1,0 +1,134 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "warm",
+  "commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "runner_commit": "a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "invocation": "scripts/oracle2.sh bench metrics ingest --engine sqlite --mode warm --runs 3 --size 6h --commit a69254d6374785f5af5aaaa233519c5e5ca788df",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.23,
+      0.11,
+      0.10
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.07,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-23T07:22:33Z",
+  "finished_at": "2026-12-23T07:54:51Z",
+  "steal_percent": 4.04,
+  "store": "metrics",
+  "engine": "sqlite",
+  "scenario": "ingest",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": null,
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --db ingest-1 --runs 1",
+      "samples": [
+        633571914394
+      ],
+      "items": 2623320,
+      "rusage": {
+        "wall_s": 639.62,
+        "user_s": 46.11,
+        "sys_s": 65.79,
+        "max_rss_kib": 10364
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.sqlite",
+          "bytes": 197517312
+        }
+      ],
+      "append_max_ns": 2000361500
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --db ingest-2 --runs 1",
+      "samples": [
+        646418067636
+      ],
+      "items": 2623320,
+      "rusage": {
+        "wall_s": 652.44,
+        "user_s": 46.11,
+        "sys_s": 68.5,
+        "max_rss_kib": 10320
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.sqlite",
+          "bytes": 197517312
+        }
+      ],
+      "append_max_ns": 2067564088
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --commit a69254d6374785f5af5aaaa233519c5e5ca788df --db ingest-3 --runs 1",
+      "samples": [
+        631270494524
+      ],
+      "items": 2623320,
+      "rusage": {
+        "wall_s": 637.29,
+        "user_s": 47.52,
+        "sys_s": 65.6,
+        "max_rss_kib": 10088
+      },
+      "store_files": [
+        {
+          "path": "run-1/metrics/2026-12-10.sqlite",
+          "bytes": 197517312
+        },
+        {
+          "path": "run-1/metrics/2026-12-10.sqlite-shm",
+          "bytes": 98304
+        },
+        {
+          "path": "run-1/metrics/2026-12-10.sqlite-wal",
+          "bytes": 33812872
+        }
+      ],
+      "append_max_ns": 1683912851
+    }
+  ],
+  "unit": "ns",
+  "median": 633571914394,
+  "min": 631270494524,
+  "max": 646418067636,
+  "samples": [
+    633571914394,
+    646418067636,
+    631270494524
+  ],
+  "items": 2623320,
+  "items_per_second": 4140.524446240894,
+  "max_rss_kib": {
+    "median": 10320,
+    "min": 10088,
+    "max": 10364
+  },
+  "cpu_percent": {
+    "median": 17.566366255900924,
+    "min": 17.494762515243426,
+    "max": 17.750160837295425
+  }
+}

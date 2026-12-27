@@ -1,5 +1,5 @@
 //! Telemetry domain types, storage traits and the ingest, search, retention and disk cap logic.
-//! Storage adapters implement the store traits; this crate holds no I/O of its own.
+//! Storage adapters implement the store traits; this crate does no network or disk I/O.
 
 #![warn(missing_docs)]
 
@@ -457,23 +457,25 @@ pub trait TraceStore: Send + Sync {
     ) -> impl Future<Output = Result<Option<Trace>, QueryError>> + Send;
 }
 
-/// Storage organized in partitions that retention can drop.
+/// One stored UTC day of one signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredDay {
+    /// Days since the Unix epoch.
+    pub day: u64,
+    /// `false` when only leftover sidecar files remain.
+    pub has_main: bool,
+}
+
+/// Storage organized in UTC days that retention and the disk cap can drop.
 pub trait PartitionStore: Send + Sync {
-    /// Drops every partition of `signal` entirely before `cutoff_unix_nano`; partitions at or
-    /// after it are kept whole. `now_unix_nano` lets the adapter ignore future-dated partitions.
-    fn drop_partitions_before(
+    /// Every stored day of `signal`, future-dated ones included.
+    fn stored_days(
         &self,
         signal: Signal,
-        cutoff_unix_nano: u64,
-        now_unix_nano: u64,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<StoredDay>, Error>> + Send;
 
-    /// Drops every signal's files of the oldest day before today. Never drops today. Returns false
-    /// when none is left, or when it is the newest stored day and more than 1 day behind today.
-    fn drop_oldest_day(
-        &self,
-        now_unix_nano: u64,
-    ) -> impl Future<Output = Result<bool, Error>> + Send;
+    /// Deletes all of `signal`'s files of `day`; a day that is already gone is not an error.
+    fn drop_day(&self, signal: Signal, day: u64) -> impl Future<Output = Result<(), Error>> + Send;
 }
 
 /// How far past the receipt time a record's timestamp may be, 1 hour.

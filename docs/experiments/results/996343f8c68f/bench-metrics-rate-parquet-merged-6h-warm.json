@@ -1,0 +1,115 @@
+{
+  "kind": "bench",
+  "size": "6h",
+  "mode": "warm",
+  "commit": "996343f8c68fa8bc1b6940216aa763cd98d646b6",
+  "runner_commit": "996343f8c68fa8bc1b6940216aa763cd98d646b6",
+  "invocation": "scripts/oracle2.sh bench metrics rate --engine parquet-merged --mode warm --runs 9 --size 6h --commit 996343f8c68fa8bc1b6940216aa763cd98d646b6",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.24,
+      0.18,
+      0.32
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.46,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 64
+  },
+  "started_at": "2026-12-23T13:13:08Z",
+  "finished_at": "2026-12-23T13:13:12Z",
+  "steal_percent": 31.65,
+  "store": "metrics",
+  "engine": "parquet-merged",
+  "scenario": "rate",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store metrics --scenario ingest --data data --db db --commit 996343f8c68fa8bc1b6940216aa763cd98d646b6 --runs 1 --engine parquet --merge-every 4",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store metrics --scenario rate --data data --commit 996343f8c68fa8bc1b6940216aa763cd98d646b6 --engine parquet --db db/run-1 --runs 9",
+      "samples": [
+        105612999,
+        92268033,
+        194699343,
+        115999918,
+        96992591,
+        101866092,
+        99825868,
+        95211424,
+        98744062
+      ],
+      "items": 1,
+      "rusage": {
+        "wall_s": 1.29,
+        "user_s": 0.58,
+        "sys_s": 0.7,
+        "max_rss_kib": 23812
+      },
+      "store_files": [
+        {
+          "path": "metrics/2026-12-10.24.seg.parquet",
+          "bytes": 2952468
+        },
+        {
+          "path": "metrics/2026-12-10.25.seg.parquet",
+          "bytes": 2952838
+        },
+        {
+          "path": "metrics/2026-12-10.26.seg.parquet",
+          "bytes": 2958378
+        },
+        {
+          "path": "metrics/2026-12-10.27.wal",
+          "bytes": 8005240
+        },
+        {
+          "path": "metrics/2026-12-10.parquet",
+          "bytes": 16442404
+        }
+      ]
+    }
+  ],
+  "unit": "ns",
+  "median": 99825868,
+  "min": 92268033,
+  "max": 194699343,
+  "samples": [
+    105612999,
+    92268033,
+    194699343,
+    115999918,
+    96992591,
+    101866092,
+    99825868,
+    95211424,
+    98744062
+  ],
+  "items": 1,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 23812,
+    "min": 23812,
+    "max": 23812
+  },
+  "cpu_percent": {
+    "median": 99.22480620155038,
+    "min": 99.22480620155038,
+    "max": 99.22480620155038
+  }
+}

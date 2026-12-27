@@ -30,6 +30,7 @@ use crate::{
 };
 
 const MAX_IN_FLIGHT: usize = 4;
+const DISCARD_PAUSE: Duration = Duration::from_secs(1);
 const PROTOBUF: &str = "application/x-protobuf";
 const SET_ASIDE_LOG_EVERY: Duration = Duration::from_mins(1);
 
@@ -154,9 +155,11 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
         return too_large();
     }
     if let Err(err) = state.ingest.refuse_if_full() {
+        discard_body(request, read_timeout(state)).await;
         return ingest_reply(Err(err));
     }
     let Ok(_permit) = Arc::clone(&state.permits).try_acquire_owned() else {
+        discard_body(request, read_timeout(state)).await;
         return unavailable(14, "too many requests in flight", "1");
     };
 
@@ -219,6 +222,15 @@ async fn handle<S: LogStore + MetricStore + TraceStore>(
             traces_reply(result, set_aside)
         }
     }
+}
+
+/// Reads and drops the body of a refused request, until it ends or the client pauses. Closing
+/// with unread bytes resets the connection, and the client can then miss the reply.
+async fn discard_body(request: Request<Incoming>, read_timeout: Duration) {
+    let mut body = Limited::new(request.into_body(), MAX_BODY_BYTES);
+    let discarding =
+        async { while let Ok(Some(Ok(_))) = timeout(DISCARD_PAUSE, body.frame()).await {} };
+    let _ = timeout(read_timeout, discarding).await;
 }
 
 fn log_out_of_window<S>(state: &State<S>, signal: Signal, result: &Result<u64, IngestError>) {

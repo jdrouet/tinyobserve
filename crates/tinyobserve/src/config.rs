@@ -1,6 +1,6 @@
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -8,7 +8,7 @@ use serde::Deserialize;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub ingest: tinyobserve_telemetry_otlp::Config,
-    pub storage: tinyobserve_telemetry_sqlite::Config,
+    pub storage: Storage,
     pub api: Option<tinyobserve_telemetry_api::Config>,
     #[serde(default)]
     pub telemetry: tinyobserve_telemetry::Config,
@@ -16,6 +16,36 @@ pub struct Config {
     pub alerting: tinyobserve_alerting::Config,
     #[serde(default, deserialize_with = "tinyobserve_telemetry::dashboards")]
     pub dashboards: Vec<tinyobserve_telemetry::Dashboard>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Storage {
+    pub data_dir: PathBuf,
+    /// The engine of the logs, "sqlite" or "parquet".
+    #[serde(default = "sqlite")]
+    pub logs: String,
+    /// The engine of the metrics, "sqlite" or "parquet".
+    #[serde(default = "sqlite")]
+    pub metrics: String,
+    /// The engine of the traces, "sqlite" or "parquet".
+    #[serde(default = "sqlite")]
+    pub traces: String,
+}
+
+fn sqlite() -> String {
+    "sqlite".into()
+}
+
+fn check_engine(key: &str, engine: &str) -> anyhow::Result<()> {
+    match engine {
+        "sqlite" => Ok(()),
+        "parquet" if cfg!(feature = "parquet") => Ok(()),
+        "parquet" => anyhow::bail!(
+            "storage.{key} = \"parquet\" needs a tinyobserve built with the parquet feature"
+        ),
+        _ => anyhow::bail!("storage.{key} must be \"sqlite\" or \"parquet\""),
+    }
 }
 
 impl Config {
@@ -37,6 +67,9 @@ impl Config {
         env: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
         let config: Self = toml::from_str(text).map_err(|err| parse_error(text, err))?;
+        check_engine("logs", &config.storage.logs)?;
+        check_engine("metrics", &config.storage.metrics)?;
+        check_engine("traces", &config.storage.traces)?;
         config.ingest.validate()?;
         config.telemetry.validate()?;
         config.alerting.validate(env)?;
@@ -249,7 +282,6 @@ fn parse_error(text: &str, err: toml::de::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use std::ops::Deref;
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -379,6 +411,61 @@ mod tests {
         assert_eq!(config.ingest.listen, "127.0.0.1:4318".parse().unwrap());
         assert_eq!(config.storage.data_dir, PathBuf::from("/data"));
         assert_eq!(config.ingest.read_timeout_secs, 10);
+    }
+
+    #[test]
+    fn the_metrics_engine_is_sqlite_unless_the_build_has_the_asked_one() {
+        let text = |metrics: &str| {
+            format!("[ingest]\ntokens = [\"a\"]\n[storage]\ndata_dir = \"/d\"\n{metrics}")
+        };
+        assert_eq!(config("[\"a\"]").storage.metrics, "sqlite");
+        assert!(Config::parse(&text("metrics = \"sqlite\"")).is_ok());
+        let parquet = Config::parse(&text("metrics = \"parquet\""));
+        match parquet {
+            Ok(parsed) => assert!(cfg!(feature = "parquet") && parsed.storage.metrics == "parquet"),
+            Err(err) => assert!(err.to_string().contains("parquet feature"), "{err}"),
+        }
+        let err = parse_err(&text("metrics = \"secret-abc\""));
+        assert!(err.contains("storage.metrics must be"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn the_logs_engine_is_sqlite_unless_the_build_has_the_asked_one() {
+        let text = |logs: &str| {
+            format!("[ingest]\ntokens = [\"a\"]\n[storage]\ndata_dir = \"/d\"\n{logs}")
+        };
+        assert_eq!(config("[\"a\"]").storage.logs, "sqlite");
+        assert!(Config::parse(&text("logs = \"sqlite\"")).is_ok());
+        match Config::parse(&text("logs = \"parquet\"")) {
+            Ok(parsed) => {
+                assert!(cfg!(feature = "parquet") && parsed.storage.logs == "parquet");
+                assert_eq!(parsed.storage.metrics, "sqlite");
+            }
+            Err(err) => assert!(err.to_string().contains("storage.logs = "), "{err}"),
+        }
+        let err = parse_err(&text("logs = \"secret-abc\""));
+        assert!(err.contains("storage.logs must be"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
+    }
+
+    #[test]
+    fn the_traces_engine_is_sqlite_unless_the_build_has_the_asked_one() {
+        let text = |traces: &str| {
+            format!("[ingest]\ntokens = [\"a\"]\n[storage]\ndata_dir = \"/d\"\n{traces}")
+        };
+        assert_eq!(config("[\"a\"]").storage.traces, "sqlite");
+        assert!(Config::parse(&text("traces = \"sqlite\"")).is_ok());
+        match Config::parse(&text("traces = \"parquet\"")) {
+            Ok(parsed) => {
+                assert!(cfg!(feature = "parquet") && parsed.storage.traces == "parquet");
+                assert_eq!(parsed.storage.logs, "sqlite");
+            }
+            Err(err) => assert!(err.to_string().contains("storage.traces = "), "{err}"),
+        }
+        let err = parse_err(&text("traces = \"secret-abc\""));
+        assert!(err.contains("storage.traces must be"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
     }
 
     #[test]

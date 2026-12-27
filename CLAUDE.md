@@ -35,7 +35,7 @@ The `coverage` job fails when workspace line coverage drops below `floor` in scr
 
 The `scripts/e2e.sh` line builds tinyobserve from the release Dockerfile and runs the browser tests, so it needs only Docker. Each checkout gets its own Compose project, so worktrees can run it at once without `-p`. Clean up with `scripts/e2e.sh down --rmi local`, which also removes the checkout's tinyobserve image.
 
-`ui` is the default feature and serves the web UI. Cfg-gated code must pass with default features, `--no-default-features` and `fault-injection`.
+The default features are `ui`, which serves the web UI, and `parquet`, the Parquet engine. Cfg-gated code must pass with default features, `--no-default-features` and `fault-injection`.
 
 ## CI-only jobs
 

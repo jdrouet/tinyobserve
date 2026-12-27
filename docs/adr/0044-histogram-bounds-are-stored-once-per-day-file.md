@@ -1,5 +1,7 @@
 # Histogram bounds are stored once per day file
 
+Amended by ADR 0060: this layout is that of the `sqlite` engine. The `parquet` engine stores points differently.
+
 Issue #573. Every histogram point stores its `explicit_bounds` in its value blob, although a Series almost always sends the same bounds on every point. On 2026-12-10's traffic, 238.0 MB of the 567.4 MB of histogram values is the `explicit_bounds` field, and the whole day holds 7 distinct sets of bounds.
 
 ## Decision

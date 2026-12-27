@@ -3,6 +3,7 @@
 Amends points 1 and 2 of ADR 0025. The coverage job no longer measures default features only, and the floor is higher.
 
 Note: the floor is now 97%; main measured 97.45% after Sprint 18.
+Note: since ADR 0060, `scripts/coverage.sh` also runs `-p tinyobserve --features parquet`.
 
 ADR 0025 measured default features only, and the integration tests stopped most server children with SIGKILL, so those children wrote no profile. Both are listed under its Costs.
 

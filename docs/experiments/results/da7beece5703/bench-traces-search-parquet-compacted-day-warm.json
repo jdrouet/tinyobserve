@@ -1,0 +1,86 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "da7beece5703bac4300994454276b0555f039e79",
+  "runner_commit": "da7beece5703bac4300994454276b0555f039e79",
+  "invocation": "scripts/oracle2.sh bench traces search --engine parquet-compacted --mode warm",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.45,
+      0.47,
+      0.60
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.49,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 31
+  },
+  "started_at": "2026-12-26T21:42:02Z",
+  "finished_at": "2026-12-26T21:42:03Z",
+  "steal_percent": 28.8,
+  "store": "traces",
+  "engine": "parquet-compacted",
+  "scenario": "search",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store traces --scenario ingest --data data --db db --commit da7beece5703bac4300994454276b0555f039e79 --runs 1 --engine parquet && ./tinyobserve-storage-bench --store traces --scenario compact --data data --db db/run-1 --commit da7beece5703bac4300994454276b0555f039e79 --runs 1 --engine parquet",
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store traces --scenario search --data data --commit da7beece5703bac4300994454276b0555f039e79 --engine parquet --db db/run-1 --runs 5",
+      "samples": [
+        7827457,
+        7075193,
+        7011553,
+        7054395,
+        6687060
+      ],
+      "items": 20,
+      "rusage": {
+        "wall_s": 0.13,
+        "user_s": 0.05,
+        "sys_s": 0.06,
+        "max_rss_kib": 5848
+      },
+      "store_files": null
+    }
+  ],
+  "unit": "ns",
+  "median": 7054395,
+  "min": 6687060,
+  "max": 7827457,
+  "samples": [
+    7827457,
+    7075193,
+    7011553,
+    7054395,
+    6687060
+  ],
+  "items": 20,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 5848,
+    "min": 5848,
+    "max": 5848
+  },
+  "cpu_percent": {
+    "median": 84.61538461538461,
+    "min": 84.61538461538461,
+    "max": 84.61538461538461
+  }
+}

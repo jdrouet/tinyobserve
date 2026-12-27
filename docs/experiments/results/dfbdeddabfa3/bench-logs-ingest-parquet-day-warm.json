@@ -1,0 +1,248 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "warm",
+  "commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "runner_commit": "dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "invocation": "scripts/oracle2.sh bench logs ingest --mode warm --runs 5 --size day --engine parquet --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.10,
+      0.26,
+      0.20
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.18,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-26T09:19:43Z",
+  "finished_at": "2026-12-26T09:20:20Z",
+  "steal_percent": 13.21,
+  "store": "logs",
+  "engine": "parquet",
+  "scenario": "ingest",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": null,
+  "runs": [
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db ingest-1 --runs 1",
+      "samples": [
+        4347877764
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 5.76,
+        "user_s": 1.02,
+        "sys_s": 1.04,
+        "max_rss_kib": 25064
+      },
+      "store_files": [
+        {
+          "path": "run-1/logs/2026-12-10.0.seg.parquet",
+          "bytes": 4970035
+        },
+        {
+          "path": "run-1/logs/2026-12-10.1.seg.parquet",
+          "bytes": 4967699
+        },
+        {
+          "path": "run-1/logs/2026-12-10.2.seg.parquet",
+          "bytes": 4982181
+        },
+        {
+          "path": "run-1/logs/2026-12-10.3.wal",
+          "bytes": 4576769
+        },
+        {
+          "path": "run-1/logs/lock",
+          "bytes": 0
+        }
+      ],
+      "append_max_ns": 321018102
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db ingest-2 --runs 1",
+      "samples": [
+        4423344043
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 5.8,
+        "user_s": 1.07,
+        "sys_s": 0.99,
+        "max_rss_kib": 24880
+      },
+      "store_files": [
+        {
+          "path": "run-1/logs/2026-12-10.0.seg.parquet",
+          "bytes": 4970035
+        },
+        {
+          "path": "run-1/logs/2026-12-10.1.seg.parquet",
+          "bytes": 4967699
+        },
+        {
+          "path": "run-1/logs/2026-12-10.2.seg.parquet",
+          "bytes": 4982181
+        },
+        {
+          "path": "run-1/logs/2026-12-10.3.wal",
+          "bytes": 4576769
+        },
+        {
+          "path": "run-1/logs/lock",
+          "bytes": 0
+        }
+      ],
+      "append_max_ns": 298303651
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db ingest-3 --runs 1",
+      "samples": [
+        4360609366
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 5.66,
+        "user_s": 1.02,
+        "sys_s": 1,
+        "max_rss_kib": 26936
+      },
+      "store_files": [
+        {
+          "path": "run-1/logs/2026-12-10.0.seg.parquet",
+          "bytes": 4970035
+        },
+        {
+          "path": "run-1/logs/2026-12-10.1.seg.parquet",
+          "bytes": 4967699
+        },
+        {
+          "path": "run-1/logs/2026-12-10.2.seg.parquet",
+          "bytes": 4982181
+        },
+        {
+          "path": "run-1/logs/2026-12-10.3.wal",
+          "bytes": 4576769
+        },
+        {
+          "path": "run-1/logs/lock",
+          "bytes": 0
+        }
+      ],
+      "append_max_ns": 320660637
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db ingest-4 --runs 1",
+      "samples": [
+        4339654258
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 5.73,
+        "user_s": 1.04,
+        "sys_s": 1.07,
+        "max_rss_kib": 26684
+      },
+      "store_files": [
+        {
+          "path": "run-1/logs/2026-12-10.0.seg.parquet",
+          "bytes": 4970035
+        },
+        {
+          "path": "run-1/logs/2026-12-10.1.seg.parquet",
+          "bytes": 4967699
+        },
+        {
+          "path": "run-1/logs/2026-12-10.2.seg.parquet",
+          "bytes": 4982181
+        },
+        {
+          "path": "run-1/logs/2026-12-10.3.wal",
+          "bytes": 4576769
+        },
+        {
+          "path": "run-1/logs/lock",
+          "bytes": 0
+        }
+      ],
+      "append_max_ns": 329215330
+    },
+    {
+      "command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --commit dfbdeddabfa3474d61abe8a9e4731a54440e7a2f --engine parquet --db ingest-5 --runs 1",
+      "samples": [
+        4248801952
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 5.62,
+        "user_s": 1.04,
+        "sys_s": 0.94,
+        "max_rss_kib": 26864
+      },
+      "store_files": [
+        {
+          "path": "run-1/logs/2026-12-10.0.seg.parquet",
+          "bytes": 4970035
+        },
+        {
+          "path": "run-1/logs/2026-12-10.1.seg.parquet",
+          "bytes": 4967699
+        },
+        {
+          "path": "run-1/logs/2026-12-10.2.seg.parquet",
+          "bytes": 4982181
+        },
+        {
+          "path": "run-1/logs/2026-12-10.3.wal",
+          "bytes": 4576769
+        },
+        {
+          "path": "run-1/logs/lock",
+          "bytes": 0
+        }
+      ],
+      "append_max_ns": 287485206
+    }
+  ],
+  "unit": "ns",
+  "median": 4347877764,
+  "min": 4248801952,
+  "max": 4423344043,
+  "samples": [
+    4347877764,
+    4423344043,
+    4360609366,
+    4339654258,
+    4248801952
+  ],
+  "items": 27360,
+  "items_per_second": 6292.725206430159,
+  "max_rss_kib": {
+    "median": 26684,
+    "min": 24880,
+    "max": 26936
+  },
+  "cpu_percent": {
+    "median": 35.68904593639576,
+    "min": 35.231316725978644,
+    "max": 36.82373472949389
+  }
+}

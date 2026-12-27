@@ -1,5 +1,7 @@
 # Identical log records with no time that arrive within 60 seconds are stored once
 
+Amended by ADR 0062: the `parquet` engine keeps receipts in its write-ahead logs and footers, and forgets those more than 10 minutes older than the newest one of their day.
+
 Issue #154. OTLP carries no request identity. Ingest gave a log record with neither `time` nor `observed_time` the receipt time, so its content key (ADR 0016) differed on every retry and a retry stored it twice.
 
 Identical log records with no time that arrive within 60 seconds of each other are the same delivery and are stored once.

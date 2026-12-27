@@ -1,5 +1,7 @@
 # Storage benchmarks are a dev-tool binary over the storage adapter
 
+Amended by ADR 0060: the metrics benchmarks also run on the `parquet` engine, with `--engine`, and the tool can compact it and compare the two engines.
+
 Issue #612. Storage changes need numbers: how long a day of Batches takes to ingest, and how long the dashboard queries take on a day of data. The measurement must run on any machine against the dataset of ADR 0046 and must not depend on HTTP, OTLP decoding or a benchmark framework.
 
 ## Decision

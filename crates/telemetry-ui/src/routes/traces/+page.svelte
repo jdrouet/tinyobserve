@@ -42,6 +42,7 @@
   let restored;
 
   const saved = navigating.type === "popstate" ? trip.lists.get(entry().index) : undefined;
+  // svelte-ignore state_referenced_locally
   if (saved && saved.search === (page.shallow?.url ?? page.url).search && saved.generation === session.generation) {
     restored = saved;
     written = saved.search;
