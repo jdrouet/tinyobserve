@@ -11,7 +11,7 @@ mod tests;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parquet::file::reader::FileReader;
 use tinyobserve_telemetry::{
@@ -87,6 +87,7 @@ impl Kind for Traces {
     type Buffer = Buffer;
     type State = State;
     type Footer = Footer;
+    type Probe = Arc<OnceLock<read::Probe>>;
     type Limits = Limits;
 
     fn load(state: &mut State, path: &Path) -> Result<Option<u64>, Error> {

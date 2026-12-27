@@ -72,6 +72,7 @@ impl Kind for Metrics {
     /// Keys of every stored Batch part.
     type State = HashSet<u64>;
     type Footer = Vec<u64>;
+    type Probe = ();
     type Limits = Limits;
 
     fn load(keys: &mut HashSet<u64>, path: &Path) -> Result<Option<u64>, Error> {
