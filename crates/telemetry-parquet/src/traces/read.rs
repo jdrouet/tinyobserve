@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
 use prost::bytes::Bytes;
@@ -163,7 +163,7 @@ type Days = Vec<(u64, DayData<Arc<Buffered>>)>;
 /// What the store held when the read started.
 struct Snapshot {
     /// Open handles outlive a later merge or removal. Those of every day, with its index.
-    files: Vec<(u64, PathBuf, File)>,
+    files: Vec<(u64, PathBuf, File, Arc<OnceLock<Probe>>)>,
     buffered: Vec<(u64, Vec<Arc<Buffered>>)>,
     deadline: std::time::Duration,
     limits: Limits,
@@ -172,16 +172,23 @@ struct Snapshot {
 impl Snapshot {
     /// Taken under one lock, so a flush is seen entirely or not at all.
     fn take(store: &ParquetTraceStore) -> Result<Self, Error> {
-        let inner = store
+        let mut inner = store
             .inner
             .lock()
             .map_err(|_| Error::Refused(Signal::Traces))?;
         let day_index = |name: &str| crate::day_index(name).ok_or_else(|| corrupt("day name"));
         let mut files = Vec::new();
         // Every day name sorts between these bounds.
-        for (day, _, path) in inner.parquet_files("0", crate::ALL_DAYS)? {
+        for (day, segment, path) in inner.parquet_files("0", crate::ALL_DAYS)? {
             let file = File::open(&path)?;
-            files.push((day_index(&day)?, path, file));
+            let index = day_index(&day)?;
+            let probes = &mut inner.days.entry(day).or_default().probes;
+            files.push((
+                index,
+                path,
+                file,
+                probes.entry(segment).or_default().clone(),
+            ));
         }
         let mut buffered = Vec::new();
         for (name, state) in &inner.days {
@@ -202,7 +209,7 @@ impl Snapshot {
         let mut days: BTreeMap<u64, DayData<Arc<Buffered>>> = BTreeMap::new();
         if start <= top.0 {
             let range = start / NANOS_PER_DAY..=top.0 / NANOS_PER_DAY;
-            for (day, _, file) in &self.files {
+            for (day, _, file, _) in &self.files {
                 if range.contains(day) {
                     days.entry(*day).or_default().files.push(file.try_clone()?);
                 }
@@ -223,7 +230,7 @@ impl Snapshot {
 }
 
 /// What the probe of a file needs, read once.
-struct Probe {
+pub struct Probe {
     /// Of the trace index.
     offset: u64,
     rows: u32,
@@ -264,7 +271,8 @@ impl Probe {
 struct Table {
     path: PathBuf,
     file: File,
-    probe: Option<Probe>,
+    /// Shared by the reads of the file.
+    probe: Arc<OnceLock<Probe>>,
     /// With the page index, once a lookup hits.
     reader: Option<SerializedFileReader<File>>,
 }
@@ -304,10 +312,10 @@ impl<'a> Spans<'a> {
             tables: snapshot
                 .files
                 .into_iter()
-                .map(|(_, path, file)| Table {
+                .map(|(_, path, file, probe)| Table {
                     path,
                     file,
-                    probe: None,
+                    probe,
                     reader: None,
                 })
                 .collect(),
@@ -331,7 +339,7 @@ impl<'a> Spans<'a> {
         }
         (self.check)()?;
         let Table { probe, reader, .. } = &self.tables[table];
-        let (Some(probe), Some(reader)) = (probe, reader) else {
+        let (Some(probe), Some(reader)) = (probe.get(), reader) else {
             return Err(corrupt("file not open"));
         };
         let group = probe.firsts.partition_point(|&at| at <= first) - 1;
@@ -366,7 +374,7 @@ impl<'a> Spans<'a> {
     ) -> Result<(), Error> {
         let mut held: Option<((usize, usize), Rc<Values>)> = None;
         for &(table, row, at) in places {
-            let probe = self.tables[table].probe.as_ref();
+            let probe = self.tables[table].probe.get();
             let firsts = &probe.ok_or_else(|| corrupt("file not open"))?.firsts;
             let group = firsts.partition_point(|&first| first <= row) - 1;
             let offset = (row - firsts[group]) % CHUNK_ROWS;
@@ -436,11 +444,13 @@ impl<'a> Spans<'a> {
         for table in 0..self.tables.len() {
             (self.check)()?;
             let entry = &mut self.tables[table];
-            let probe = match entry.probe.take() {
+            let probe = match entry.probe.get() {
                 Some(probe) => probe,
-                None => Probe::open(&entry.file).inspect_err(unreadable(&entry.path))?,
+                None => {
+                    let probe = Probe::open(&entry.file).inspect_err(unreadable(&entry.path))?;
+                    entry.probe.get_or_init(|| probe)
+                }
             };
-            let probe = entry.probe.insert(probe);
             let rows = index::candidates(
                 &entry.file,
                 probe.offset,

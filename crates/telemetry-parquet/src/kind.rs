@@ -1,7 +1,7 @@
 //! What differs between the signals a store holds, with the state they work on. The module is
 //! private, which seals `Kind`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,6 +31,8 @@ pub trait Kind: Clone + Default + Send + Sync + 'static {
     type State: Default + Send;
     /// What the footer of a merged file takes from the `State`.
     type Footer;
+    /// What reads keep of a file, as it never changes once written.
+    type Probe: Default + Clone + Send;
     /// The bounds of a read.
     type Limits: Default + Send;
 
@@ -77,6 +79,8 @@ pub struct Day<K: Kind> {
     pub(crate) through: Option<u64>,
     pub(crate) wal: Option<File>,
     pub(crate) buffer: K::Buffer,
+    /// By segment number, `None` for `D.parquet`.
+    pub(crate) probes: HashMap<Option<u64>, K::Probe>,
     /// Estimated size of the buffer.
     pub(crate) bytes: usize,
 }

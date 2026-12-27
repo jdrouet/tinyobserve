@@ -137,6 +137,7 @@ impl Kind for Logs {
     type Buffer = Buffer;
     type State = State;
     type Footer = Footer;
+    type Probe = ();
     type Limits = Limits;
 
     fn load(state: &mut State, path: &Path) -> Result<Option<u64>, Error> {

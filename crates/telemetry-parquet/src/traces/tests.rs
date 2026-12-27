@@ -549,8 +549,11 @@ fn a_corrupt_index_fails_the_lookup() {
     store.flush().unwrap();
     let (path, offset, length) = indexed(&dir);
     let good = fs::read(&path).unwrap();
+    drop(store);
+    // Opened again each time: a store keeps where the index of a file is.
     let refused = |bytes: Vec<u8>, state| {
         fs::write(&path, bytes).unwrap();
+        let store = open(&dir);
         for n in [1, 50, 100] {
             let found = store.trace(&id(n));
             assert!(matches!(found, Err(QueryError::ReadFailed(_))), "{state}");
@@ -574,7 +577,28 @@ fn a_corrupt_index_fails_the_lookup() {
         refused(bytes, state);
     }
     fs::write(&path, good).unwrap();
-    assert!(store.trace(&id(1)).unwrap().is_some());
+    assert!(open(&dir).trace(&id(1)).unwrap().is_some());
+}
+
+#[test]
+fn a_replaced_day_file_is_probed_again() {
+    let dir = temp_dir("traces_probe_again");
+    let store = open(&dir);
+    for n in 1..=3 {
+        // More rows each time, which moves the index.
+        let spans = (0..n * 100).map(|at| span(n, n * 1000 + at)).collect();
+        store.append(spans).unwrap();
+        store.compact().unwrap();
+        for known in 1..=n {
+            let spans = store.trace(&id(known)).unwrap().unwrap().spans.len();
+            assert_eq!(spans as u64, known * 100, "{known} of {n}");
+        }
+    }
+    store.drop_day(0).unwrap();
+    store.append(vec![span(9, 9)]).unwrap();
+    store.compact().unwrap();
+    assert!(store.trace(&id(9)).unwrap().is_some());
+    assert_eq!(store.trace(&id(1)).unwrap(), None);
 }
 
 #[test]

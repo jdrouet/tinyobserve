@@ -98,7 +98,10 @@ impl<K: Kind> ParquetStore<K> {
         fs::rename(tmp, path)?;
         // Committed: a failure from here on leaves the store refusing writes.
         inner.failed = true;
-        inner.days.entry(merge.day.clone()).or_default().through = Some(merge.through);
+        let day = inner.days.entry(merge.day.clone()).or_default();
+        day.through = Some(merge.through);
+        // Those of the files just replaced.
+        day.probes.clear();
         (merge.fault)()?;
         sync_dir(&inner.dir)?;
         for (segment, path) in &merge.inputs {
