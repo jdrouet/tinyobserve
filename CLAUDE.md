@@ -67,8 +67,8 @@ The default features are `ui`, which serves the web UI, and `parquet`, the Parqu
 - Self-metrics go straight to the MetricStore (0014).
 - Retention deletes whole day files (0011).
 - Reload applies only `[alerting]` and `[[dashboards]]`. An invalid file keeps the running config (0002, 0024).
-- A new decision is the next numbered ADR. Amend an old one with a line "Amended by ADR NNNN: ..." under its title.
-- A fact that drifted with no new decision, such as a quoted log line, gets a line "Note: ..." under the title, as ADR 0024 does.
+- When a decision changes, edit its ADR in place so that it states the current decision: git keeps the history. Never add an "Amended by" line or an ADR that amends another. Only a decision that no ADR covers gets the next number.
+- Correct a fact that drifted, such as a quoted log line, in place too.
 
 ## Web UI
 

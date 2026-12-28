@@ -21,7 +21,7 @@ The settings of the table below pass through from the environment. `START`, the 
 | Name | Default | Meaning |
 |---|---|---|
 | `SIZE` | `day` | Dataset size, `day` or `small` |
-| `ENGINE` | `sqlite` | Storage engine of logs, metrics and traces, `sqlite` or `parquet` (ADR 0067) |
+| `ENGINE` | `sqlite` | Storage engine of logs, metrics and traces, `sqlite` or `parquet` (ADR 0054) |
 | `FULL_STORE` | unset | `1` runs the scenario on a store that holds 6 days |
 | `TINYOBSERVE_CPUS` | `1.2` | CPU cap for tinyobserve |
 | `TINYOBSERVE_MEMORY` | `4g` | Memory cap for tinyobserve, with no swap |

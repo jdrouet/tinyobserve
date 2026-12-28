@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proof that tinyobserve runs inside 1 GB of memory and 0.125 CPU. Usage: scripts/memory-proof.sh [seconds]
-# ENGINE=parquet runs it with the Parquet engine for all three signals (ADR 0067).
+# ENGINE=parquet runs it with the Parquet engine for all three signals.
 set -euo pipefail
 
 TELEMETRYGEN=ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0

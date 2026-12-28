@@ -5,7 +5,7 @@
 set -euo pipefail
 unset CDPATH
 
-# The storage engine of all three signals (ADR 0067).
+# The storage engine of all three signals (ADR 0054).
 ENGINE=${ENGINE:-sqlite}
 SIGNALS=(metrics logs traces)
 REUSE_SECONDS=21600

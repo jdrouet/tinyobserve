@@ -11,6 +11,7 @@ The oracle2 runner (ADR 0048, ADR 0049) needs one host, ssh access, and a long s
 2. **tinyobserve is capped, k6 is not.** tinyobserve gets `cpus: 1.2` and 4 GB of memory with no swap. A Pi 4B has 4 Cortex-A72 cores at 1.5 GHz, which together do about the work of 1.2 current x86 cores. `TINYOBSERVE_CPUS` and `TINYOBSERVE_MEMORY` override the caps. k6 runs uncapped so that it is not the limit.
 3. **`scripts/load-stack.sh SCENARIO OUT`** sets `START` to now - 1 day, removes the volumes so the store is empty, runs k6 with `docker compose run`, and exits with k6's exit code. The scenario settings of `load/README.md` and `SIZE` pass through from the environment.
 4. **The dataset tool is a Dockerfile stage.** The `dataset-gen` stage builds on `builder`, so it reuses the pinned Rust image and its cache. The release image never includes it.
+5. **Either storage engine.** `ENGINE` is `sqlite`, the default, or `parquet`, and applies to all three Signals. Any other value exits 2. The suite index records it, and `compare` warns when the two sides differ. An index without the field counts as SQLite.
 
 ## Consequences
 
