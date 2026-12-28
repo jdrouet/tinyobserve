@@ -1,12 +1,6 @@
 # Metric series are kept in each day file
 
-Amended by ADR 0022: a Summary is a fourth Series kind, stored as one blob value.
-Amended by ADR 0031: the series table has an index on name, added to existing day files at startup.
-Amended by ADR 0043: points in day files created from this version are a WITHOUT ROWID table keyed by Series, time and a per-timestamp sequence; older files keep the rowid table.
-Amended by ADR 0044: in day files created from this version, a histogram value is the OTLP blob without its explicit bounds, which are kept once per file in a bounds table.
-Amended by ADR 0060: the `parquet` engine also keeps the Series in the files of their day, in the footer of each Parquet file and in the log records.
-
-A metric point needs a Series, which is its name, unit, kind, resource attributes and point attributes. Retention and the disk cap delete day files whole, so the Series must go with the points that use it. Each metrics day file holds its own `series` table and a `points` table. A series id is a 64-bit FNV-1a hash of the name, unit, kind, monotonic flag, temporality, resource attributes and point attributes, with attributes sorted by key so their order does not split a Series. The monotonic flag and the temporality live on the series row. A histogram value is one blob in the OTLP layout, and NaN is stored as NULL.
+A metric point needs a Series, which is its name, unit, kind, resource attributes and point attributes. Retention and the disk cap delete day files whole, so the Series must go with the points that use it. Each metrics day file holds its own `series` table and a `points` table. A series id is a 64-bit FNV-1a hash of the name, unit, kind, monotonic flag, temporality, resource attributes and point attributes, with attributes sorted by key so their order does not split a Series. The monotonic flag and the temporality live on the series row. A histogram value is one blob in the OTLP layout, without its explicit bounds in the current layout, which keeps them once per file (ADR 0044). A Summary is a fourth Series kind, stored as one blob value (ADR 0022). NaN is stored as NULL. Points are clustered by Series and time (ADR 0043), and the `series` table is indexed by name (ADR 0031). This is the layout of the `sqlite` engine. The `parquet` engine also keeps the Series in the files of their day, in the footer of each Parquet file and in the log records (ADR 0060).
 
 Consequences:
 

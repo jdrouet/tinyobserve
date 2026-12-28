@@ -13,7 +13,7 @@ logs = "parquet"
 metrics = "parquet"
 traces = "parquet"
 
-# One day more than the snapshot's week, so its oldest day outlives a run started at any time (ADR 0057).
+# One day more than the snapshot's week, so its oldest day outlives a run started at any time (ADR 0055).
 [telemetry]
 logs_retention_days = 8
 traces_retention_days = 8

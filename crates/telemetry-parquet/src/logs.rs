@@ -30,7 +30,7 @@ pub type ParquetLogStore = ParquetStore<Logs>;
 pub type ParquetLogHandle = ParquetHandle<Logs>;
 
 const SECOND: u64 = 1_000_000_000;
-/// Identical records with no time received within this window are one delivery (ADR 0032).
+/// Identical records with no time received within this window are one delivery (ADR 0016).
 const RETRY_WINDOW: u64 = 60 * SECOND;
 /// Receipts this much older than the newest one of their day are forgotten. A clock that steps
 /// back further than that can store a retried record twice.
@@ -159,7 +159,7 @@ impl Kind for Logs {
         Ok(through)
     }
 
-    /// Duplicates are told apart as the `SQLite` adapter does (ADR 0016, 0032).
+    /// Duplicates are told apart as the `SQLite` adapter does (ADR 0016).
     fn append(inner: &mut Inner<Self>, (records, received): Self::Batch) -> Result<(), Error> {
         let mut by_day: BTreeMap<u64, Vec<LogRecord>> = BTreeMap::new();
         for record in records {

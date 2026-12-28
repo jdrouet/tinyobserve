@@ -6,7 +6,7 @@ The `parquet` engine of ADR 0060 also stores log records, to gain ingest perform
 
 1. **Same files as metrics.** The `logs` directory holds the write-ahead logs, segments and day file of each UTC day, with the lock, flush, merge, compaction, recovery, failed writes and deletion of ADR 0060.
 2. **One column per field.** Rows are sorted by time, then by a sequence number that the store gives each record of a day at append. The sequence number is the cursor, and flush and merge keep it, so a cursor stays valid across them.
-3. **Duplicates as in ADR 0016 and 0032.** A day part of a Batch has a key over its rows, and a record with no time has a receipt. Both are in the record of the write-ahead log, then in the footers. Receipts more than 10 minutes older than the newest one of their day are forgotten.
+3. **Duplicates as in ADR 0016.** A day part of a Batch has a key over its rows, and a record with no time has a receipt. Both are in the record of the write-ahead log, then in the footers. Receipts more than 10 minutes older than the newest one of their day are forgotten.
 4. **Newest first.** The files and the buffer of a day overlap in time, so a read takes the newest row among them. It reads only the columns that its filters use, and the others for the records it returns.
 5. **Budgets.** A search page keeps at most 2 MiB of records. A search and a filter count examine at most 256 MiB of column data. Every read has a 10 s deadline, which starts after its first wait for the writes in progress.
 6. **A config key.** `storage.logs` is `"sqlite"`, the default, or `"parquet"`, with the rules of ADR 0061 and independent of `storage.metrics`.

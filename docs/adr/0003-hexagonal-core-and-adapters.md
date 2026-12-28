@@ -1,28 +1,19 @@
 # The code is split into a core and adapters, one crate per domain and per adapter
 
-Amended by ADR 0047: a dev-tool binary crate outside the release build may also call the storage adapter with Batches decoded by the OTLP adapter.
-
-Amended by ADR 0046: a dev-tool binary crate outside the release build may use the OTLP adapter's types.
-
-Amended by ADR 0033: the UI crate also hands the binary the hash of its inline bootstrap script, for the CSP.
-
-Note: a storage adapter may encode its own private types with `prost`, as `telemetry-sqlite` does. Point 1 forbids `prost` derives only in the core, and OTLP wire types still stay in `telemetry-otlp`.
-Amended by ADR 0060: `telemetry-parquet` is a second storage adapter, an optional one behind the cargo feature `parquet`. Like `telemetry-sqlite`, it owns its threads.
-
 The code follows a hexagonal layout. Domain crates are the core: they own the rules, do no network or disk access, and only declare ports. Adapter crates implement or call those ports, and one binary wires everything together.
 
 The ports and their adapters:
 
 - **ingest**: OTLP/HTTP now, OTLP/gRPC later.
 - **query**: the JSON API and the web UI.
-- **storage**: SQLite now, our own append-only engine later (see ADR 0001).
+- **storage**: SQLite by default, or Parquet files (ADR 0060). ADR 0001 has the long-term plan.
 - **notifications**: ntfy and webhook (v1).
 
-1. **The core owns its data types.** Plain value and attribute types follow the OpenTelemetry data model and have no `prost` derives. OTLP wire types stay in the OTLP adapter, which translates by moving the data, not copying it.
-2. **Crates.** One per domain, one per adapter, one binary. Adapters never depend on each other, and only the binary wires adapters to ports. Optional adapters are cargo features of the binary. The compiler then enforces that the core imports no adapter and that adapters cannot see each other. Incremental builds stay fast because changing one adapter does not rebuild the others, and the bundled C build of `rusqlite` stays isolated.
-3. **A domain is a bounded context, not a Signal.** The contexts are `telemetry` (v0), `alerting` (v1), and `dashboards` only if it gains its own ports and vocabulary. Logs, metrics and traces are variants inside `telemetry`. Adapters belong to a context: `telemetry-otlp`, `telemetry-sqlite`, `telemetry-api`, `telemetry-ui`, `alerting-ntfy`, `alerting-sqlite`, `alerting-webhook`. A context may depend on the domain of another, never on its adapters: `alerting` uses the `telemetry` query types (`MetricQuery`, `Aggregation`, `Query`, `Severity`, `LogCountQuery`, `LogCount`, `AnyValue`, `KeyValue`, `QueryError`), the `MetricStore` and `LogStore` ports and the `Search` use case.
-4. **One listener per inbound adapter.** The ingest and query adapters listen on separate addresses, with separate limits and exposure. The UI crate exposes an asset lookup function that the binary hands to the API server. Shared HTTP plumbing is duplicated until a third copy would appear.
-5. **Async ports in the core.** Ports are declared as `fn ...(...) -> impl Future<Output = ...> + Send` (async fn in traits, Rust 1.75+). The core has no runtime dependency. Use cases are generic over ports, with no `dyn`. Each storage adapter owns its own concurrency; the SQLite adapter owns the single writer thread.
+1. **The core owns its data types.** Plain value and attribute types follow the OpenTelemetry data model and have no `prost` derives. OTLP wire types stay in the OTLP adapter, which translates by moving the data, not copying it. A storage adapter may encode its own private types with `prost`, as `telemetry-sqlite` and `telemetry-parquet` do.
+2. **Crates.** One per domain, one per adapter, one binary. Adapters never depend on each other, and only the binary wires adapters to ports. A dev-tool binary crate outside the release build may also use the OTLP adapter's types, and call a storage adapter with Batches that the OTLP adapter decoded (ADR 0046, ADR 0047). Optional adapters are cargo features of the binary, such as `telemetry-parquet` behind `parquet`. The compiler then enforces that the core imports no adapter and that adapters cannot see each other. Incremental builds stay fast because changing one adapter does not rebuild the others, and the bundled C build of `rusqlite` stays isolated.
+3. **A domain is a bounded context, not a Signal.** The contexts are `telemetry` (v0), `alerting` (v1), and `dashboards` only if it gains its own ports and vocabulary. Logs, metrics and traces are variants inside `telemetry`. Adapters belong to a context: `telemetry-otlp`, `telemetry-sqlite`, `telemetry-parquet`, `telemetry-api`, `telemetry-ui`, `alerting-ntfy`, `alerting-sqlite`, `alerting-webhook`. A context may depend on the domain of another, never on its adapters: `alerting` uses the `telemetry` query types (`MetricQuery`, `Aggregation`, `Query`, `Severity`, `LogCountQuery`, `LogCount`, `AnyValue`, `KeyValue`, `QueryError`), the `MetricStore` and `LogStore` ports and the `Search` use case.
+4. **One listener per inbound adapter.** The ingest and query adapters listen on separate addresses, with separate limits and exposure. The UI crate exposes an asset lookup function and the hash of its inline bootstrap script, for the CSP, and the binary hands both to the API server. Shared HTTP plumbing is duplicated until a third copy would appear.
+5. **Async ports in the core.** Ports are declared as `fn ...(...) -> impl Future<Output = ...> + Send` (async fn in traits, Rust 1.75+). The core has no runtime dependency. Use cases are generic over ports, with no `dyn`. Each storage adapter owns its own concurrency and its threads; the SQLite adapter owns a single writer thread.
 6. **Config.** Each crate owns its config section: `[telemetry]` for domain rules such as Retention, `[ingest]`, `[api]`, `[storage]`, `[alerting]`. The binary composes the sections and refuses unknown ones.
 7. **Errors.** Domain and adapter crates use typed `thiserror` errors, and only the binary uses `anyhow`. Ports return the domain's error type. A typed domain error may hold the adapter's cause as a `#[source]` field of type `Box<dyn Error + Send + Sync>`, because the domain cannot name the adapter's error type. A port never returns a bare `Box<dyn Error>`.
 8. **Layout.** Crates live in `crates/<name>/`, with package names prefixed `tinyobserve-` (for example `tinyobserve-telemetry-sqlite`). The binary package is `tinyobserve`.

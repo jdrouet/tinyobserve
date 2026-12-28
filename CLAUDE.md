@@ -39,7 +39,7 @@ The default features are `ui`, which serves the web UI, and `parquet`, the Parqu
 
 ## CI-only jobs
 
-- ci.yml `e2e` runs Playwright in the official image against tinyobserve built from the release Dockerfile. Locally it is the `scripts/e2e.sh` line in the Gate. CI builds the image first with a GitHub Actions layer cache, then runs the same script with `up --no-build`, in one job per browser; `e2e` is the required check that joins them (ADR 0020, ADR 0026, ADR 0029, ADR 0065). A new Playwright project must be added to that matrix, or CI does not run it. Tests live in e2e/tests/.
+- ci.yml `e2e` runs Playwright in the official image against tinyobserve built from the release Dockerfile. Locally it is the `scripts/e2e.sh` line in the Gate. CI builds the image first with a GitHub Actions layer cache, then runs the same script with `up --no-build`, in one job per browser; `e2e` is the required check that joins them (ADR 0020). A new Playwright project must be added to that matrix, or CI does not run it. Tests live in e2e/tests/.
 - A change to OTLP ingestion must keep e2e/tests/collector.spec.js passing. In the e2e stack a pinned OpenTelemetry Collector sends logs, metrics and traces to tinyobserve, and the spec reads each back through the query API. Run it with the `scripts/e2e.sh` line of the Gate.
 - A change to the MCP server must keep e2e/tests/mcp.spec.js passing. In the e2e stack the spec runs a pinned MCP Inspector CLI against /mcp, checks each tool's input schema and call arguments with a pinned Ajv, then lists the tools and calls each one on seeded data. Run it with the `scripts/e2e.sh` line of the Gate.
 - To update a PR that is behind main, run `gh pr update-branch <number>`. GitHub signs that merge commit, so it meets the signed-commit rule. It cannot resolve conflicts: then rebase the branch on origin/main, keep every commit signed, and push with `git push --force-with-lease=<branch>:<expected sha>`, so the history stays linear.
@@ -62,11 +62,11 @@ The default features are `ui`, which serves the web UI, and `parquet`, the Parqu
 - Domain and adapter crates use typed `thiserror` errors. Only the binary uses `anyhow` (0003).
 - OTLP types stay in telemetry-otlp, and domain crates have no prost derives. A storage adapter may encode its own private types with prost (0003).
 - telemetry-api never depends on telemetry-ui or alerting. The binary injects them (0004, 0008).
-- A Batch gets 200 only after its transaction commits. A dead storage thread ends the process (0010). A retried Batch is stored once (0016, 0032).
+- A Batch gets 200 only after its transaction commits. A dead storage thread ends the process (0010). A retried Batch is stored once (0016).
 - Alert changes reach Connectors only through the notifications outbox (0013).
 - Self-metrics go straight to the MetricStore (0014).
 - Retention deletes whole day files (0011).
-- Reload applies only `[alerting]` and `[[dashboards]]`. An invalid file keeps the running config (0002, 0024).
+- Reload applies only `[alerting]` and `[[dashboards]]`. An invalid file keeps the running config (0002, 0012).
 - When a decision changes, edit its ADR in place so that it states the current decision: git keeps the history. Never add an "Amended by" line or an ADR that amends another. Only a decision that no ADR covers gets the next number.
 - Correct a fact that drifted, such as a quoted log line, in place too.
 

@@ -1,13 +1,12 @@
 # Metric points are clustered by Series in new day files
 
-Amended by ADR 0044: in day files created from this version, points also have a nullable bounds column, and histogram bounds are kept once per file in a bounds table.
-Amended by ADR 0060: this layout is that of the `sqlite` engine. The `parquet` engine stores points differently.
-
 Issue #572. A metric day file stores points in arrival order, so one Series is spread over every page written in the range. On a small VM most of a day file is not in the page cache, and a cold read of a Series touches one scattered page per point. A 6 hour query over `http.server.request.duration` timed out.
 
 ## Decision
 
-1. **The `points` table.** A new metrics day file creates `points` as `WITHOUT ROWID, STRICT` with `PRIMARY KEY(series, time, seq)`. The columns are `series`, `time`, `seq`, `start_time`, `flags` and `value`. The index `points_series_time` is no longer created. The page size stays at the default 4 KiB.
+This is the layout of the `sqlite` engine. The `parquet` engine stores points differently (ADR 0060).
+
+1. **The `points` table.** A new metrics day file creates `points` as `WITHOUT ROWID, STRICT` with `PRIMARY KEY(series, time, seq)`. The columns are `series`, `time`, `seq`, `start_time`, `flags`, `bounds` (ADR 0044) and `value`. The index `points_series_time` is no longer created. The page size stays at the default 4 KiB.
 2. **`seq`.** The INSERT computes `seq` as `coalesce(max(seq)+1, 0)` over the same Series and time. The first stored point of a Series and time gets 0. `seq` is never a bound parameter, so a retried Batch has the same Batch key and is stored once (ADR 0016).
 3. **Detection per file.** A day file is clustered when its `points` table has a `seq` column, read with `pragma_table_info`. Each read connection and each write transaction checks this. A file gets the new layout only when it is created. If the upgrade day's file already exists, it keeps the rowid layout until midnight UTC. No file is converted.
 4. **Reads by layout.** A clustered file runs the same queries as a rowid file, with `seq` in the order where the rowid file has `rowid`.
@@ -37,7 +36,7 @@ Issue #572. A metric day file stores points in arrival order, so one Series is s
 - **A covering index on (series, time) with every point column**: rejected. It stores every point twice, and the rowid table stays.
 - **Rewrite only closed day files**: rejected. Re-clustering a day file after midnight writes each day twice and needs a background job. The issue puts converting files out of scope.
 - **Convert existing files at upgrade**: rejected. The issue puts it out of scope, and it means rewriting a 1.3 GB file at startup on a small VM.
-- **Parquet (#574) or an in-house columnar format (#342)**: rejected. Each is a much larger change. This story is the cheaper step within SQLite, and its measurements are the baseline #342 asks for.
+- **An in-house columnar format (#342)**: rejected. It is a much larger change. This story is the cheaper step within SQLite, and its measurements are the baseline #342 asks for.
 - **Raise MemoryMax (#161)**: rejected. A 1 GB VM has about 570 MB of page cache for a day file of 1.3 GB that keeps growing, so most reads stay cold.
 - **A primary key (series, time) that drops later duplicates**: rejected. It changes baseline values and drops stored points.
 - **16 KiB or 64 KiB pages**: rejected. Cold reads are faster (0.52 s and 0.35 s), but write CPU is 1.53x and 2.36x and write bytes are 3.30x and 9.25x, over the 20% ingest budget.

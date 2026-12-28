@@ -287,7 +287,7 @@ async function prepare() {
   const data = {};
   if (SCENARIO !== 'query') {
     // Duplicates answer 200 (ADR 0016), so logs on the scenario's day would hide what is measured.
-    // Older days are a full store (ADR 0056).
+    // Older days are a full store (ADR 0055).
     const res = query(...dayCheck(START));
     let total = null;
     try { total = JSON.parse(res.body).total; } catch (e) { /* not JSON: reported below */ }

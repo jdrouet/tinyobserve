@@ -1,10 +1,10 @@
 # Histogram bounds are stored once per day file
 
-Amended by ADR 0060: this layout is that of the `sqlite` engine. The `parquet` engine stores points differently.
-
 Issue #573. Every histogram point stores its `explicit_bounds` in its value blob, although a Series almost always sends the same bounds on every point. On 2026-12-10's traffic, 238.0 MB of the 567.4 MB of histogram values is the `explicit_bounds` field, and the whole day holds 7 distinct sets of bounds.
 
 ## Decision
+
+This is the layout of the `sqlite` engine. The `parquet` engine stores points differently (ADR 0060).
 
 1. **The `bounds` table.** A new metrics day file also creates `bounds(id INTEGER PRIMARY KEY, value BLOB NOT NULL UNIQUE) STRICT`. A row is a `wire::Histogram` with only `explicit_bounds` set. There is one row per distinct set of bounds in the file.
 2. **The `points.bounds` column.** `points` gets the nullable column `bounds INTEGER`, after `flags` and before `value`. A histogram point with at least one bound stores its value as the OTLP `Histogram` blob without `explicit_bounds`, and `bounds` holds the row id. The column is NULL for gauges, sums, summaries, histograms without bounds, and rows written by a build without the column.
@@ -35,4 +35,4 @@ Other consequences:
 - **A 64-bit hash of the bounds as the id**: rejected. It costs 8 bytes per point, and a collision gives silently wrong quantiles.
 - **A writer cache of bounds ids**: rejected. A rolled-back transaction leaves stale ids, and the measurement shows no need for the CPU saving.
 - **Exponential histograms (#240)**: rejected here. It is a separate story.
-- **The columnar format (#342) and Parquet (#574)**: rejected here. Each is a larger change, for later.
+- **The columnar format (#342)**: rejected here. It is a larger change, for later.

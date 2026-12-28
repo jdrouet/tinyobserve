@@ -10,7 +10,7 @@ Design spec for story #461, "Give the new UI its own look and a working sign-in"
 
 When I open tinyobserve in a browser, I want to get to my telemetry with at most one token entry per browser, so I can start investigating without friction and without a console full of errors.
 
-## Session check (ADR 0034)
+## Session check (ADR 0004 point 8)
 
 - `GET /api/session`, read-only, same origin, cookie sent as usual (`Path=/api`). It always answers `200` with `{"signed_in": true}` or `{"signed_in": false}`, and `Cache-Control: no-store`. It never answers `401`, so a fresh browser logs nothing.
 - The UI treats any other status, an unreadable body, or a network failure as "the check failed". It never treats that as "signed out".
@@ -182,7 +182,7 @@ Shell alert: `<div class="shell-alert" role="alert">`, empty and `hidden` unless
 - Shell order: Skip to content, Logs, Metrics, Traces, Dashboards, Sign out, then the page. Skip to content moves focus to `<main id="content" tabindex="-1">`. On phones the visual order is wordmark, Sign out, tabs; the DOM order (nav before Sign out) stays, which is the same order as the desktop sidebar. This is accepted: Sign out sits apart in the top bar's end, and moving it in the DOM would change desktop order too.
 - Accessible names: nav landmark "Pages", links by their text, the current one with `aria-current="page"`. Sign out, Sign in and Try again by their text. The token input by its label "API token".
 - Live regions: the field error (`role="alert"`, always in the DOM), the error panel (`role="alert"`) and the shell alert (`role="alert"`). The notice is not live: it shows with the view, and the input's description carries it. The Checking text is not live.
-- SvelteKit's `#svelte-announcer` stays in the DOM, hidden by the global `.visually-hidden` declarations (ADR 0035; the build removes its inline style), and announces page titles on client-side navigation.
+- SvelteKit's `#svelte-announcer` stays in the DOM, hidden by the global `.visually-hidden` declarations (ADR 0033 point 9; the build removes its inline style), and announces page titles on client-side navigation.
 - Landmarks: one `<header>` (banner: the sidebar or the top bar), one `<nav>` (signed in only), one `<main>`.
 
 ## Copy
@@ -296,7 +296,7 @@ Add one test for criterion 23 (focus color). No selector changes: every role, la
 ## Dependencies
 
 - Tokens and components of `design-system.md`, which this story implements for the shell.
-- `GET /api/session` (ADR 0034), already landed with this story.
+- `GET /api/session` (ADR 0004 point 8), already landed with this story.
 
 ## Out of scope
 

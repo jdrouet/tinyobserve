@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a load scenario in Compose against tinyobserve capped to a Raspberry Pi 4B (ADR 0054), on a fresh
-# dataset and an empty store, or with FULL_STORE=1 a cached snapshot (ADR 0055, 0056, 0057). "suite OUT" runs the
+# dataset and an empty store, or with FULL_STORE=1 a cached snapshot (ADR 0055). "suite OUT" runs the
 # four standard runs into OUT/index.json, "compare BASE CANDIDATE" prints two suite outputs side by side.
 set -euo pipefail
 unset CDPATH
@@ -9,7 +9,7 @@ unset CDPATH
 ENGINE=${ENGINE:-sqlite}
 SIGNALS=(metrics logs traces)
 REUSE_SECONDS=21600
-# Logs and traces Retention in the load stack (ADR 0057).
+# Logs and traces Retention in the load stack (ADR 0055).
 RETENTION_DAYS=8
 VOLUME=tinyobserve-load-snapshot
 
@@ -256,7 +256,7 @@ traces/1999-01-01" $((built + 60))
 
   for f in sqlite parquet; do
     config=$(cat -- "$(dirname -- "$0")/../load/config.$f.toml")
-    retention_ok "$config" || { echo "check failed: load/config.$f.toml must keep logs and traces Retention at $RETENTION_DAYS days and leave metrics at the default (ADR 0057)" >&2; failed=1; }
+    retention_ok "$config" || { echo "check failed: load/config.$f.toml must keep logs and traces Retention at $RETENTION_DAYS days and leave metrics at the default (ADR 0055)" >&2; failed=1; }
   done
   for f in "${SIGNALS[@]}"; do
     grep -qx "$f = \"parquet\"" <<<"$config" || { echo "check failed: load/config.parquet.toml does not set $f" >&2; failed=1; }

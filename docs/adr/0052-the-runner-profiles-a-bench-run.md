@@ -1,6 +1,6 @@
 # The runner profiles a bench run
 
-Issue #615. A baseline says how long a logs call takes, not where the time goes. Profiling by hand on oracle2 would skip the lock, the settle wait and the cleanup that make a run reproducible (ADR 0049, ADR 0050). The same round also needs the resource use of each run in its results.
+Issue #615. A baseline says how long a logs call takes, not where the time goes. Profiling by hand on oracle2 would skip the lock, the settle wait and the cleanup that make a run reproducible (ADR 0049). The same round also needs the resource use of each run in its results.
 
 ## Decision
 
