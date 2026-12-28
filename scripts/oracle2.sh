@@ -260,7 +260,7 @@ usage() {
   exit 2
 }
 
-# Removes the leftovers of runs killed with SIGKILL: only a directory whose owner pid is not running (#633, ADR 0050).
+# Removes the leftovers of runs killed with SIGKILL: only a directory whose owner pid is not running (#633, ADR 0049).
 # Never fails the run; a directory whose tunnel cannot be closed is kept for the next run.
 sweep() {
   local d p err
@@ -771,7 +771,7 @@ release() {
 }
 
 # Prints the exit status of a run: a held run that is not clean exits 1, and a refusal at the wait
-# exits 3 only after the supervisor ended successfully with the verdict aborted (ADR 0050).
+# exits 3 only after the supervisor ended successfully with the verdict aborted (ADR 0049).
 final_status() {
   [ -n "$2" ] || { echo "$1"; return 0; }
   case $1:$3:$4:$5 in
@@ -867,7 +867,7 @@ lock_start() {
   log "lock held (ssh pid $lock_pid)"
 }
 
-# Waits, with the lock held, for the load to settle and checks again that nothing runs, right before the first measured run (ADR 0050).
+# Waits, with the lock held, for the load to settle and checks again that nothing runs, right before the first measured run (ADR 0049).
 settle() {
   local begin=$SECONDS waited left load='' service procs pg
   while :; do

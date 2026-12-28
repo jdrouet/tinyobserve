@@ -15,7 +15,7 @@ Issue #611. Load tests and benchmarks need a realistic OTLP dataset. A day of pr
 
 - A benchmark can generate the same dataset on any machine and compare runs.
 - The dataset is an approximation. It matches counts and kind shares, not the values of real traffic.
-- The crate uses the OTLP adapter's message types, which ADR 0003 forbade outside the binary. ADR 0003 gets an amendment for dev-tool binaries outside the release build.
+- The crate uses the OTLP adapter's message types, which ADR 0003 allows for a dev-tool binary outside the release build.
 - Posting the same file twice to one instance stores it once (ADR 0016), so a load scenario that loops over the dataset sees repeats deduplicated.
 
 ## Considered Options

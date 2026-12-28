@@ -575,7 +575,7 @@ If the measured cost does not fit, stop and bring it back to the PO. Drop nothin
 
 - The region's accessible name is the summary, so the summary is the strip's accessible text (criterion 3). The bars are `aria-hidden="true"` and hold no text.
 - Each outer `<i>` is a bucket's whole bar. Its inner `<i>` is the error and fatal part, at the top of the bar because it is the only child in block flow. Both take a class `h0` to `h16` from the same set.
-- No `style=`, no `style:` and no `title` on the bars (ADR 0037, CSP). The class names are built in the template, so Svelte cannot see them: keep the height and `uncounted` rules from being dropped as unused (for example `.bars :global(.h3)`).
+- No `style=`, no `style:` and no `title` on the bars (ADR 0033 point 7, CSP). The class names are built in the template, so Svelte cannot see them: keep the height and `uncounted` rules from being dropped as unused (for example `.bars :global(.h3)`).
 
 ### Heights
 
@@ -604,7 +604,7 @@ What the UI needs from the counts response, next to `severity` and `services` (t
 
 ### Partial
 
-The read goes newest first and stops at the search budget (ADR 0039, ADR 0041: 50,000 logs or 32 MiB), so a partial strip has counted only the newest part of the range.
+The read goes newest first and stops at the search budget (ADR 0039: 50,000 logs or 32 MiB), so a partial strip has counted only the newest part of the range.
 
 - Buckets the read never reached are drawn as `.uncounted`: a full-height block in `--color-surface-strong`, with no error part. Without the mark, an uncounted hour would look like an hour with no logs, which is the wrong answer to "when did this start".
 - The bucket where the read stopped is drawn as counted, from what was read. Newer buckets are exact. `max` takes counted buckets only.
@@ -694,7 +694,7 @@ Selection by role, label or visible text only (ADR 0020). The strip is `page.get
 
 ### Affected surfaces
 
-Hints for the architect: `routes/+page.svelte` (the strip between `.page-head` and `.panes`, its text from the existing `counts`, `countsFailed` and `show`, the CSS above), `lib/logs.js` if a helper is shared, the counts endpoint and its domain type (a bucket grouping in the same read, ADR 0041 point 3), a new ADR or an amendment to ADR 0039 for the buckets, `e2e/tests/logs-page.spec.js`, and the seed if its errors are not spread over time.
+Hints for the architect: `routes/+page.svelte` (the strip between `.page-head` and `.panes`, its text from the existing `counts`, `countsFailed` and `show`, the CSS above), `lib/logs.js` if a helper is shared, the counts endpoint and its domain type (a bucket grouping in the same read, ADR 0039 point 2), an edit to ADR 0039 for the buckets, `e2e/tests/logs-page.spec.js`, and the seed if its errors are not spread over time.
 
 ### UI acceptance criteria
 
@@ -725,7 +725,7 @@ None blocking. For the PO, both left out of or added to the approved design for 
 The summary ends with the span the bars cover, after a third " · ": "2,199 logs · 37 errors · 14:03–15:03". No labels under the bars.
 
 - Format: each end is `rowTime(date)` in its narrow form with the seconds and milliseconds cut (`.slice(0, -7)`), joined by an en dash (U+2013) with no spaces. One fixed form at every width: on wide screens the span does not take the rows' `YYYY-MM-DD` prefix.
-- Ends: the range start and end the counts request covered (ADR 0042 point 3), never the first and last log. Times are local, like the rows.
+- Ends: the range start and end the counts request covered (ADR 0039 point 8), never the first and last log. Times are local, like the rows.
 - Precision: minutes, cut, not rounded. Last 1 hour started at 14:03:27 reads "14:03–15:03". An error of under a minute at each end is accepted: it matches `between()` in the empty state, and Last 1 hour already draws one-minute bars.
 - Date: an end shows `MM-DD ` when its day is not today, as the rows do. When the start shows its date, the end shows its date too, even when the end is today, so "12-03 15:03–12-10 15:03" never reads as zero-length.
 - Partial: the span is still the whole range, grey buckets included. It ends the counts part, before ". " and the partial sentence.

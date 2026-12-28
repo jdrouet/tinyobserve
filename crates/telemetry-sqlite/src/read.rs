@@ -32,7 +32,7 @@ pub(crate) const SERIES_TAGS_SQL: &str =
 pub(crate) const SERIES_AGGREGATE_SQL: &str =
     "SELECT id, kind, monotonic, temporality, resource_attributes, attributes
      FROM series WHERE name = ?1 ORDER BY id";
-// The covering series_names_list index returns rows in this order (ADR 0045).
+// The covering series_names_list index returns rows in this order (ADR 0031).
 pub(crate) const SERIES_NAMES_SQL: &str = "SELECT name, kind, monotonic, unit, id FROM series
      ORDER BY name, kind, monotonic, unit, id";
 
@@ -934,7 +934,7 @@ impl SqliteStore {
                 continue;
             };
             work.deadline.arm();
-            // ponytail: a day file without spans_start_time (ADR 0058) is still sorted whole, and
+            // ponytail: a day file without spans_start_time (ADR 0006) is still sorted whole, and
             // that sort is not cancellable; Retention removes those files.
             let mut select = conn.prepare(TRACE_SEARCH_SQL)?;
             let mut rows = select.query(params![start, cursor_time, cursor_rowid])?;

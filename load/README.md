@@ -34,7 +34,7 @@ SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stac
 
 ### Full store
 
-`FULL_STORE=1 scripts/load-stack.sh ingest|query|mixed OUT` runs the scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055, ADR 0056, ADR 0057). `SIZE` is `small` or `day`, and `date` converts a Unix time, either GNU (`-d @N`) or BSD (`-r N`). The run length is `MAX_STEPS * STEP_SECONDS` for ingest and `DURATION_SECONDS` for query and mixed. Each value is 1 to 9 digits, and an ingest value is at least 1. The length is at most 54000 s, because a run budgets 3 h of setup and build time plus its length, and a snapshot is reused for up to 6 h. Anything else exits 2, except an unusable `date`, which exits 1.
+`FULL_STORE=1 scripts/load-stack.sh ingest|query|mixed OUT` runs the scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055). `SIZE` is `small` or `day`, and `date` converts a Unix time, either GNU (`-d @N`) or BSD (`-r N`). The run length is `MAX_STEPS * STEP_SECONDS` for ingest and `DURATION_SECONDS` for query and mixed. Each value is 1 to 9 digits, and an ingest value is at least 1. The length is at most 54000 s, because a run budgets 3 h of setup and build time plus its length, and a snapshot is reused for up to 6 h. Anything else exits 2, except an unusable `date`, which exits 1.
 
 - **Build.** The first run builds the snapshot into the volume `tinyobserve-load-snapshot`: 6 days of the dataset, each with its own start and seed, ingested through the storage adapter by uncapped benches, one per Signal. With `ENGINE=parquet` the days are then compacted, as tinyobserve would do on its first tick, so that the compaction does not run during the measurement.
 - **Reuse.** A later run reuses the snapshot when it is for the same commit, `SIZE` and `ENGINE`, less than 6 h old, and complete. Otherwise the run rebuilds. A snapshot placed by an earlier version of the script is rebuilt too.
@@ -141,7 +141,7 @@ Settings come from the environment by name. The script passes the names below to
 
 Generate the dataset with a recent `--start`, as described under "Times" in [../crates/dataset-gen/README.md](../crates/dataset-gen/README.md). Ingest sets aside records older than Retention, so a `day` dataset needs `--start` between now - 7 days and now - 23 hours. `START` must equal the generator's `--start`, because the query windows are computed from it and from the number of files.
 
-`ingest` and `mixed` need a store with no log on the scenario's day, from `START` to the last nanosecond of `START` + 1 day. A Batch posted twice answers 200 and is stored once (ADR 0016), so logs on that day would hide what is measured. Logs on earlier days are a full store and pass (ADR 0056). Setup counts the logs of that day and refuses a store that holds any. A run interrupted before its first log Batch is not detected. `query` loads the whole dataset itself in setup, which is untimed, and counts those requests under the endpoint `load`. It does not check that the store was empty.
+`ingest` and `mixed` need a store with no log on the scenario's day, from `START` to the last nanosecond of `START` + 1 day. A Batch posted twice answers 200 and is stored once (ADR 0016), so logs on that day would hide what is measured. Logs on earlier days are a full store and pass (ADR 0055). Setup counts the logs of that day and refuses a store that holds any. A run interrupted before its first log Batch is not detected. `query` loads the whole dataset itself in setup, which is untimed, and counts those requests under the endpoint `load`. It does not check that the store was empty.
 
 No scenario posts a file twice, because a repeat would be deduplicated.
 
@@ -188,7 +188,7 @@ Every response is classified. Only `unexpected` fails a run. Refusals and timeou
 | Class | Response |
 |---|---|
 | `ok` | Ingest: 200 with an empty body. Query: 200 with a JSON body whose result field is non-empty (`logs`, `groups`, `metrics`, `traces`, `spans`) or whose `total` is a positive integer |
-| `refused` | 503 with "too many requests in flight", or an ingest 503 with "writer is not available" (the writer queue is full, ADR 0053) |
+| `refused` | 503 with "too many requests in flight", or an ingest 503 with "writer is not available" (the writer queue is full, ADR 0048) |
 | `timeout` | 408, a k6 request timeout (status 0, code 1050), or a query 503 with "timed out", the search deadline of #619 |
 | `unexpected` | Anything else, including a 200 ingest with a body (a partial success), a 200 query with an empty or malformed body, the disk-cap and "write failed" 503s, a query 503 "storage is not available", and connection errors |
 
@@ -234,7 +234,7 @@ dataset_exhausted         true when any step ran out of Batches
 
 `p95_ms` is null for a step with no ok response.
 
-`refused_by_reason` is `{in_flight, writer_unavailable, other}`, in each endpoint entry and each step. `in_flight` counts a 503 with "too many requests in flight". `writer_unavailable` counts the ingest 503 with "writer is not available" (ADR 0053). `other` counts any other refused response, and is always 0 until another response is classified refused (ADR 0048, ADR 0053). The three sum to `refused`.
+`refused_by_reason` is `{in_flight, writer_unavailable, other}`, in each endpoint entry and each step. `in_flight` counts a 503 with "too many requests in flight". `writer_unavailable` counts the ingest 503 with "writer is not available" (ADR 0048). `other` counts any other refused response, and is always 0 until another response is classified refused (ADR 0048). The three sum to `refused`.
 
 ## Exit codes
 

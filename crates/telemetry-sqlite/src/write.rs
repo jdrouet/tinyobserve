@@ -70,7 +70,7 @@ const LOG_INSERT: &str = "INSERT INTO logs(time, observed, severity_number, seve
                         scope_version, body, attributes, resource_attributes, trace_id, span_id, flags)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
 
-// Identical logs with no time received within this window are one delivery (ADR 0032).
+// Identical logs with no time received within this window are one delivery (ADR 0016).
 const RETRY_WINDOW_NANOS: u64 = 60_000_000_000;
 
 /// The receipt-time range that counts as one delivery, and the neighbouring day file that

@@ -4,7 +4,7 @@ import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
 
-// Drops the announcer's inline style, which the CSP blocks (ADR 0035). Fails the build if SvelteKit changes it.
+// Drops the announcer's inline style, which the CSP blocks (ADR 0033). Fails the build if SvelteKit changes it.
 const done = new Set();
 const announcerWithoutStyle = {
   name: "announcer-without-style",
