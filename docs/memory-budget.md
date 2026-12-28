@@ -33,6 +33,35 @@ A run on a cgroupfs host has `cpu.max` `12500 100000` (0.125 CPU). A run on a sy
 
 The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
 
+### Parquet engine
+
+The same one-hour run with `ENGINE=parquet`, at commit `7562a84`. Both verdicts passed. The two runs have different commits and dates, so the tables are not a strict comparison of the engines.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-28 |
+| Commit | `7562a843e521a87743fa2e1ef7712b9c4b79604f` |
+| Host and Docker runtime | Linux x86_64 (Debian GNU/Linux 13), 8 CPUs, 16 GB, Docker Engine 29.10.2, kernel 6.12.121+deb13-amd64, cgroup v2 (systemd driver) |
+| `cpu.max` | `13000 100000` (0.13 CPU, systemd driver) |
+| Duration | 3600 s of load (3617 s wall time, staggered start), plus drain and a 70 s flush wait |
+| `memory.peak` | 88.4 MiB (budget 200 MiB), `oom_kill` 0 |
+| Max anon | 63.5 MiB |
+| Max file (page cache) | 19.1 MiB in the 10 s samples |
+| `docker stats` memory, max | 63.7 MiB (collector: 105.6 MiB, outside the limit) |
+| Average CPU cores | 0.0112 of the 0.13 allowed, peak 13.6% in `docker stats` |
+| Throttled periods | 463 of 27906 (1.66%), 45.4 s throttled in the hour |
+| Achieved rates (logs/s, points/s, spans/s) | 100.0, 166.7, 50.0 |
+| Logs: sent, stored, `send_failed` | 360037, 360037, 0 |
+| Metric points: sent, stored, `send_failed` | 600020, 600020, 0 |
+| Spans: sent, stored, `send_failed` | 180040, 180040, 0 |
+| Series named `gen` | 10032 |
+| Volume footprint (`du`) and `tinyobserve.storage.size` | 15580 KiB (about 15.2 MiB); logs 3.3 MB, metrics 6.5 MB, traces 6.1 MB |
+| Self-metrics: refused, set aside | all 0 |
+| Memory verdict | PASS, clean stop with exit code 0 and `OOMKilled` false |
+| Data verdict | PASS |
+
+The Parquet engine keeps its newest records in memory, so its anon is higher than that of SQLite. The page cache is lower because the files are smaller.
+
 ## 2. The load
 
 The script starts 20 sources. Each source is three `telemetrygen` containers, one for logs, one for metrics and one for traces, and all three use the same `service.name`, `src-01` to `src-20`. The 60 containers send OTLP over gRPC to one OpenTelemetry Collector.
