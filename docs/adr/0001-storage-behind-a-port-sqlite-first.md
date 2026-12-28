@@ -1,6 +1,6 @@
 # Storage behind a port, SQLite first, Parquet for the long term
 
-Storage sits behind a port (hexagonal architecture) that speaks in append-only terms: append a batch, scan a time range with filters, list the stored days, and drop one day of one Signal. The telemetry domain chooses the days to drop (ADR 0011). The port never exposes SQL. The first adapter is SQLite through `rusqlite` (bundled), with one database file per signal per day, so retention deletes files instead of rows. The long-term adapter stores records in Parquet files, with a write-ahead log and compaction (ADR 0060, 0062, 0064). It is pure Rust and tighter on disk. SQLite stays the default engine until Parquet has proved itself on real traffic (ADR 0061).
+Storage sits behind a port (hexagonal architecture) that speaks in append-only terms: append a batch, scan a time range with filters, list the stored days, and drop one day of one Signal. The telemetry domain chooses the days to drop (ADR 0011). The port never exposes SQL. The first adapter is SQLite through `rusqlite` (bundled), with one database file per signal per day, so retention deletes files instead of rows. The long-term adapter stores records in Parquet files, with a write-ahead log and compaction (ADR 0060, 0062, 0064). It is tighter on disk than SQLite. It is written in Rust, except for the bundled C library of its zstd compression. SQLite stays the default engine until Parquet has proved itself on real traffic (ADR 0061).
 
 ## Considered Options
 
