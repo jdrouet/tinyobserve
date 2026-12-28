@@ -5,6 +5,8 @@
 set -euo pipefail
 unset CDPATH
 
+# The storage engine of all three signals (ADR 0067).
+ENGINE=${ENGINE:-sqlite}
 SIGNALS=(metrics logs traces)
 REUSE_SECONDS=21600
 # Logs and traces Retention in the load stack (ADR 0057).
@@ -62,12 +64,12 @@ retention_ok() { # CONFIG: logs and traces keep RETENTION_DAYS, metrics keep the
     only "$t" traces_retention_days "traces_retention_days=$RETENTION_DAYS" && ! grep -Eq '^["'\'']?metrics_retention_days["'\'']?=' <<<"$t"
 }
 
-parts() { # START: the partition files of a snapshot starting at START
+parts() { # START: the days of a snapshot starting at START, as SIGNAL/DATE
   local s k d
   for s in "${SIGNALS[@]}"; do
     for k in 0 1 2 3 4 5; do
       d=$(utc_day "$(($1 + k * 86400))") || return 1
-      echo "$s/$d.sqlite"
+      echo "$s/$d"
     done
   done
 }
@@ -83,14 +85,14 @@ number() { # TEXT KEY: the value of the single numeric KEY= line, in base 10
   [[ $value =~ ^[0-9]+$ ]] && echo $((10#$value))
 }
 
-# META is the marker, a line "---", then the partition files found in the snapshot volume.
+# META is the marker, a line "---", then the days found in the snapshot volume.
 # Returns 0 when fresh, 1 when stale, 2 when the inventory cannot be computed or compared.
 fresh() { # META COMMIT SIZE NOW RUN
   local meta=$1 commit=$2 size=$3 now=$4 run=$5 marker listing built start s per line required in_marker on_disk
   marker=$(printf '%s\n' "$meta" | sed '/^---$/,$d')
   listing=$(printf '%s\n' "$meta" | sed '1,/^---$/d')
   only "$marker" COMMIT= "COMMIT=$commit" && only "$marker" SIZE= "SIZE=$size" || return 1
-  only "$marker" DAYS= DAYS=6 || return 1
+  only "$marker" ENGINE= "ENGINE=$ENGINE" && only "$marker" DAYS= DAYS=6 || return 1
   built=$(number "$marker" BUILT) && start=$(number "$marker" START) || return 1
   ((built <= now && now - built < REUSE_SECONDS && start == $(snapshot_start "$built"))) || return 1
   outlives "$now" "$start" "$run" || return 1
@@ -107,19 +109,20 @@ fresh() { # META COMMIT SIZE NOW RUN
   done <<<"$required"
 }
 
-inventory() { # START: the partitions of 6 days of data, 7 dates unless START is a midnight
+inventory() { # START: the dates of 6 days of data, 7 dates unless START is a midnight
   local s o
   for s in "${SIGNALS[@]}"; do
-    for o in 0 86400 172800 259200 345600 432000 518399; do utc_day "$(($1 + o))"; done | sort -u | sed "s|^|$s/|; s|\$|.sqlite|"
+    for o in 0 86400 172800 259200 345600 432000 518399; do utc_day "$(($1 + o))"; done | sort -u | sed "s|^|$s/|"
   done
 }
 
-meta_of() { # BUILT START SIZE: a valid marker and the matching partition listing
+meta_of() { # BUILT START SIZE: a valid marker and the matching listing
   local s
   echo "COMMIT=abc"
   echo "BUILT=$1"
   echo "START=$2"
   echo "SIZE=$3"
+  echo "ENGINE=$ENGINE"
   echo "DAYS=6"
   for s in "${SIGNALS[@]}"; do echo "FILES $s $((6 * $(per_day "$3" "$s")))"; done
   inventory "$2" | sed 's/^/PART /'
@@ -150,9 +153,9 @@ run_suite() { # OUT
     if [ "$rc" != 0 ] || [ -z "$file" ]; then SUITE_FAILED=1; fi
     runs=$(jq -c --arg n "$name" --arg s "$scenario" --argjson f "$full" --arg file "$file" --argjson c "$rc" \
       '. + [{name: $n, scenario: $s, full_store: ($f == 1), file: (if $file == "" then null else $file end), exit_code: $c}]' <<<"$runs")
-    jq -n --argjson runs "$runs" --arg commit "$COMMIT" --arg size "$SIZE" --arg cpus "$TINYOBSERVE_CPUS" --arg mem "$TINYOBSERVE_MEMORY" \
+    jq -n --argjson runs "$runs" --arg commit "$COMMIT" --arg size "$SIZE" --arg engine "$ENGINE" --arg cpus "$TINYOBSERVE_CPUS" --arg mem "$TINYOBSERVE_MEMORY" \
       --arg model "$CPU_MODEL" --arg cores "$CORES" --arg dcpus "$DOCKER_CPUS" --arg dmem "$DOCKER_MEMORY" \
-      '{commit: $commit, size: $size, tinyobserve_cpus: $cpus, tinyobserve_memory: $mem, snapshot_days: 6,
+      '{commit: $commit, size: $size, engine: $engine, tinyobserve_cpus: $cpus, tinyobserve_memory: $mem, snapshot_days: 6,
         host: {cpu_model: (if $model == "" then null else $model end), cpus: ($cores | tonumber? // null)},
         docker: {cpus: ($dcpus | tonumber? // null), memory_bytes: ($dmem | tonumber? // null)}, runs: $runs}' >"$1/index.json.tmp"
     mv -- "$1/index.json.tmp" "$1/index.json"
@@ -186,14 +189,16 @@ check() {
   expect stale "two DAYS lines" "$(edit 's/^DAYS=6$/DAYS=6\nDAYS=6/' "$meta")" $((built + 60))
   expect stale "FILES metrics short by a day" "$(edit 's/^FILES metrics .*/FILES metrics 14400/' "$meta")" $((built + 60))
   d=$(utc_day "$start")
-  expect stale "PART traces missing" "$(grep -Fvx "PART traces/$d.sqlite" <<<"$meta")" $((built + 60))
-  expect stale "PART present, file absent" "$(grep -Fvx "traces/$d.sqlite" <<<"$meta")" $((built + 60))
+  expect stale "PART traces missing" "$(grep -Fvx "PART traces/$d" <<<"$meta")" $((built + 60))
+  expect stale "PART present, file absent" "$(grep -Fvx "traces/$d" <<<"$meta")" $((built + 60))
   d=$(utc_day "$((start + 518399))")
   [ "$d" != "$(utc_day "$((start + 432000))")" ] || { echo "check failed: fixture lacks a seventh date" >&2; failed=1; }
-  expect stale "seventh PART present, file absent" "$(grep -Fvx "traces/$d.sqlite" <<<"$meta")" $((built + 60))
-  expect stale "seventh file present, PART absent" "$(grep -Fvx "PART traces/$d.sqlite" <<<"$meta")" $((built + 60))
+  expect stale "seventh PART present, file absent" "$(grep -Fvx "traces/$d" <<<"$meta")" $((built + 60))
+  expect stale "seventh file present, PART absent" "$(grep -Fvx "PART traces/$d" <<<"$meta")" $((built + 60))
   expect stale "file on disk outside the inventory" "$meta
-traces/1999-01-01.sqlite" $((built + 60))
+traces/1999-01-01" $((built + 60))
+  expect stale "other engine" "$(edit 's/^ENGINE=.*/ENGINE=other/' "$meta")" $((built + 60))
+  expect stale "a marker without an engine" "$(grep -v '^ENGINE=' <<<"$meta")" $((built + 60))
   duration_ok 54000 || { echo "check failed: 54000 s duration rejected" >&2; failed=1; }
   ! duration_ok 54001 || { echo "check failed: 54001 s duration accepted" >&2; failed=1; }
   declare -F run_length retention_ok >/dev/null || { echo "check failed: run_length or retention_ok is missing" >&2; failed=1; }
@@ -249,8 +254,13 @@ traces/1999-01-01.sqlite" $((built + 60))
   equal "wiring, post_seconds" "$(post_seconds "$length")" 8800
   duration_ok "$length" || { echo "check failed: 700 s ingest duration rejected" >&2; failed=1; }
 
-  config=$(cat -- "$(dirname -- "$0")/../load/config.toml")
-  retention_ok "$config" || { echo "check failed: load/config.toml must keep logs and traces Retention at $RETENTION_DAYS days and leave metrics at the default (ADR 0057)" >&2; failed=1; }
+  for f in sqlite parquet; do
+    config=$(cat -- "$(dirname -- "$0")/../load/config.$f.toml")
+    retention_ok "$config" || { echo "check failed: load/config.$f.toml must keep logs and traces Retention at $RETENTION_DAYS days and leave metrics at the default (ADR 0057)" >&2; failed=1; }
+  done
+  for f in "${SIGNALS[@]}"; do
+    grep -qx "$f = \"parquet\"" <<<"$config" || { echo "check failed: load/config.parquet.toml does not set $f" >&2; failed=1; }
+  done
   good='[telemetry]
 logs_retention_days = 8
 traces_retention_days = 8'
@@ -282,7 +292,7 @@ metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a l
   declare -F run_suite >/dev/null || { echo "check failed: run_suite is missing" >&2; exit 1; }
   td=$(mktemp -d)
   want() { # RUNS: the index of the fixture globals below
-    jq -n -S -c --argjson r "$1" '{commit: "abc", size: "small", tinyobserve_cpus: "1.2", tinyobserve_memory: "4g", snapshot_days: 6,
+    jq -n -S -c --argjson r "$1" '{commit: "abc", size: "small", engine: "sqlite", tinyobserve_cpus: "1.2", tinyobserve_memory: "4g", snapshot_days: 6,
       host: {cpu_model: "Test \"CPU\"", cpus: 8}, docker: {cpus: 4, memory_bytes: 1000}, runs: $r}'
   }
   wruns() { # "FILE CODE" for each run in order, FILE - for null
@@ -350,7 +360,7 @@ metrics_retention_days_x = 1" || { echo "check failed: retention_ok rejected a l
   printf '%s\n' '{"endpoints":{"logs.ingest":{"latency_ms":"unknown","throughput_per_second":"fast"},"metrics.ingest":{"latency_ms":null,"throughput_per_second":1}},"ingest":{"highest_sustained_rate":8}}' >"$ct/cand/ingest-full.json"
   printf '%s\n' '{"endpoints":{"traces.lookup":{"latency_ms":{"p50":100,"p95":200},"throughput_per_second":0.5},"load":{},"traces.search":"broken"},"ingest":"none"}' >"$ct/cand/query-full.json"
   printf '%s\n' '{"endpoints":[],"ingest":null}' >"$ct/cand/query-empty.json"
-  printf '%s\n' '{"commit":"d","size":"day","tinyobserve_cpus":"1.2","tinyobserve_memory":"2g","snapshot_days":null,"host":"x","docker":{"cpus":4,"memory_bytes":1},"runs":[]}' >"$ct/other/index.json"
+  printf '%s\n' '{"commit":"d","size":"day","tinyobserve_cpus":"1.2","tinyobserve_memory":"2g","engine":"parquet","snapshot_days":null,"host":"x","docker":{"cpus":4,"memory_bytes":1},"runs":[]}' >"$ct/other/index.json"
 
   run_compare "$ct/base" "$ct/cand"
   equal "compare, exit" "$crc" 0
@@ -398,11 +408,12 @@ endpoint metric base candidate change
 == query-empty (base exit -, candidate exit 0) ==
 endpoint metric base candidate change'
   run_compare "$ct/base" "$ct/other"
-  equal "compare, other caps, days and host" "$(sed -n 1,6p <<<"$cout")" 'warning: not comparable: size "small" vs "day"
+  equal "compare, other caps, days and host" "$(sed -n 1,7p <<<"$cout")" 'warning: not comparable: size "small" vs "day"
 warning: not comparable: tinyobserve_memory "4g" vs "2g"
 warning: not comparable: snapshot_days 6 vs null
 warning: not comparable: host.cpu_model "M" vs null
 warning: not comparable: host.cpus 8 vs null
+warning: not comparable: engine "sqlite" vs "parquet"
 base b, candidate d'
   equal "compare, other, exit" "$crc" 0
   run_compare "$ct/base" "$ct/base"
@@ -466,6 +477,7 @@ usage() {
   echo "       scripts/load-stack.sh suite OUT" >&2
   echo "       scripts/load-stack.sh compare BASE CANDIDATE" >&2
   echo "       scripts/load-stack.sh check" >&2
+  echo "ENGINE is sqlite (default) or parquet" >&2
   exit 2
 }
 
@@ -519,12 +531,14 @@ compare() { # BASE CANDIDATE
     def summary($x; $r): if ($r.file | type) == "string" then $x.summaries[$r.file] else {} end | obj;
     def code: if type == "number" then (. + 0 | if . == 0 then 0 else . end | tostring) else "-" end;
     def meta($i): [["size", $i.size], ["tinyobserve_cpus", $i.tinyobserve_cpus], ["tinyobserve_memory", $i.tinyobserve_memory],
-      ["snapshot_days", $i.snapshot_days], ["host.cpu_model", ($i.host | obj | .cpu_model)], ["host.cpus", ($i.host | obj | .cpus)]];
+      ["snapshot_days", $i.snapshot_days], ["host.cpu_model", ($i.host | obj | .cpu_model)], ["host.cpus", ($i.host | obj | .cpus)],
+      # An index from before the engine setting is a SQLite one.
+      ["engine", ($i.engine // "sqlite")]];
     def commit: if type == "string" then . else "-" end;
     def lat($e; $k): $e | obj | .latency_ms | obj | .[$k] | num;
     def thr($e): $e | obj | .throughput_per_second | num;
     input as $b | input as $c
-    | (range(0; 6) as $i | meta($b.index)[$i] as $x | meta($c.index)[$i] as $y | select($x[1] != $y[1])
+    | (range(0; 7) as $i | meta($b.index)[$i] as $x | meta($c.index)[$i] as $y | select($x[1] != $y[1])
         | "warning: not comparable: \($x[0]) \($x[1] | tojson) vs \($y[1] | tojson)"),
       "base \($b.index.commit | commit), candidate \($c.index.commit | commit)",
       ((([$b.index.runs[].name] + [$c.index.runs[].name]) | dedupe[]) as $n
@@ -567,7 +581,9 @@ suite() { # OUT
   exit "$SUITE_FAILED"
 }
 
+case "$ENGINE" in sqlite | parquet) ;; *) usage ;; esac
 if [ "$#" -eq 1 ] && [ "$1" = check ]; then
+  ENGINE=sqlite
   check
   exit 0
 fi
@@ -601,13 +617,13 @@ NOW=$(date +%s)
 START=$((NOW - 86400))
 LOAD_USER="$(id -u):$(id -g)"
 SNAPSHOT_DAYS=0
-export SCENARIO="$1" OUT START LOAD_USER SNAPSHOT_DAYS
+export SCENARIO="$1" OUT START LOAD_USER SNAPSHOT_DAYS ENGINE
 compose() { docker compose -f load/compose.yaml "$@"; }
-# The marker, a line "---", then the partition files found in the snapshot volume.
+# The marker, a line "---", then the days found in the snapshot volume.
 read_meta() {
   compose run --build --rm -T snapshot sh -ec 'if [ -e /snapshot/meta ]; then cat /snapshot/meta; fi
 echo ---
-if [ -d /snapshot/store ]; then find /snapshot/store -mindepth 2 -maxdepth 2 -name "*.sqlite" -exec sh -c "for f; do echo \${f#/snapshot/store/}; done" sh {} +; fi'
+if [ -d /snapshot/store ]; then sh /load-snapshot.sh days /snapshot/store; fi'
 }
 docker volume create "$VOLUME" >/dev/null
 trap 'compose down -v >/dev/null 2>&1 || true' EXIT
@@ -656,17 +672,17 @@ compose run --build --rm k6 || status=$?
 
 if [ "$FULL" = 1 ]; then
   expected=$(printf '%s\n' "$meta" | sed -n 's/^PART //p')
-  present=$(compose run --rm -T snapshot sh -c 'find /var/lib/tinyobserve -mindepth 2 -maxdepth 2 -name "*.sqlite" -exec sh -c "for f; do echo \${f#/var/lib/tinyobserve/}; done" sh {} +')
+  present=$(compose run --rm -T snapshot sh /load-snapshot.sh days /var/lib/tinyobserve)
   rc=0
   missing=$(printf '%s\n' "$expected" | grep -Fxv -f <(printf '%s\n' "$present")) || rc=$?
   [ "$rc" -le 1 ] || {
-    echo "the day file comparison failed" >&2
+    echo "the day comparison failed" >&2
     exit 1
   }
   if [ -n "$missing" ]; then
-    echo "day files deleted during the run: $(echo "$missing" | tr '\n' ' ')" >&2
+    echo "days deleted during the run: $(echo "$missing" | tr '\n' ' ')" >&2
     exit 1
   fi
-  echo "snapshot day files kept: $(printf '%s\n' "$expected" | wc -l)"
+  echo "snapshot days kept: $(printf '%s\n' "$expected" | wc -l)"
 fi
 exit "$status"

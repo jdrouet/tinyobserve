@@ -1,5 +1,7 @@
 # The load stack keeps logs and traces for 8 days
 
+Amended by ADR 0067: `load/config.toml` is now one file per engine, `load/config.sqlite.toml` and `load/config.parquet.toml`, with the same Retention.
+
 Issue #685. ADR 0055 places the snapshot so that Retention (7 days) keeps its oldest day until the next UTC midnight, and ADR 0056 refuses an ingest or mixed build in the last hours of the UTC day. With 7 days, a full-store run cannot start at any time of day.
 
 ## Decision

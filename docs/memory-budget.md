@@ -79,7 +79,7 @@ After the load and the drain, the script runs the three API queries below for th
 - `POST /api/traces/search` with `service` and `limit` 1.
 - `POST /api/metrics/query` for the metric `gen`, filtered on `service.name`.
 
-Then the helper opens every day file of each signal in read-only mode and counts distinct stored identities, summed over all day files:
+With the default SQLite engine, the helper then opens every day file of each signal in read-only mode and counts distinct stored identities, summed over all day files:
 
 - Logs: distinct `time`, `body` and `resource_attributes`.
 - Metric points: distinct Series and time, for Series named `gen`.
@@ -98,7 +98,17 @@ Delivery is at least once, because the collector retries. [ADR 0016](adr/0016-a-
 
 The summary prints a `WARNING` line when `send_failed` is above 0, when `tinyobserve.ingest.refused` is above 0, or when `tinyobserve.ingest.set_aside` is above 0. None of these is a failure by itself, and none is ignored.
 
-The test has a limit. It counts records in the day files that the API reads, and it checks the API with queries for one source. It does not read every record back through the API. The API has no count, and the generators give no identity for each record.
+### With the Parquet engine
+
+The helper cannot read the WAL files of the Parquet engine, so with `ENGINE=parquet` the script counts the records through the query API, before it stops tinyobserve and after it read the memory:
+
+- Logs: `total` of `POST /api/logs/counts`. A partial count stops the script.
+- Metric points: no aggregation counts points, so the script divides the `sum` of each step by its `avg` and adds up the results. It queries one source at a time, because one query matches at most 10,000 Series. The number of Series is `series` of `POST /api/metrics/tags`.
+- Spans: the script reads every page of `POST /api/traces/search` and adds up `span_count` over the distinct traces.
+
+These counts cannot tell a duplicate from a distinct record, so the summary shows `-` for the duplicates. A stored count above the confirmed count means that there are duplicates, and the summary says so.
+
+The test has a limit. With SQLite, it counts records in the day files that the API reads, and it checks the API with queries for one source. It does not read every record back through the API. The generators give no identity for each record.
 
 ## 5. How this differs from the real VM
 
@@ -117,6 +127,7 @@ You need Docker, `openssl`, and network access to pull the images (`telemetrygen
 ```sh
 scripts/memory-proof.sh        # one hour
 scripts/memory-proof.sh 180    # short dry run, 3 minutes of load
+ENGINE=parquet scripts/memory-proof.sh   # one hour with the Parquet engine
 ```
 
 The script writes to `target/memory-proof/<run>/`:
