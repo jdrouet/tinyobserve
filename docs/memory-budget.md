@@ -33,6 +33,35 @@ A run on a cgroupfs host has `cpu.max` `12500 100000` (0.125 CPU). A run on a sy
 
 The peak (150.1 MiB) is above the largest 10 second sample of `memory.current` (114.3 MiB), so it was reached between two samples.
 
+### Parquet engine
+
+The same one-hour run with `ENGINE=parquet`, at commit `7562a84`. Both verdicts passed. The two runs have different commits and dates, so the tables are not a strict comparison of the engines.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-28 |
+| Commit | `7562a843e521a87743fa2e1ef7712b9c4b79604f` |
+| Host and Docker runtime | Linux x86_64 (Debian GNU/Linux 13), 8 CPUs, 16 GB, Docker Engine 29.10.2, kernel 6.12.121+deb13-amd64, cgroup v2 (systemd driver) |
+| `cpu.max` | `13000 100000` (0.13 CPU, systemd driver) |
+| Duration | 3600 s of load (3617 s wall time, staggered start), plus drain and a 70 s flush wait |
+| `memory.peak` | 88.4 MiB (budget 200 MiB), `oom_kill` 0 |
+| Max anon | 63.5 MiB |
+| Max file (page cache) | 19.1 MiB in the 10 s samples |
+| `docker stats` memory, max | 63.7 MiB (collector: 105.6 MiB, outside the limit) |
+| Average CPU cores | 0.0112 of the 0.13 allowed, peak 13.6% in `docker stats` |
+| Throttled periods | 463 of 27906 (1.66%), 45.4 s throttled in the hour |
+| Achieved rates (logs/s, points/s, spans/s) | 100.0, 166.7, 50.0 |
+| Logs: sent, stored, `send_failed` | 360037, 360037, 0 |
+| Metric points: sent, stored, `send_failed` | 600020, 600020, 0 |
+| Spans: sent, stored, `send_failed` | 180040, 180040, 0 |
+| Series named `gen` | 10032 |
+| Volume footprint (`du`) and `tinyobserve.storage.size` | 15580 KiB (about 15.2 MiB); logs 3.3 MB, metrics 6.5 MB, traces 6.1 MB |
+| Self-metrics: refused, set aside | all 0 |
+| Memory verdict | PASS, clean stop with exit code 0 and `OOMKilled` false |
+| Data verdict | PASS |
+
+The Parquet engine keeps its newest records in memory, so its anon is higher than that of SQLite. The page cache is lower because the files are smaller.
+
 ## 2. The load
 
 The script starts 20 sources. Each source is three `telemetrygen` containers, one for logs, one for metrics and one for traces, and all three use the same `service.name`, `src-01` to `src-20`. The 60 containers send OTLP over gRPC to one OpenTelemetry Collector.
@@ -79,7 +108,7 @@ After the load and the drain, the script runs the three API queries below for th
 - `POST /api/traces/search` with `service` and `limit` 1.
 - `POST /api/metrics/query` for the metric `gen`, filtered on `service.name`.
 
-Then the helper opens every day file of each signal in read-only mode and counts distinct stored identities, summed over all day files:
+With the default SQLite engine, the helper then opens every day file of each signal in read-only mode and counts distinct stored identities, summed over all day files:
 
 - Logs: distinct `time`, `body` and `resource_attributes`.
 - Metric points: distinct Series and time, for Series named `gen`.
@@ -98,7 +127,17 @@ Delivery is at least once, because the collector retries. [ADR 0016](adr/0016-a-
 
 The summary prints a `WARNING` line when `send_failed` is above 0, when `tinyobserve.ingest.refused` is above 0, or when `tinyobserve.ingest.set_aside` is above 0. None of these is a failure by itself, and none is ignored.
 
-The test has a limit. It counts records in the day files that the API reads, and it checks the API with queries for one source. It does not read every record back through the API. The API has no count, and the generators give no identity for each record.
+### With the Parquet engine
+
+The helper cannot read the WAL files of the Parquet engine, so with `ENGINE=parquet` the script counts the records through the query API, before it stops tinyobserve and after it read the memory:
+
+- Logs: `total` of `POST /api/logs/counts`. A partial count stops the script.
+- Metric points: no aggregation counts points, so the script divides the `sum` of each step by its `avg` and adds up the results. It queries one source at a time, because one query matches at most 10,000 Series. The number of Series is `series` of `POST /api/metrics/tags`.
+- Spans: the script reads every page of `POST /api/traces/search` and adds up `span_count` over the distinct traces.
+
+These counts cannot tell a duplicate from a distinct record, so the summary shows `-` for the duplicates. A stored count above the confirmed count means that there are duplicates, and the summary says so.
+
+The test has a limit. With SQLite, it counts records in the day files that the API reads, and it checks the API with queries for one source. It does not read every record back through the API. The generators give no identity for each record.
 
 ## 5. How this differs from the real VM
 
@@ -117,6 +156,7 @@ You need Docker, `openssl`, and network access to pull the images (`telemetrygen
 ```sh
 scripts/memory-proof.sh        # one hour
 scripts/memory-proof.sh 180    # short dry run, 3 minutes of load
+ENGINE=parquet scripts/memory-proof.sh   # one hour with the Parquet engine
 ```
 
 The script writes to `target/memory-proof/<run>/`:

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Proof that tinyobserve runs inside 1 GB of memory and 0.125 CPU. Usage: scripts/memory-proof.sh [seconds]
+# ENGINE=parquet runs it with the Parquet engine for all three signals.
 set -euo pipefail
 
 TELEMETRYGEN=ghcr.io/open-telemetry/opentelemetry-collector-contrib/telemetrygen:v0.166.0
@@ -17,6 +18,8 @@ DRAIN_TIMEOUT=600
 FLUSH_WAIT=70
 
 DURATION="${1:-3600}"
+ENGINE="${ENGINE:-sqlite}"
+case "$ENGINE" in sqlite | parquet) ;; *) echo "ENGINE is sqlite or parquet, got $ENGINE" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 
 RUN="mp-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -55,6 +58,7 @@ write_config() {
   INGEST="$(openssl rand -hex 32)"
   API="$(openssl rand -hex 32)"
   sed -e "s/replace-with-ingest-token/$INGEST/" -e "s/replace-with-api-token/$API/" \
+    -e "s/^data_dir = .*/&\nlogs = \"$ENGINE\"\nmetrics = \"$ENGINE\"\ntraces = \"$ENGINE\"/" \
     deploy/config.container.toml > "$TMP/config.toml"
   chmod 0644 "$TMP/config.toml"
 }
@@ -181,6 +185,7 @@ write_run_info() {
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "commit: $(git rev-parse HEAD)"
     echo "duration_seconds: $DURATION"
+    echo "engine: $ENGINE"
     echo "cgroup: $CGROUP"
     docker version
     docker info --format 'OperatingSystem: {{.OperatingSystem}}
@@ -403,8 +408,44 @@ stop_tinyobserve() {
   STOP_OOM="$(docker inspect -f '{{.State.OOMKilled}}' "$TINY")"
 }
 
+# Same lines as count_sqlite, one per signal, from the query API. A count cannot tell a duplicate, so
+# raw and distinct are the same number.
+count_api() {
+  local logs series points=0 spans n=1 count
+  logs="$(api_post /api/logs/counts "{$(range_json)}" |
+    docker exec -i "$HELPER" jq 'if .partial then error("partial log count") else .total end')"
+  series="$(api_post /api/metrics/tags "{\"name\": \"gen\", $(range_json)}" | docker exec -i "$HELPER" jq .series)"
+  # No aggregation counts points, so each step gives its sum divided by its mean. One query per
+  # source, because all of them together pass the limit of 10,000 Series.
+  while [ "$n" -le "$SOURCES" ]; do
+    count="$({ gen_steps sum "$n"; gen_steps avg "$n"; } | docker exec -i "$HELPER" jq -s '
+      transpose | map(select(.[0] != null) | if .[1] == 0 then error("a step has a mean of 0") else .[0] / .[1] | round end) | add')"
+    points=$((points + count))
+    n=$((n + 1))
+  done
+  spans="$(docker exec "$HELPER" sh -c '
+    set -eu
+    cursor=null
+    while :; do
+      curl -fsS --retry 5 -X POST http://mp-tinyobserve:8080/api/traces/search -H "Authorization: Bearer $1" \
+        -H "Content-Type: application/json" -d "{$2, \"limit\": 100, \"cursor\": $cursor}" >/tmp/page
+      jq -r ".traces[] | \"\(.trace_id) \(.span_count)\"" /tmp/page >>/tmp/traces
+      cursor=$(jq -c .next_cursor /tmp/page)
+      [ "$cursor" != null ] || break
+    done
+    sort -u /tmp/traces | awk "{s += \$2} END {printf \"%.0f\", s}"' sh "$API" "$(range_json)")"
+  STORED="logs all $logs $logs 0
+metrics all $points $points $series
+traces all $spans $spans 0"
+}
+
+gen_steps() { # AGGREGATION SOURCE: its value for each UTC day
+  api_post /api/metrics/query "{\"name\": \"gen\", $(range_json), \"step_nanos\": \"86400000000000\", \"aggregation\": \"$1\", \"attributes\": {\"service.name\": \"$(printf 'src-%02d' "$2")\"}}" |
+    docker exec -i "$HELPER" jq -c '.groups[0].values'
+}
+
 # Prints "signal file raw distinct series" per day file. Distinct is by stored identity.
-count_stored() {
+count_sqlite() {
   STORED="$(docker exec "$HELPER" sh -c '
     for f in /data/logs/*.sqlite; do
       [ -e "$f" ] || continue
@@ -418,6 +459,9 @@ count_stored() {
       [ -e "$f" ] || continue
       echo "metrics $(basename "$f") $(sqlite3 -readonly -separator " " "$f" "select (select count(*) from points p join series s on s.id = p.series where s.name = '"'"'gen'"'"'), (select count(*) from (select distinct p.series, p.time from points p join series s on s.id = p.series where s.name = '"'"'gen'"'"')), (select count(*) from series where name = '"'"'gen'"'"')")"
     done')"
+}
+
+disk_use() {
   DU_KB="$(docker exec "$HELPER" du -sk /data | awk '{print $1}')"
 }
 
@@ -492,11 +536,13 @@ mib() {
 }
 
 signal_row() {
-  local raw distinct
+  local raw distinct duplicates
   raw="$(stored_sum "$1" 3)"
   distinct="$(stored_sum "$1" 4)"
+  duplicates=$((raw - distinct))
+  [ "$ENGINE" = sqlite ] || duplicates="-"
   printf '%-8s expected(sent) %-9s stored distinct %-9s raw %-9s duplicates %-7s send_failed %s\n' \
-    "$1" "$2" "$distinct" "$raw" "$((raw - distinct))" "$3"
+    "$1" "$2" "$distinct" "$raw" "$duplicates" "$3"
   [ "$raw" -le "$2" ] || echo "  note: $1 stored raw rows exceed collector sent, duplicates present"
 }
 
@@ -589,8 +635,11 @@ main() {
   collect_self_metrics
   api_smoke
   final_cgroup
+  # The API counts are read after the memory, so that they do not weigh on it.
+  [ "$ENGINE" = sqlite ] || count_api
   stop_tinyobserve
-  count_stored
+  [ "$ENGINE" = parquet ] || count_sqlite
+  disk_use
   verdicts
   summary | tee "$OUT/summary.txt"
   [ "$MEMORY_OK" = 1 ] && [ "$DATA_OK" = 1 ]

@@ -3,7 +3,17 @@
 # Runs in the snapshot service of load/compose.yaml; scripts/load-stack.sh validates the marker.
 set -eu
 
-: "${SNAPSHOT_START:?}" "${SNAPSHOT_BUILT:?}" "${COMMIT:?}" "${SIZE:?}"
+# "days DIR" lists the days of a store as SIGNAL/DATE, whatever files hold them.
+days() {
+  (cd "$1" && find . -mindepth 2 -maxdepth 2 \( -name '*.sqlite' -o -name '*.parquet' -o -name '*.wal' \)) |
+    sed -n 's|^\./\([a-z]*/[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]\)\..*|\1|p' | sort -u
+}
+if [ "${1:-}" = days ]; then
+  days "$2"
+  exit
+fi
+
+: "${SNAPSHOT_START:?}" "${SNAPSHOT_BUILT:?}" "${COMMIT:?}" "${SIZE:?}" "${ENGINE:?}"
 SIGNALS="metrics logs traces"
 began=$(date +%s)
 
@@ -21,8 +31,13 @@ while [ "$k" -lt 6 ]; do
 done
 
 for s in $SIGNALS; do
-  tinyobserve-storage-bench --store "$s" --scenario ingest --data /tmp/all --db "/snapshot/db-$s" \
-    --commit "$COMMIT" --runs 1 >/dev/null &
+  (
+    tinyobserve-storage-bench --store "$s" --engine "$ENGINE" --scenario ingest --data /tmp/all \
+      --db "/snapshot/db-$s" --commit "$COMMIT" --runs 1 >/dev/null
+    # tinyobserve compacts past days on its first tick, which would fall inside the measured run.
+    [ "$ENGINE" = sqlite ] || tinyobserve-storage-bench --store "$s" --engine "$ENGINE" --scenario compact \
+      --data /tmp/all --db "/snapshot/db-$s/run-1" --commit "$COMMIT" >/dev/null
+  ) &
   set -- "$@" $!
 done
 for pid; do wait "$pid"; done
@@ -38,9 +53,10 @@ done
   echo "BUILT=$SNAPSHOT_BUILT"
   echo "START=$SNAPSHOT_START"
   echo "SIZE=$SIZE"
+  echo "ENGINE=$ENGINE"
   echo "DAYS=6"
   for s in $SIGNALS; do echo "FILES $s $(find "/tmp/all/$s" -name '*.pb' | wc -l)"; done
-  (cd /snapshot/store && for f in */*.sqlite; do echo "PART $f"; done)
+  days /snapshot/store | sed 's/^/PART /'
 } >/snapshot/meta.tmp
 mv /snapshot/meta.tmp /snapshot/meta
 

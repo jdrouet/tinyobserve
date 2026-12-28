@@ -11,7 +11,7 @@ services:
     mem_limit: ${TINYOBSERVE_MEMORY:-4g}
     memswap_limit: ${TINYOBSERVE_MEMORY:-4g}
     volumes:
-      - ./config.toml:/etc/tinyobserve/config.toml:ro
+      - ./config.${ENGINE:-sqlite}.toml:/etc/tinyobserve/config.toml:ro
       - store:/var/lib/tinyobserve
 
   dataset:
@@ -36,6 +36,7 @@ services:
       SNAPSHOT_START: ${SNAPSHOT_START:-}
       SNAPSHOT_BUILT: ${SNAPSHOT_BUILT:-}
       COMMIT: ${COMMIT:-}
+      ENGINE: ${ENGINE:-sqlite}
     volumes:
       - ../scripts/load-snapshot.sh:/load-snapshot.sh:ro
       - snapshot:/snapshot

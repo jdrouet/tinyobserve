@@ -16,11 +16,12 @@ scripts/load-stack.sh suite OUT
 scripts/load-stack.sh compare BASE CANDIDATE
 ```
 
-The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Four more names apply:
+The settings of the table below pass through from the environment. `START`, the tokens and the URLs are set by the stack. Five more names apply:
 
 | Name | Default | Meaning |
 |---|---|---|
 | `SIZE` | `day` | Dataset size, `day` or `small` |
+| `ENGINE` | `sqlite` | Storage engine of logs, metrics and traces, `sqlite` or `parquet` (ADR 0054) |
 | `FULL_STORE` | unset | `1` runs the scenario on a store that holds 6 days |
 | `TINYOBSERVE_CPUS` | `1.2` | CPU cap for tinyobserve |
 | `TINYOBSERVE_MEMORY` | `4g` | Memory cap for tinyobserve, with no swap |
@@ -35,11 +36,11 @@ SIZE=small RAMP_START=1 RAMP_STEP=1 STEP_SECONDS=5 MAX_STEPS=4 scripts/load-stac
 
 `FULL_STORE=1 scripts/load-stack.sh ingest|query|mixed OUT` runs the scenario on a store that already holds 6 days, the days before the scenario's own day (ADR 0055, ADR 0056, ADR 0057). `SIZE` is `small` or `day`, and `date` converts a Unix time, either GNU (`-d @N`) or BSD (`-r N`). The run length is `MAX_STEPS * STEP_SECONDS` for ingest and `DURATION_SECONDS` for query and mixed. Each value is 1 to 9 digits, and an ingest value is at least 1. The length is at most 54000 s, because a run budgets 3 h of setup and build time plus its length, and a snapshot is reused for up to 6 h. Anything else exits 2, except an unusable `date`, which exits 1.
 
-- **Build.** The first run builds the snapshot into the volume `tinyobserve-load-snapshot`: 6 days of the dataset, each with its own start and seed, ingested through the storage adapter by uncapped benches, one per Signal.
-- **Reuse.** A later run reuses the snapshot when it is for the same commit and `SIZE`, less than 6 h old, and complete. Otherwise the run rebuilds. A snapshot placed by an earlier version of the script is rebuilt too.
+- **Build.** The first run builds the snapshot into the volume `tinyobserve-load-snapshot`: 6 days of the dataset, each with its own start and seed, ingested through the storage adapter by uncapped benches, one per Signal. With `ENGINE=parquet` the days are then compacted, as tinyobserve would do on its first tick, so that the compaction does not run during the measurement.
+- **Reuse.** A later run reuses the snapshot when it is for the same commit, `SIZE` and `ENGINE`, less than 6 h old, and complete. Otherwise the run rebuilds. A snapshot placed by an earlier version of the script is rebuilt too.
 - **Copy.** Each run copies the snapshot into an empty store, so the snapshot stays unchanged.
-- **Scenario's day.** The 6 days start 7 days before the build, rounded down to a whole minute, and end a day before it or earlier, so they end at or before `START` and never overlap the scenario's day. The load stack keeps logs and traces for 8 days (`load/config.toml`), so Retention keeps the oldest day file until at least a day after the build, past the end of any run that starts within 6 h of it. A run can start at any time of day, and no run is refused because of the UTC placement window.
-- **Exit 1.** The run exits 1 when a new snapshot is incomplete, took 6 h or more, or expires too soon, when its oldest day file would be deleted before the run ends, and when a snapshot day file is missing after the run.
+- **Scenario's day.** The 6 days start 7 days before the build, rounded down to a whole minute, and end a day before it or earlier, so they end at or before `START` and never overlap the scenario's day. The load stack keeps logs and traces for 8 days (`load/config.sqlite.toml` and `load/config.parquet.toml`), so Retention keeps the oldest day file until at least a day after the build, past the end of any run that starts within 6 h of it. A run can start at any time of day, and no run is refused because of the UTC placement window.
+- **Exit 1.** The run exits 1 when a new snapshot is incomplete, took 6 h or more, or expires too soon, when its oldest day file would be deleted before the run ends, and when a snapshot day is missing after the run.
 - **Drop it.** `docker volume rm tinyobserve-load-snapshot` removes the snapshot.
 
 Disk use is large. The build peaks at the store plus the dataset scratch. Each run holds a copy of the store, its own day dataset and the stored day, next to the snapshot. Docker's filesystem (`docker info -f '{{.DockerRootDir}}'`) must stay under tinyobserve's disk cap of 80%. Above it tinyobserve deletes old day files, so a missing day file can come from the disk cap as well as from Retention.
@@ -57,14 +58,14 @@ One measurement with `SIZE=day` at commit `83e12ca`, on an Apple M4 laptop with 
 | `query-full` | query | 6 days |
 | `mixed-full` | mixed | 6 days |
 
-`SIZE`, the CPU and memory caps and the scenario settings of the table above apply to every run. `FULL_STORE` is ignored, because each run sets it. The suite needs Docker and `jq`, and the full-store prerequisites of "Full store" apply. It deletes `OUT/index.json` once preflight has passed, so a failed preflight leaves an older index in place, and rewrites it after each run.
+`SIZE`, `ENGINE`, the CPU and memory caps and the scenario settings of the table above apply to every run. `FULL_STORE` is ignored, because each run sets it. The suite needs Docker and `jq`, and the full-store prerequisites of "Full store" apply. It deletes `OUT/index.json` once preflight has passed, so a failed preflight leaves an older index in place, and rewrites it after each run.
 
 Each run writes the JSON summary of "JSON summary" and the suite renames it to `OUT/<run>.json`, for example `OUT/ingest-full.json`. A failed scenario does not stop the later runs. The suite records the run's own exit code, and `file` is null when the run left no summary or one that is not a single JSON object. It does not read `passed`: a run with an unexpected response exits 99. A failed preflight (no `jq`, no Docker, no git checkout) and a failed write to `OUT` or its index stop the suite.
 
 `OUT/index.json` holds `host.cpus`, the logical CPUs of the machine, and `docker`, what Docker reports. On macOS that is the VM, and it is separate from the caps of tinyobserve:
 
 ```json
-{"commit": "<sha>", "size": "day", "tinyobserve_cpus": "1.2", "tinyobserve_memory": "4g", "snapshot_days": 6,
+{"commit": "<sha>", "size": "day", "engine": "sqlite", "tinyobserve_cpus": "1.2", "tinyobserve_memory": "4g", "snapshot_days": 6,
  "host": {"cpu_model": "Apple M4", "cpus": 10}, "docker": {"cpus": 10, "memory_bytes": 16757342208},
  "runs": [{"name": "ingest-empty", "scenario": "ingest", "full_store": false, "file": "ingest-empty.json", "exit_code": 0},
           {"name": "ingest-full", "scenario": "ingest", "full_store": true, "file": "ingest-full.json", "exit_code": 99},
