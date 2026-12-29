@@ -119,9 +119,11 @@
   function release(e) {
     if (!dragging || e.button) return;
     dragging = false;
+    // The browser can merge or skip the last move, and target the pressed element for a release outside the window.
+    shown = column(e);
     if (anchor !== shown && zoom()) return;
     anchor = null;
-    if (!area.contains(e.target)) shown = null;
+    if (!area.contains(document.elementFromPoint(e.clientX, e.clientY))) shown = null;
   }
   function zoom() {
     const search = zoomed(counts.sent, counts.range, anchor, shown);

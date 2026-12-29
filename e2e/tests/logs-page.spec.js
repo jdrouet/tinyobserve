@@ -2481,6 +2481,46 @@ test.describe("drag to zoom", () => {
     await zoomedTo(page, sent, first, ...BARS_4_TO_6);
   });
 
+  // A release at bar i of 31 that no move came before, as when the browser merges or skips the last one.
+  const releaseAt = async (page, i, y) => {
+    const box = await boxOf(page);
+    await chart(page).dispatchEvent("mouseup", { button: 0, clientX: box.x + ((i + 0.5) / 31) * box.width, clientY: y ?? box.y + 4 });
+  };
+
+  test("a release away from the last move zooms to the bar under the release", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+
+    await drag(page, 4, 5);
+    await releaseAt(page, 6);
+    await page.mouse.up();
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+  });
+
+  test("a release on the pressed bar after a move to another changes no range", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent } = await open(page);
+    const before = await state(page, sent);
+
+    await drag(page, 4, 6);
+    await releaseAt(page, 4);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+  });
+
+  test("a release outside the window on the pressed bar hides the tooltip", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent } = await open(page);
+    const before = await state(page, sent);
+
+    await point(page, 5, 31);
+    await page.mouse.down();
+    await releaseAt(page, 5, -10);
+    await showsNothing(page);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+  });
+
   test("Escape during a drag drops the selection, and the release does nothing", async ({ page }) => {
     await withSteps(page, distinct(31));
     const { sent, first } = await open(page);
