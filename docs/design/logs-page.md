@@ -962,7 +962,7 @@ Pointer:
 - A press of the main button starts a selection at the bar under the pointer. While the button is down, the moving end is the bar under the pointer.
 - Only the horizontal position counts, for the press and for each move: `floor((x - left) / width * n)`, limited to the first and last bar, with the bar area's box read at each event. So a drag above, below or beside the chart keeps working and stops at the chart's edge. The tooltip is a child of its column, so a press on it must also use the position. Otherwise the selection would start at the tooltip's bar and jump at the first move.
 - A release zooms when the selection has two bars or more. On one bar it is a click: no zoom, and the tooltip stays only when the pointer is over the chart or its tooltip.
-- `user-select: none` on `.bars` stops text selection. Do not use `preventDefault` on the press, because a click must still focus the chart.
+- `user-select: none` on `.bars` stops text selection. Do not use `preventDefault` on the press, because a click must still focus the chart. A press on the tooltip is the exception: it replaces the tooltip, so the page prevents the default and focuses the chart itself.
 - `cursor: crosshair` on the columns is the only hint that dragging works.
 - Touch does not select. A tap shows the tooltip.
 
@@ -1002,7 +1002,7 @@ Keyboard, with focus on the chart:
 | Escape, wherever focus is | Dropped, tooltip hidden. The release does nothing. Until then the pointer only shows tooltips, as in a hover | Dropped, tooltip hidden |
 | Arrows, Home, End, Enter, with or without Shift | Ignored by the chart | See the keyboard table |
 | Tab | Dropped, because the chart loses focus | Same |
-| Load older logs settles | Stays | Stays |
+| Load older logs settles, in success or failure | Stays. A failure does not move focus to "Try again" | Same |
 
 A press while the chart has no bars starts nothing, even if the counts arrive before the release.
 
