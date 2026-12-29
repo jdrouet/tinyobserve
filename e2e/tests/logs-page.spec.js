@@ -1526,7 +1526,7 @@ test("a failed detail chunk collapses the row, and the next click retries", asyn
 const strip = (page) => page.getByRole("region", { name: / · |^Counting…$|^Counts are not available\.$/ });
 const summarised = (page) => expect(strip(page)).toHaveAccessibleName(/ · /);
 // The bars have no role or text of their own, so they are reached through the strip: its last child holds one column
-// per bucket, and each column starts with its bar.
+// per Step, and each column starts with its bar.
 const bars = (region) =>
   region.evaluate((el) =>
     [...el.lastElementChild.children].map((column) => {
@@ -1910,9 +1910,10 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
     );
     await signIn(page, custom("2026-12-28T23:50", "2026-12-29T00:10"));
 
-    const placed = async (i, above, where, phone) => {
+    const placed = async (i, text, where, phone) => {
+      if (phone) await chart(page).evaluate((el) => el.scrollIntoView({ block: "center" }));
       await point(page, i, n);
-      await expect(chart(page)).toHaveText(/≥ 12,345 logs/);
+      await expect(chart(page)).toHaveText(text);
       const slider = await chart(page).boundingBox();
       const { tip, width, height, scroll } = await chart(page).evaluate((el, i) => {
         const root = document.documentElement;
@@ -1924,15 +1925,18 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
       expect(tip.top, label).toBeGreaterThanOrEqual(-0.5);
       expect(tip.right, label).toBeLessThanOrEqual(width + 0.5);
       expect(tip.bottom, label).toBeLessThanOrEqual(height + 0.5);
-      const over = tip.bottom <= slider.y + 0.5;
-      expect(over || (!above && tip.top >= slider.y + slider.height - 0.5), label).toBe(true);
+      expect(tip.bottom, label).toBeLessThanOrEqual(slider.y + 0.5);
       expect(scroll, label).toBeLessThanOrEqual(width);
       if (phone === "200%") near(tip.width, slider.width);
       if (phone === "100%") expect(tip.width, label).toBeLessThanOrEqual(0.66 * slider.width + 0.5);
     };
 
-    for (const [from, to, count, bars] of [
+    // The longest text: the 30 second bar that crosses midnight, on a partial reply.
+    const longest = /^12-28 23:59:30–12-29 00:00:00 · ≥ 12,345 logs/;
+    for (const [from, to, count, bars, text = /≥ 12,345 logs/] of [
       ["2026-12-28T23:50", "2026-12-29T00:10", 40, [0, 13, 14, 19, 25, 26, 39]],
+      ["2026-12-28T23:59:30", "2026-12-29T00:19:30", 40, [0], longest],
+      ["2026-12-28T23:40", "2026-12-29T00:00", 40, [39], longest],
       ["2026-12-29T14:00:00", "2026-12-29T14:00:01", 1, [0]],
       ["2026-12-29T14:00:00", "2026-12-29T14:00:03", 3, [0, 1, 2]],
     ]) {
@@ -1946,7 +1950,7 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
         await page.goto(custom(from, to));
         await expect(chart(page)).toHaveAttribute("aria-valuemax", String(n - 1));
         await page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
-        for (const i of bars) await placed(i, width === 1280, `${n} bars at ${width} px and ${size}`, width === 320 && size);
+        for (const i of bars) await placed(i, text, `${n} bars at ${width} px and ${size}`, width === 320 && size);
       }
     }
   });
@@ -1963,6 +1967,9 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
     await showsBar(page, 30, text);
     const tip = await chart(page).getByText(text, { exact: true }).boundingBox();
     expect(tip.y).toBeGreaterThanOrEqual(slider.y + slider.height - 0.5);
+    expect(tip.x).toBeGreaterThanOrEqual(-0.5);
+    expect(tip.x + tip.width).toBeLessThanOrEqual(320.5);
+    expect(tip.y + tip.height).toBeLessThanOrEqual(240.5);
   });
 
   test("leaving, Escape and losing focus each hide the tooltip", async ({ page }) => {
@@ -2143,6 +2150,52 @@ test("with no counts the chart is not a control", async ({ page }) => {
   await search(page).focus();
   await page.keyboard.press("Tab");
   await expect(page.getByText("Filters", { exact: true })).toBeFocused();
+});
+
+test("scrolling with the tooltip open keeps it in the window", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await withSteps(page, distinct(31));
+  await signIn(page, `/?${absolute()}`);
+  await expect(rowButton(page)).toBeVisible();
+  await expect(chart(page)).toBeVisible();
+  await search(page).focus();
+  await page.keyboard.press("Tab");
+  await expect(chart(page)).toBeFocused();
+  const placed = async () => {
+    const slider = await chart(page).boundingBox();
+    const tip = await chart(page).getByText(/ · /).boundingBox();
+    return {
+      inside: tip.x >= -0.5 && tip.y >= -0.5 && tip.x + tip.width <= 320.5 && tip.y + tip.height <= 640.5,
+      side: tip.y + tip.height <= slider.y + 0.5 ? "above" : tip.y >= slider.y + slider.height - 0.5 ? "below" : "over",
+    };
+  };
+  await expect.poll(placed).toEqual({ inside: true, side: "above" });
+  const start = await page.evaluate(() => window.scrollY);
+  await chart(page).evaluate((el) => el.scrollIntoView());
+  expect((await chart(page).boundingBox()).y).toBeLessThan(1);
+  await expect.poll(placed).toEqual({ inside: true, side: "below" });
+  await page.evaluate((y) => window.scrollTo(0, y), start);
+  await expect.poll(placed).toEqual({ inside: true, side: "above" });
+});
+
+test("the shell alert paints over the chart", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 240 });
+  await withSteps(page, distinct(31));
+  await page.route("**/api/session", (route) => (route.request().method() === "DELETE" ? route.abort() : route.continue()));
+  await signIn(page, `/?${absolute()}`);
+  await expect(rowButton(page)).toBeVisible();
+  await expect(chart(page)).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  const alert = page.getByRole("alert").filter({ hasText: "Can't sign out" });
+  await expect(alert).toBeVisible();
+  const over = await alert.boundingBox();
+  await chart(page).evaluate((el, y) => window.scrollBy(0, el.getBoundingClientRect().bottom - y), over.y + over.height);
+  const slider = await chart(page).boundingBox();
+  const x = Math.max(over.x, slider.x) + 5;
+  const y = Math.max(over.y, slider.y) + 5;
+  expect(x).toBeLessThan(Math.min(over.x + over.width, slider.x + slider.width));
+  expect(y).toBeLessThan(Math.min(over.y + over.height, slider.y + slider.height));
+  expect(await alert.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y])).toBe(true);
 });
 
 // The expected values come from the Step list of ADR 0039, against the real server.

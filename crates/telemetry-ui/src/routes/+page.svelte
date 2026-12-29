@@ -88,6 +88,13 @@
     return `${barSpan(...counts.range, i)} · ${b ? `${word(b[0], "log")} · ${word(b[1], "error")}` : "not counted"}`;
   };
   const hide = () => (shown = null);
+  let tip;
+  // A detached tooltip is harmless to measure, so nothing clears `tip`.
+  const place = () => {
+    if (!tip) return;
+    tip.classList.remove("below");
+    tip.classList.toggle("below", tip.getBoundingClientRect().top < 0);
+  };
   const move = (i) => (at = shown = Math.max(0, Math.min(last, i)));
   function key(e) {
     const here = shown ?? at ?? last;
@@ -292,7 +299,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && hide()} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && hide()} onscroll={place} onresize={place} />
 
 <svelte:head><title>Logs · tinyobserve</title></svelte:head>
 
@@ -334,7 +341,7 @@
       {#each steps as b, i}<span class:on={shown === i} onmouseenter={() => (shown = i)} onmousedown={() => (shown = i)}
         ><i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{#if shown === i}<span
           class="tip {3 * i < steps.length ? "" : 3 * (i + 1) > 2 * steps.length ? "end" : "mid"}" aria-hidden="true"
-          {@attach (el) => el.classList.toggle("below", el.getBoundingClientRect().top < 0)}>{label(i)}</span>{/if}</span>{/each}
+          {@attach (el) => { tip = el; place(); }}>{label(i)}</span>{/if}</span>{/each}
     </div>
   </section>
 

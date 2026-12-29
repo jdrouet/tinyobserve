@@ -543,7 +543,7 @@ None blocking. Choices recorded for the PO to revisit:
 
 ## #471: the histogram strip
 
-A panel between the toolbar and the filters and rows shows one bar per time bucket with the count of matching logs, the error and fatal part stacked on top in the error colour. Its first line is a summary such as "2,199 logs · 37 errors". Pointing at a bar, or moving to it with the keyboard, shows its time span and counts in a tooltip: see Cursor and tooltip (#720). Dragging is not supported (#551). It reuses the #549 counts request and its lifecycle; this section adds only what the strip needs.
+A panel between the toolbar and the filters and rows shows one bar per Step with the count of matching logs, the error and fatal part stacked on top in the error colour. Its first line is a summary such as "2,199 logs · 37 errors". Pointing at a bar, or moving to it with the keyboard, shows its time span and counts in a tooltip: see Cursor and tooltip (#720). Dragging is not supported (#551). It reuses the #549 counts request and its lifecycle; this section adds only what the strip needs.
 
 Job: when something breaks, I want to see when matching logs and errors rose before I read a line, so I can find when the incident started.
 
@@ -749,7 +749,7 @@ With no bars ("Counting…", "Counts are not available."), nothing shows and Tab
 
 #### Budget
 
-The limits are 155 KiB for the first load and 305 KiB in total, which leaves 5,401 B and 5,810 B. #551 needs part of both. This story used 2,644 B of the first load and 2,654 B of the total.
+The limits are 155 KiB (158,720 B) for the first load and 305 KiB (312,320 B) in total. Before this story the bundle was 153,374 B and 306,565 B. This story used 2,750 B of the first load and 2,760 B of the total, which leaves 2,596 B and 2,995 B. #551 needs part of both.
 
 - No new token, no new shared component, no icon, no new live region, no position arithmetic in script.
 - Reused: `show` and `word` for the counts, `rowTime` for the times.
@@ -787,7 +787,7 @@ Horizontally, a class picks one of three alignments. For column `i` of `n`, coun
 - When the bar area is at most `10rem` wide (a 320 px screen at 200 % text), the tooltip takes the full width of the bar area for every column, and the three alignments do not apply. At two thirds, the longest text takes 8 lines and is taller than the room above or below a chart in the middle of a 640 px high window. The frame still marks the bar. A `rem` in a container query follows the root's computed font size, so the rule also applies when only the text is enlarged; a `rem` in a media query would not.
 - Room at 320 px: the bar area is about 278 px wide at 100 % text, so the tooltip is at most about 183 px and the normal text takes two lines. At 200 % text the area and the tooltip are about 238 px wide, about 204 px of it for text, and the longest text should take 4 to 6 lines. The longest part that cannot wrap, `23:59:30–`, needs about 120 px in a wide fallback font, so it fits. Lines break at spaces and after the en dash.
 - At 100 % text, a tooltip of one line at desktop width, or two lines at 320 px, does not reach the toolbar controls. At 200 % text on a phone it can cover the bottom of the toolbar while it shows.
-- If the document is scrolled so far that the tooltip's top would be above the window, it goes directly below the bar area instead (class `below`: `top: 100%; bottom: auto`). This is one check when the tooltip is inserted: its own `getBoundingClientRect().top < 0`.
+- If the document is scrolled so far that the tooltip's top would be above the window, it goes directly below the bar area instead (class `below`: `top: 100%; bottom: auto`). The check is its own `getBoundingClientRect().top < 0`, made when the tooltip is inserted and again on window scroll and resize while it shows.
 
 Placing it beside the bar was rejected: it would hide the neighbouring bars, and a range of 1 or 3 Steps leaves no room beside a bar that fills the strip or its middle third.
 

@@ -225,7 +225,7 @@ The spacing scale is a 4 px grid.
 | `--focus-width` | `2px` | Focus ring width |
 | `--focus-offset` | `2px` | Focus ring offset |
 | `--z-sticky` | `10` | Sticky column header inside a scrolling panel |
-| `--z-overlay` | `20` | Overlaid detail panel, shell alert, histogram bar area with its tooltip (#720); the skip link uses `calc(var(--z-overlay) + 1)` |
+| `--z-overlay` | `20` | Overlaid detail panel, histogram bar area with its tooltip (#720); the skip link and the shell alert use `calc(var(--z-overlay) + 1)` |
 | `--opacity-stale` | `0.6` | Previous results while a new request runs; a disabled control |
 
 Data pages use the full width of the work area: there is no maximum content width. Prose keeps `--measure`.
@@ -486,7 +486,7 @@ The histogram strip (#471) goes between the toolbar and `.panes`. It needs no fl
 `logs-page.md`, "#471: the histogram strip", has the full spec.
 
 - A full-width panel, a `<section>` named by its first line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the region's accessible name. Below it the bar area, `--histogram-h` tall.
-- Bars: one per time bucket, each in a full-height column. The columns touch, and a 1 px inline margin on each bar leaves 2 px between bars. Top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bucket sits on top in `--color-sev-error`.
+- Bars: one per Step, each in a full-height column. The columns touch, and a 1 px inline margin on each bar leaves 2 px between bars. Top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bar sits on top in `--color-sev-error`.
 - Heights are 16 classes, `h1` to `h16`, each `k * --histogram-h / 16`, rounded up so any non-zero count shows at least one step. The error part is a child of its bar and uses the same classes.
 - When the count stopped at the read budget, buckets it did not reach are full-height `--color-surface-strong` blocks, and the summary says the counts are minimums.
 - Cursor (#720): pointing at a column, tapping it or moving to it with the keyboard frames the column in 1 px `--color-text` and shows a tooltip, for example "12-29 02:10–02:46 · 412 logs · 3 errors". `logs-page.md`, "Cursor and tooltip (#720)", has the full spec.
