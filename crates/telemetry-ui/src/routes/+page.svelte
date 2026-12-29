@@ -13,6 +13,7 @@
     SEVERITY_VALUES,
     TZ,
     activeCount,
+    barSpan,
     between,
     check,
     encode,
@@ -78,7 +79,24 @@
         ? `${word(counts.histogram.total, "log")} · ${word(counts.histogram.errors, "error")} · ${counts.span}${counts.partial ? ". " + PARTIAL : ""}`
         : "Counting…",
   );
-  const max = $derived(Math.max(1, ...(counts?.histogram.steps ?? []).map((b) => b?.[0] ?? 0)));
+  let shown = $state(null);
+  let at = $state(null);
+  const steps = $derived(counts?.histogram.steps ?? []);
+  const last = $derived(steps.length - 1);
+  const label = (i) => {
+    const b = steps[i];
+    return `${barSpan(...counts.range, i)} · ${b ? `${word(b[0], "log")} · ${word(b[1], "error")}` : "not counted"}`;
+  };
+  const hide = () => (shown = null);
+  const move = (i) => (at = shown = Math.max(0, Math.min(last, i)));
+  function key(e) {
+    const here = shown ?? at ?? last;
+    const to = { ArrowLeft: here - 1, ArrowRight: here + 1, Home: 0, End: last }[e.key];
+    if (last < 0 || to === undefined || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    move(to);
+  }
+  const max = $derived(Math.max(1, ...steps.map((b) => b?.[0] ?? 0)));
   const height = (n = 0) => "h" + Math.ceil((16 * n) / max);
   const submit = (e) => e.currentTarget.form.requestSubmit();
   const stop = () => {
@@ -185,6 +203,7 @@
       status = "Searching…";
       counting?.abort();
       counts = null;
+      shown = at = null;
       countsFailed = false;
     }
     try {
@@ -225,6 +244,7 @@
         const s = rowTime(a).slice(0, -7);
         const d = s.length > 5;
         result.data.span = s + "–" + rowTime(b, d).slice(d ? 5 : 0, -7);
+        result.data.range = [a, b];
         counts = result.data;
         services = counts.services.top;
       }
@@ -272,6 +292,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => e.key === "Escape" && hide()} />
+
 <svelte:head><title>Logs · tinyobserve</title></svelte:head>
 
 <form
@@ -304,7 +326,16 @@
 
   <section class="panel strip" aria-labelledby="strip-summary">
     <p id="strip-summary">{summary}</p>
-    <div class="bars" aria-hidden="true">{#each counts?.histogram.steps ?? [] as b}<i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{/each}</div>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
+    <div class="bars" role={last < 0 ? undefined : "slider"} tabindex={last < 0 ? -1 : 0}
+      aria-label={last < 0 ? undefined : "Logs over time"} aria-valuemax={last < 0 ? undefined : last}
+      aria-valuenow={last < 0 ? undefined : (at ?? last)} aria-valuetext={last < 0 ? undefined : label(at ?? last)}
+      onfocus={() => last >= 0 && move(shown ?? at ?? last)} onblur={hide} onmouseleave={hide} onkeydown={key}>
+      {#each steps as b, i}<span class:on={shown === i} onmouseenter={() => (shown = i)} onmousedown={() => (shown = i)}
+        ><i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{#if shown === i}<span
+          class="tip {3 * i < steps.length ? "" : 3 * (i + 1) > 2 * steps.length ? "end" : "mid"}" aria-hidden="true"
+          {@attach (el) => el.classList.toggle("below", el.getBoundingClientRect().top < 0)}>{label(i)}</span>{/if}</span>{/each}
+    </div>
   </section>
 
   <div class="panes">
@@ -500,14 +531,76 @@
   }
 
   .bars {
+    position: relative;
+    z-index: var(--z-overlay);
     display: flex;
-    align-items: flex-end;
-    gap: 2px;
     height: var(--histogram-h);
+    container-type: inline-size;
   }
 
-  .bars > i {
+  .bars > span {
+    position: relative;
+    display: flex;
     flex: 1;
+    align-items: flex-end;
+  }
+
+  .on {
+    outline: var(--border-width) solid var(--color-text);
+    outline-offset: calc(-1 * var(--border-width));
+  }
+
+  .tip {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    width: max-content;
+    max-width: 66cqi;
+    padding: var(--space-1) var(--space-2);
+    border: var(--border-width) solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-panel);
+    box-shadow: var(--shadow-overlay);
+    font-size: var(--text-sm);
+    line-height: var(--leading-tight);
+  }
+
+  .end {
+    right: 0;
+    left: auto;
+  }
+
+  .mid {
+    left: 50%;
+    translate: -50%;
+  }
+
+  @container (max-width: 10rem) {
+    .bars > span {
+      position: static;
+    }
+
+    .tip {
+      inset-inline: 0;
+      width: auto;
+      max-width: none;
+      translate: none;
+    }
+  }
+
+  /* A pointer at rest must not take the tooltip from the keys. */
+  .bars:focus-visible .tip {
+    pointer-events: none;
+  }
+
+  .bars :global(.below) {
+    top: 100%;
+    bottom: auto;
+  }
+
+  .bars > span > i {
+    flex: 1;
+    margin-inline: 1px;
     overflow: hidden;
     background: var(--color-bar);
     border-radius: var(--radius-sm) var(--radius-sm) 0 0;

@@ -749,7 +749,7 @@ With no bars ("Counting…", "Counts are not available."), nothing shows and Tab
 
 #### Budget
 
-The limits are 155 KiB for the first load and 305 KiB in total, which leaves 5,401 B and 5,810 B. #551 needs part of both, so this story aims at under 1.5 KB of each. The PR states what it used.
+The limits are 155 KiB for the first load and 305 KiB in total, which leaves 5,401 B and 5,810 B. #551 needs part of both. This story used 2,644 B of the first load and 2,654 B of the total.
 
 - No new token, no new shared component, no icon, no new live region, no position arithmetic in script.
 - Reused: `show` and `word` for the counts, `rowTime` for the times.
@@ -784,7 +784,8 @@ Horizontally, a class picks one of three alignments. For column `i` of `n`, coun
 | `mid` | otherwise | Centred on the column (`left: 50%; translate: -50%`) |
 
 - Each alignment has at least two thirds of the bar area's width to use, so `max-width: 66cqi`, with `container-type: inline-size` on `.bars`, keeps the tooltip inside the strip at every width and for every number of bars, 1 included.
-- Room at 320 px: the bar area is about 278 px wide at 100 % text, so the tooltip is at most about 183 px and the normal text takes two lines. At 200 % text the area is about 238 px and the tooltip about 157 px, about 123 px of it for text. The longest part that cannot wrap, `23:59:30–`, needs about 120 px in a wide fallback font, so it fits. Lines break at spaces and after the en dash.
+- When the bar area is at most `10rem` wide (a 320 px screen at 200 % text), the tooltip takes the full width of the bar area for every column, and the three alignments do not apply. At two thirds, the longest text takes 8 lines and is taller than the room above or below a chart in the middle of a 640 px high window. The frame still marks the bar. A `rem` in a container query follows the root's computed font size, so the rule also applies when only the text is enlarged; a `rem` in a media query would not.
+- Room at 320 px: the bar area is about 278 px wide at 100 % text, so the tooltip is at most about 183 px and the normal text takes two lines. At 200 % text the area and the tooltip are about 238 px wide, about 204 px of it for text, and the longest text should take 4 to 6 lines. The longest part that cannot wrap, `23:59:30–`, needs about 120 px in a wide fallback font, so it fits. Lines break at spaces and after the en dash.
 - At 100 % text, a tooltip of one line at desktop width, or two lines at 320 px, does not reach the toolbar controls. At 200 % text on a phone it can cover the bottom of the toolbar while it shows.
 - If the document is scrolled so far that the tooltip's top would be above the window, it goes directly below the bar area instead (class `below`: `top: 100%; bottom: auto`). This is one check when the tooltip is inserted: its own `getBoundingClientRect().top < 0`.
 
@@ -834,7 +835,9 @@ The column gets a 1 px frame over its full 64 px height: `outline: var(--border-
 
 #### Pointer and touch
 
-- `mouseenter` on a column shows its tooltip. `mouseleave` on the bar area hides it. The tooltip belongs to its column, and nothing separates the two, so the pointer can move onto it and it stays (WCAG 1.4.13, hoverable). It stays until one of the events under Hiding (persistent).
+- `mouseenter` on a column shows its tooltip. `mouseleave` on the bar area hides it. The tooltip belongs to its column, and nothing separates the two, so the pointer can move onto it and it stays (WCAG 1.4.13, hoverable), though crossing another column on the way shows that column's tooltip. It stays until one of the events under Hiding (persistent).
+- A press on a column shows its tooltip, also after Escape hid it.
+- While the chart has keyboard focus (`:focus-visible`), the tooltip ignores the pointer (`pointer-events: none`), so a pointer at rest above the bars does not take the tooltip from the keys.
 - Touch: a tap sends the same mouse events, so it shows the tooltip of the tapped column. A tap elsewhere hides it. A scroll that starts on the chart sends no mouse events and shows nothing. Use mouse events, not pointer events: `pointerleave` fires when the finger lifts and would hide the tooltip at once.
 - A click changes nothing else. It gives the chart focus, as a click on any focusable element does, with no focus ring.
 - The chart is one 64 px tall target that selects by position, so the target size rule applies to the chart and not to a column.
@@ -848,7 +851,7 @@ Hiding, for both the frame and the tooltip:
 | The chart loses focus | Hidden |
 | A new search starts | Hidden at once, with the bars, and the keyboard position is forgotten |
 
-After Escape, the tooltip returns when the pointer enters another column or a key moves the position. When new bars appear under a pointer that did not move, the browser may show the tooltip of the new bar.
+After Escape, the tooltip returns when the pointer enters another column, on a press, or when a key moves the position. When new bars appear under a pointer that did not move, the browser may show the tooltip of the new bar.
 
 #### Keyboard
 
@@ -887,6 +890,7 @@ All reused. In `+page.svelte`:
 - `.on`: the frame above.
 - `.tip`: `position: absolute; bottom: 100%; left: 0; width: max-content; max-width: 66cqi; padding: var(--space-1) var(--space-2); border: var(--border-width) solid var(--color-border); border-radius: var(--radius); background: var(--color-panel); box-shadow: var(--shadow-overlay); font-size: var(--text-sm); line-height: var(--leading-tight)`. The text is `--color-text` on `--color-panel` (15.66 light, 13.45 dark).
 - `.end`: `right: 0; left: auto`. `.mid`: `left: 50%; translate: -50%`. `.below`: `top: 100%; bottom: auto`.
+- After `.end` and `.mid`, which have the same specificity: `@container (max-width: 10rem) { .bars > span { position: static; } .tip { inset-inline: 0; width: auto; max-width: none; translate: none; } }`. A static column makes `.bars` the tooltip's containing block. The rule does not set `top` or `bottom`, so `.below` still works.
 
 #### Affected surfaces
 
@@ -901,7 +905,7 @@ In `e2e/tests/logs-page.spec.js`. The chart is `page.getByRole("slider", { name:
 1. Pointer: over a full, a short and an empty bar, near the top of the column, the exact text shows. Between two bars a tooltip still shows. Moving off the chart hides it.
 2. Text: each row of the table above, from fixtures and Custom ranges, including the short last bar and the bars under one minute.
 3. Partial: a counted bar shows "≥ " on both numbers, an unreached one shows "not counted" and no 0.
-4. Placement: for the first, middle and last bar, at 1280 x 800 and at 320 x 640 with 100 % and 200 % text, the tooltip's box is inside the window and above the slider's box, and the page has no horizontal scroll. Also with a 1-second range (1 bar) and a 3-second range (3 bars), and at 320 px with the slider scrolled to the top of the window, where the tooltip is below it.
+4. Placement: for the first, middle and last bar, at 1280 x 800 and at 320 x 640 with 100 % and 200 % text, the tooltip's box is inside the window and above the slider's box, and the page has no horizontal scroll. Also with a 1-second range (1 bar) and a 3-second range (3 bars), and at 320 px with the slider scrolled to the top of the window, where the tooltip is below it. At 320 x 640 and 200 % text, use the longest text (`12-28 23:59:30–12-29 00:00:00 · ≥ 12,345 logs · ≥ 1,234 errors`) on the first, middle and last bar with the slider centred in the window: the tooltip's box is inside the window, does not overlap the slider's box, and is as wide as the slider.
 5. Escape with focus in Message contains hides a tooltip shown by the pointer. Escape on the chart hides it and keeps focus; the next arrow moves on from the same bar.
 6. New search: park the second counts request (`park.js`). The tooltip goes at once, the slider is gone while "Counting…" shows, and the slider returns with the counts.
 7. Keyboard: Tab from Search focuses the slider and shows the last bar; the next Tab leaves it. Left, Right, Home and End move and stop at the ends, and the page does not scroll. Alt+Left goes back.
@@ -917,7 +921,7 @@ At 1280 x 800 unless stated.
 
 1. Every point of the bar area, gaps and empty columns included, shows one frame and one tooltip, with no flicker while the pointer crosses the chart.
 2. The text matches the table for each case. The summary line is unchanged.
-3. The tooltip is above the bar area, covers no bar, and is fully inside the window for the first, middle and last bar, at 1280 px and 320 px, at 100 % and 200 % text. When there is no room above, it is below.
+3. The tooltip is above the bar area, covers no bar, and is fully inside the window for the first, middle and last bar, at 1280 px and 320 px, at 100 % and 200 % text, the longest text included. When there is no room above, it is below. At 320 px and 200 % text it is as wide as the bar area.
 4. The frame is visible on a full, short, empty, uncounted and red bar, in light and dark, and with forced colours.
 5. Leaving the chart, Escape, losing focus and a new search each hide both. The pointer can move onto the tooltip without hiding it.
 6. The chart is one Tab stop with a visible ring. The keys behave as in the table, and the page does not scroll on the four handled keys.

@@ -1525,10 +1525,12 @@ test("a failed detail chunk collapses the row, and the next click retries", asyn
 
 const strip = (page) => page.getByRole("region", { name: / · |^Counting…$|^Counts are not available\.$/ });
 const summarised = (page) => expect(strip(page)).toHaveAccessibleName(/ · /);
-// The bars have no role or text, so they are reached through the strip: its last child holds one bar per bucket.
+// The bars have no role or text of their own, so they are reached through the strip: its last child holds one column
+// per bucket, and each column starts with its bar.
 const bars = (region) =>
   region.evaluate((el) =>
-    [...el.lastElementChild.children].map((bar) => {
+    [...el.lastElementChild.children].map((column) => {
+      const bar = column.firstElementChild;
       const part = bar.firstElementChild;
       return {
         height: bar.getBoundingClientRect().height,
@@ -1582,11 +1584,17 @@ test("the strip applies the minimum severity and the service", async ({ page }) 
 test("the bars are hidden from the accessibility tree", async ({ page }) => {
   await signIn(page, `/?${absolute()}`);
   await summarised(page);
-  expect((await bars(strip(page))).length).toBeGreaterThan(0);
-  const lines = (await strip(page).ariaSnapshot()).trim().split("\n");
-  expect(await strip(page).evaluate((el) => el.lastElementChild.getAttribute("aria-hidden"))).toBe("true");
-  expect(lines).toHaveLength(2);
-  expect(lines[1]).toMatch(/^\s*- paragraph: .* logs · /);
+  const tree = async () => (await strip(page).ariaSnapshot()).trim().split("\n");
+  const hidden = async () => {
+    const lines = await tree();
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toMatch(/^\s*- paragraph: .* logs · /);
+    expect(lines[2].trim()).toBe('- slider "Logs over time"');
+  };
+  await hidden();
+  await chart(page).focus();
+  await expect(chart(page)).toHaveText(/ · /);
+  await hidden();
 });
 
 test("the strip draws 60 bars for the last hour and 31 for 31 days", async ({ page }) => {
@@ -1791,3 +1799,398 @@ for (const [width, height] of [[390, 844], [320, 640]]) {
     });
   }
 }
+
+const chart = (page) => page.getByRole("slider", { name: "Logs over time" });
+const filled = (n, at = {}) => Array.from({ length: n }, (_, i) => (i in at ? at[i] : [0, 0]));
+const distinct = (n) => Array.from({ length: n }, (_, i) => [i + 1, 1]);
+const custom = (from, to) => `/?range=custom&from=${from}&to=${to}`;
+// 31 one-hour Steps with a short last bar of 36 minutes.
+const R31 = custom("2026-12-27T20:10", "2026-12-29T02:46");
+const framed = (page) =>
+  chart(page).evaluate((el) => [...el.children].flatMap((column, i) => (getComputedStyle(column).outlineStyle === "solid" ? [i] : [])));
+const boxOf = async (page) => {
+  await chart(page).scrollIntoViewIfNeeded();
+  return chart(page).boundingBox();
+};
+// The mouse leaves first, so that a column under it from before is entered again.
+const point = async (page, i, n) => {
+  await page.mouse.move(0, 0);
+  const box = await boxOf(page);
+  await page.mouse.move(box.x + ((i + 0.5) / n) * box.width, box.y + 4);
+};
+const showsBar = async (page, i, text) => {
+  await expect(chart(page)).toHaveText(text);
+  await expect.poll(() => framed(page)).toEqual([i]);
+};
+const showsNothing = async (page) => {
+  await expect(chart(page)).toHaveText("");
+  await expect.poll(() => framed(page)).toEqual([]);
+};
+const prevented = (page, init) =>
+  chart(page).evaluate((el, init) => !el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })), init);
+
+test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-12-29T15:03:45Z")));
+
+  test("pointing anywhere in a column frames it and shows its span, logs and errors", async ({ page }) => {
+    await withSteps(page, filled(31, { 29: [1, 0], 30: [412, 3] }));
+    await signIn(page, R31);
+    const full = "12-29 02:10–02:46 · 412 logs · 3 errors";
+    for (const [i, text] of [
+      [30, full],
+      [29, "12-29 01:10–02:10 · 1 log · 0 errors"],
+      [28, "12-29 00:10–01:10 · 0 logs · 0 errors"],
+    ]) {
+      await point(page, i, 31);
+      await showsBar(page, i, text);
+    }
+
+    const box = await boxOf(page);
+    for (let i = 1; i < 31; i++) {
+      const edge = box.x + (i / 31) * box.width;
+      for (const [x, column] of [
+        [Math.floor(edge - 1), i - 1],
+        [Math.ceil(edge + 1), i],
+      ]) {
+        await page.mouse.move(0, 0);
+        await page.mouse.move(x, box.y + 4);
+        expect(await framed(page), `boundary ${i} at ${x}`).toEqual([column]);
+      }
+    }
+
+    await point(page, 30, 31);
+    const tip = await chart(page).getByText(full, { exact: true }).boundingBox();
+    await page.mouse.move(box.x + (30.5 / 31) * box.width, tip.y + tip.height / 2, { steps: 5 });
+    await showsBar(page, 30, full);
+    await page.mouse.move(0, 0);
+    await showsNothing(page);
+  });
+
+  test("each tooltip states its bar's span in the summary's format", async ({ page }) => {
+    const cases = [
+      ["2026-12-28T05:45", "2026-12-29T05:45", 48, 36, [412, 3], "12-28 23:45–12-29 00:15 · 412 logs · 3 errors"],
+      ["2026-12-27T23:00", "2026-12-29T12:00", 37, 24, [1, 1], "12-28 23:00–12-29 00:00 · 1 log · 1 error"],
+      ["2026-12-28T23:50", "2026-12-29T00:10", 40, 19, [12345, 1234], "12-28 23:59:30–12-29 00:00:00 · 12,345 logs · 1,234 errors"],
+      ["2026-11-28T15:03", "2026-12-29T15:03", 31, 30, [0, 0], "12-28 15:03–12-29 15:03 · 0 logs · 0 errors"],
+      ["2026-12-29T14:00", "2026-12-29T14:20", 40, 6, [412, 3], "12-29 14:03:00–14:03:30 · 412 logs · 3 errors"],
+      ["2026-12-29T14:00", "2026-12-29T14:59:30", 60, 59, [412, 3], "12-29 14:59:00–14:59:30 · 412 logs · 3 errors"],
+      ["2026-12-27T20:10", "2026-12-29T02:46", 31, 30, [412, 3], "12-29 02:10–02:46 · 412 logs · 3 errors"],
+    ];
+    let reply;
+    await page.route("**/api/logs/counts", (route) => route.fulfill({ json: reply }));
+    for (const [at, [from, to, n, i, counts, text]] of cases.entries()) {
+      reply = histogramReply(filled(n, { [i]: counts }));
+      if (at === 0) await signIn(page, custom(from, to));
+      else await page.goto(custom(from, to));
+      await expect(chart(page)).toHaveAttribute("aria-valuemax", String(n - 1));
+      await point(page, i, n);
+      await showsBar(page, i, text);
+      if (at === 0) await expect(strip(page)).toHaveAccessibleName("412 logs · 3 errors · 12-28 05:45–12-29 05:45");
+    }
+  });
+
+  test("partial counts read as minimums and an unread bar as not counted", async ({ page }) => {
+    await withSteps(page, filled(60, { 0: null, 59: [412, 3] }), true);
+    await signIn(page, custom("2026-12-29T14:00", "2026-12-29T15:00"));
+    for (const [i, text] of [
+      [0, "12-29 14:00–14:01 · not counted"],
+      [1, "12-29 14:01–14:02 · ≥ 0 logs · ≥ 0 errors"],
+      [59, "12-29 14:59–15:00 · ≥ 412 logs · ≥ 3 errors"],
+    ]) {
+      await point(page, i, 60);
+      await showsBar(page, i, text);
+    }
+  });
+
+  test("the tooltip stays in the window and off the bars", async ({ page }) => {
+    let n = 40;
+    await page.route("**/api/logs/counts", (route) =>
+      route.fulfill({ json: histogramReply(filled(n).map(() => [12345, 1234]), true) }),
+    );
+    await signIn(page, custom("2026-12-28T23:50", "2026-12-29T00:10"));
+
+    const placed = async (i, above, where, phone) => {
+      await point(page, i, n);
+      await expect(chart(page)).toHaveText(/≥ 12,345 logs/);
+      const slider = await chart(page).boundingBox();
+      const { tip, width, height, scroll } = await chart(page).evaluate((el, i) => {
+        const root = document.documentElement;
+        const tip = el.children[i].lastElementChild.getBoundingClientRect().toJSON();
+        return { tip, width: root.clientWidth, height: root.clientHeight, scroll: root.scrollWidth };
+      }, i);
+      const label = `${where}, bar ${i}`;
+      expect(tip.left, label).toBeGreaterThanOrEqual(-0.5);
+      expect(tip.top, label).toBeGreaterThanOrEqual(-0.5);
+      expect(tip.right, label).toBeLessThanOrEqual(width + 0.5);
+      expect(tip.bottom, label).toBeLessThanOrEqual(height + 0.5);
+      const over = tip.bottom <= slider.y + 0.5;
+      expect(over || (!above && tip.top >= slider.y + slider.height - 0.5), label).toBe(true);
+      expect(scroll, label).toBeLessThanOrEqual(width);
+      if (phone === "200%") near(tip.width, slider.width);
+      if (phone === "100%") expect(tip.width, label).toBeLessThanOrEqual(0.66 * slider.width + 0.5);
+    };
+
+    for (const [from, to, count, bars] of [
+      ["2026-12-28T23:50", "2026-12-29T00:10", 40, [0, 13, 14, 19, 25, 26, 39]],
+      ["2026-12-29T14:00:00", "2026-12-29T14:00:01", 1, [0]],
+      ["2026-12-29T14:00:00", "2026-12-29T14:00:03", 3, [0, 1, 2]],
+    ]) {
+      n = count;
+      for (const [width, height, size] of [
+        [1280, 800, "100%"],
+        [320, 640, "100%"],
+        [320, 640, "200%"],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(custom(from, to));
+        await expect(chart(page)).toHaveAttribute("aria-valuemax", String(n - 1));
+        await page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
+        for (const i of bars) await placed(i, width === 1280, `${n} bars at ${width} px and ${size}`, width === 320 && size);
+      }
+    }
+  });
+
+  test("with no room above, the tooltip goes below the bars", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 240 });
+    await withSteps(page, filled(31, { 30: [412, 3] }));
+    await signIn(page, R31);
+    await chart(page).evaluate((el) => el.scrollIntoView());
+    const slider = await chart(page).boundingBox();
+    expect(slider.y).toBeLessThan(1);
+    await page.mouse.move(slider.x + (30.5 / 31) * slider.width, slider.y + 4);
+    const text = "12-29 02:10–02:46 · 412 logs · 3 errors";
+    await showsBar(page, 30, text);
+    const tip = await chart(page).getByText(text, { exact: true }).boundingBox();
+    expect(tip.y).toBeGreaterThanOrEqual(slider.y + slider.height - 0.5);
+  });
+
+  test("leaving, Escape and losing focus each hide the tooltip", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    const bar5 = "12-28 01:10–02:10 · 6 logs · 1 error";
+    const bar6 = "12-28 02:10–03:10 · 7 logs · 1 error";
+
+    await field(page, "Message contains").focus();
+    await point(page, 5, 31);
+    await showsBar(page, 5, bar5);
+    await page.mouse.move(0, 0);
+    await showsNothing(page);
+    await point(page, 5, 31);
+    await page.keyboard.press("Escape");
+    await showsNothing(page);
+    await expect(field(page, "Message contains")).toBeFocused();
+
+    const clickBar5 = async () => {
+      await page.mouse.down();
+      await page.mouse.up();
+      await showsBar(page, 5, bar5);
+      await expect(chart(page)).toBeFocused();
+    };
+    await clickBar5();
+    await page.keyboard.press("Escape");
+    await showsNothing(page);
+    await clickBar5();
+
+    await page.mouse.move(0, 0);
+    await chart(page).focus();
+    await page.keyboard.press("Home");
+    for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowRight");
+    await showsBar(page, 5, bar5);
+    await page.keyboard.press("Escape");
+    await showsNothing(page);
+    await expect(chart(page)).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await showsBar(page, 6, bar6);
+    await search(page).focus();
+    await showsNothing(page);
+
+    await page.unroute("**/api/logs/counts");
+    await page.goto(`/?${absolute()}`);
+    await rowButton(page).click();
+    await expect(logAttributes(page)).toBeVisible();
+    await point(page, 0, 1);
+    await expect(chart(page)).toHaveText(/ · /);
+    await page.keyboard.press("Escape");
+    await expect(logAttributes(page)).toBeHidden();
+    await showsNothing(page);
+  });
+
+  test("the chart is one Tab stop and the keys move bar by bar", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    await expect(chart(page)).toBeVisible();
+    await search(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(chart(page)).toBeFocused();
+    await expect.poll(() => framed(page)).toEqual([30]);
+    await page.keyboard.press("Tab");
+    await expect(page.getByText("Filters", { exact: true })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(chart(page)).toBeFocused();
+
+    for (const [key, i] of [["ArrowLeft", 29], ["Home", 0], ["ArrowLeft", 0], ["End", 30], ["ArrowRight", 30]]) {
+      await page.keyboard.press(key);
+      await showsBar(page, i, new RegExp(` · ${i + 1} logs? · 1 error$`));
+    }
+
+    for (const key of ["ArrowRight", "End", "Home", "ArrowLeft"]) expect(await prevented(page, { key }), key).toBe(true);
+    await expect.poll(() => framed(page)).toEqual([0]);
+    await page.keyboard.press("ArrowRight");
+    for (const init of [
+      { key: "ArrowUp" },
+      { key: "PageDown" },
+      { key: " " },
+      { key: "ArrowLeft", altKey: true },
+      { key: "ArrowLeft", ctrlKey: true },
+      { key: "ArrowLeft", metaKey: true },
+    ])
+      expect(await prevented(page, init), JSON.stringify(init)).toBe(false);
+    await expect.poll(() => framed(page)).toEqual([1]);
+  });
+
+  test("the value a screen reader gets follows the keys, not the pointer", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    await chart(page).focus();
+    const reads = async (i) => {
+      await showsBar(page, i, new RegExp(` · ${i + 1} logs? · 1 error$`));
+      await expect(chart(page)).toHaveAttribute("aria-valuetext", await chart(page).textContent());
+      await expect(chart(page)).toHaveAttribute("aria-valuenow", String(i));
+      await expect(chart(page)).toHaveAttribute("aria-valuemax", "30");
+    };
+    await reads(30);
+    for (const [key, i] of [["ArrowLeft", 29], ["Home", 0], ["ArrowRight", 1], ["End", 30]]) {
+      await page.keyboard.press(key);
+      await reads(i);
+    }
+    const value = await chart(page).getAttribute("aria-valuetext");
+    await point(page, 3, 31);
+    await showsBar(page, 3, / · 4 logs · 1 error$/);
+    await expect(chart(page)).toHaveAttribute("aria-valuetext", value);
+    await expect(chart(page)).toHaveAttribute("aria-valuenow", "30");
+    await expect(status(page)).toHaveCount(1);
+  });
+
+  test("a pointer resting above the bars does not take the tooltip from the keys", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    const box = await boxOf(page);
+    await page.mouse.move(box.x + (2.5 / 31) * box.width, box.y - 10);
+    await search(page).focus();
+    await page.keyboard.press("Tab");
+    await expect(chart(page)).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect.poll(() => framed(page)).toEqual([0]);
+    await page.keyboard.press("End");
+    await showsBar(page, 30, "12-29 02:10–02:46 · 31 logs · 1 error");
+  });
+
+  test.describe("on a touch screen", () => {
+    test.use({ hasTouch: true });
+
+    test("a tap shows a bar's tooltip and a tap elsewhere hides it", async ({ page }) => {
+      await withSteps(page, distinct(31));
+      await signIn(page, R31);
+      const box = await boxOf(page);
+      for (const [i, text] of [
+        [5, "12-28 01:10–02:10 · 6 logs · 1 error"],
+        [20, "12-28 16:10–17:10 · 21 logs · 1 error"],
+      ]) {
+        await page.touchscreen.tap(box.x + ((i + 0.5) / 31) * box.width, box.y + 4);
+        await showsBar(page, i, text);
+      }
+      const summary = await strip(page).getByRole("paragraph").boundingBox();
+      await page.touchscreen.tap(summary.x + 5, summary.y + summary.height / 2);
+      await showsNothing(page);
+    });
+  });
+});
+
+test("a new search hides the tooltip at once and keeps the focus on the chart", async ({ page }) => {
+  await parkNextText(page, "/api/logs/counts");
+  await signIn(page, "/?range=1h");
+  await summarised(page);
+  await chart(page).focus();
+  await page.keyboard.press("Home");
+  await showsBar(page, 0, / · /);
+  const bars = () => strip(page).evaluate((el) => ({ text: el.lastElementChild.textContent.trim(), focused: document.activeElement === el.lastElementChild }));
+  try {
+    await page.evaluate(() => window.arm());
+    await search(page).dispatchEvent("click");
+    await waitFor(page, () => window.parked.length === 1);
+    await expect(strip(page)).toHaveAccessibleName("Counting…");
+    expect(await bars()).toEqual({ text: "", focused: true });
+    await expect(chart(page)).toHaveCount(0);
+  } finally {
+    await release(page);
+  }
+  await expect(chart(page)).toBeFocused();
+  await showsNothing(page);
+  await expect(chart(page)).toHaveAttribute("aria-valuenow", "59");
+});
+
+test("with no counts the chart is not a control", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, `/?${absolute()}`);
+  await expect(chart(page)).toBeVisible();
+
+  await page.route("**/api/logs/counts", (route) => route.fulfill({ status: 500, json: { error: "boom" } }));
+  await page.goto(`/?${absolute()}`);
+  await expect(strip(page)).toHaveAccessibleName("Counts are not available.");
+  await expect(chart(page)).toHaveCount(0);
+  await search(page).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByText("Filters", { exact: true })).toBeFocused();
+});
+
+// The expected values come from the Step list of ADR 0039, against the real server.
+test.describe("the bar spans, against the server's Steps", () => {
+  test.use({ timezoneId: "UTC" });
+
+  const follows = async (page, cases) => {
+    for (const [at, [to, max, last]] of cases.entries()) {
+      const path = custom("2026-01-01T00:00", `2026-${to}`);
+      if (at === 0) await signIn(page, path);
+      else await page.goto(path);
+      await expect(chart(page), to).toHaveAttribute("aria-valuemax", String(max));
+      await expect(chart(page), to).toHaveAttribute("aria-valuetext", new RegExp(`^${last} · `));
+    }
+  };
+
+  test("the bar spans follow the server's Steps", async ({ page }) => {
+    await follows(page, [
+      ["01-01T00:01", 59, "01-01 00:00:59–00:01:00"],
+      ["01-01T00:05", 59, "01-01 00:04:55–00:05:00"],
+      ["01-01T00:10", 59, "01-01 00:09:50–00:10:00"],
+      ["01-01T00:30", 59, "01-01 00:29:30–00:30:00"],
+      ["01-01T01:00", 59, "01-01 00:59–01:00"],
+      ["01-01T05:00", 59, "01-01 04:55–05:00"],
+      ["01-01T15:00", 59, "01-01 14:45–15:00"],
+      ["01-02T06:00", 59, "01-02 05:30–06:00"],
+      ["01-03T12:00", 59, "01-03 11:00–12:00"],
+      ["01-08T12:00", 59, "01-08 09:00–12:00"],
+      ["01-16T00:00", 59, "01-15 18:00–01-16 00:00"],
+      ["01-31T00:00", 59, "01-30 12:00–01-31 00:00"],
+      ["02-01T00:00", 30, "01-31 00:00–02-01 00:00"],
+    ]);
+  });
+
+  test("one second past each limit moves the bars to the next Step", async ({ page }) => {
+    await follows(page, [
+      ["01-01T00:01:01", 12, "01-01 00:01:00–00:01:01"],
+      ["01-01T00:05:01", 30, "01-01 00:05:00–00:05:01"],
+      ["01-01T00:10:01", 20, "01-01 00:10:00–00:10:01"],
+      ["01-01T00:30:01", 30, "01-01 00:30:00–00:30:01"],
+      ["01-01T01:00:01", 12, "01-01 01:00:00–01:00:01"],
+      ["01-01T05:00:01", 20, "01-01 05:00:00–05:00:01"],
+      ["01-01T15:00:01", 30, "01-01 15:00:00–15:00:01"],
+      ["01-02T06:00:01", 30, "01-02 06:00:00–06:00:01"],
+      ["01-03T12:00:01", 20, "01-03 12:00:00–12:00:01"],
+      ["01-08T12:00:01", 30, "01-08 12:00:00–12:00:01"],
+      ["01-16T00:00:01", 30, "01-16 00:00:00–00:00:01"],
+      ["01-31T00:00:01", 30, "01-31 00:00:00–00:00:01"],
+    ]);
+  });
+});
