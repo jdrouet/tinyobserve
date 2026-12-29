@@ -20,7 +20,7 @@ use tinyobserve_telemetry::Signal;
 use super::codec::{BoundsList, Catalogue, Row, Series, SeriesName, Value};
 use super::corrupt;
 use crate::Error;
-use crate::footer::{self, BATCH_KEYS_KEY};
+use crate::footer::{self, BATCH_KEYS_KEY, Merged};
 
 const SCHEMA: &str = "message points {
     REQUIRED INT64 series;
@@ -226,7 +226,7 @@ impl SegmentWriter {
     }
 
     /// Returns the file for the caller to sync.
-    pub(crate) fn finish(mut self, keys: &[u64], through: Option<u64>) -> Result<File, Error> {
+    pub(crate) fn finish(mut self, keys: &[u64], merged: Option<Merged>) -> Result<File, Error> {
         if !self.columns.series.is_empty() {
             self.write_row_group()?;
         }
@@ -235,7 +235,7 @@ impl SegmentWriter {
             (BOUNDS_KEY, self.bounds.encode_to_vec()),
             (BATCH_KEYS_KEY, footer::keys(keys.to_vec())),
         ];
-        footer::finish(self.file, blobs, through)
+        footer::finish(self.file, blobs, merged)
     }
 }
 

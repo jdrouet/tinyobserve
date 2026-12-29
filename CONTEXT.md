@@ -78,7 +78,7 @@ The storage format that holds the log records, the metric Points or the Spans, `
 _Avoid_: backend, driver
 
 **Segment**:
-A Parquet file of one day that the `parquet` engine writes from its buffer, and later merges into the file of the day.
+A Parquet file of one day that the `parquet` engine writes from its buffer, and later merges into a larger one, then into the file of the day.
 _Avoid_: chunk, part
 
 **Point**:

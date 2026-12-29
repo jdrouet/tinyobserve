@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use tinyobserve_telemetry::Signal;
 use crate::Error;
 #[cfg(test)]
 use crate::Fault;
+use crate::footer::Merged;
 
 pub trait Kind: Clone + Default + Send + Sync + 'static {
     /// Names the folder of the store, and its messages.
@@ -36,8 +38,8 @@ pub trait Kind: Clone + Default + Send + Sync + 'static {
     /// The bounds of a read.
     type Limits: Default + Send;
 
-    /// Adds the footer of a segment or day file to `state`, and returns its `through`.
-    fn load(state: &mut Self::State, path: &Path) -> Result<Option<u64>, Error>;
+    /// Adds the footer of a segment or day file to `state`, and returns what it replaces.
+    fn load(state: &mut Self::State, path: &Path) -> Result<Option<Merged>, Error>;
 
     /// Splits a Batch by day and passes each new part to `Inner::log`.
     fn append(inner: &mut Inner<Self>, batch: Self::Batch) -> Result<(), Error>;
@@ -56,13 +58,13 @@ pub trait Kind: Clone + Default + Send + Sync + 'static {
         group_bytes: usize,
     ) -> Result<File, Error>;
 
-    fn footer(state: Option<&Self::State>) -> Self::Footer;
+    fn footer(state: &Self::State) -> Self::Footer;
 
     /// Writes the `inputs` of a day, in arrival order, to one file for the caller to sync.
     fn merge(
         inputs: &[(Option<u64>, PathBuf)],
         footer: &Self::Footer,
-        through: u64,
+        merged: Merged,
         path: &Path,
         page_rows: usize,
         group_rows: usize,
@@ -77,6 +79,8 @@ pub struct Day<K: Kind> {
     pub(crate) next: u64,
     /// The segments up to this number are in `D.parquet`; any still on disk is stale.
     pub(crate) through: Option<u64>,
+    /// The segments that the last merged segment replaced: a failed merge leaves some on disk.
+    pub(crate) replaced: Range<u64>,
     pub(crate) wal: Option<File>,
     pub(crate) buffer: K::Buffer,
     /// By segment number, `None` for `D.parquet`.

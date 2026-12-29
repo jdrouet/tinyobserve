@@ -958,6 +958,113 @@ fn merges_a_day_once_it_has_enough_segments() {
     assert_eq!(scanned(&store, 0, 10), gauges(1..7));
 }
 
+/// Gauges with values that do not compress.
+fn large_points(times: Range<u64>) -> Vec<Point> {
+    let value = |time: u64| i64::from_le_bytes(hash(&time.to_le_bytes()).to_le_bytes());
+    times.map(|time| gauge(time, value(time))).collect()
+}
+
+/// The Points of `large_day`.
+fn large_day_points() -> Vec<String> {
+    [debug(&large_points(0..20_000)), gauges(20_000..20_002)].concat()
+}
+
+/// A day file of 20,000 Points and two smaller segments.
+fn large_day(dir: &TempDir) -> ParquetMetricStore {
+    let store = open(dir);
+    store.append(large_points(0..20_000)).unwrap();
+    store.compact().unwrap();
+    segments(&store, 20_000..20_002);
+    store
+}
+
+#[test]
+fn small_segments_leave_a_larger_day_file_alone_until_the_compaction() {
+    let dir = temp_dir("merge_tiers");
+    let store = large_day(&dir);
+    let day_file = fs::read(dir.0.join("metrics").join(DAY_FILE)).unwrap();
+    assert_eq!(store.merge_segments(3).unwrap(), 0);
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    let merged = ["1970-01-01.2.seg.parquet", DAY_FILE];
+    assert_eq!(files(&dir), merged);
+    let left = fs::read(dir.0.join("metrics").join(DAY_FILE)).unwrap();
+    assert!(left == day_file, "the day file was written again");
+    assert_eq!(store.merge_segments(1).unwrap(), 0, "a segment alone");
+    assert_eq!(scanned(&store, 0, 30_000), large_day_points());
+    drop(store);
+
+    let store = open(&dir);
+    assert_eq!(files(&dir), merged);
+    store.append(vec![gauge(20_000, 1)]).unwrap();
+    assert_eq!(scanned(&store, 0, 30_000), large_day_points());
+    store.compact().unwrap();
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert_eq!(scanned(&store, 0, 30_000), large_day_points());
+}
+
+#[test]
+fn a_segment_a_little_smaller_than_the_others_is_merged_with_them() {
+    let dir = temp_dir("merge_smaller");
+    let store = open(&dir);
+    let batches = [0..5000, 5000..10_000, 10_000..14_500].map(large_points);
+    for points in &batches {
+        store.append(points.clone()).unwrap();
+        store.flush().unwrap();
+    }
+    let size = |n| {
+        let name = format!("metrics/1970-01-01.{n}.seg.parquet");
+        fs::metadata(dir.0.join(name)).unwrap().len()
+    };
+    assert!(size(2) < size(1));
+    assert_eq!(store.merge_segments(3).unwrap(), 1);
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert_eq!(scanned(&store, 0, 20_000), debug(&batches.concat()));
+}
+
+#[test]
+fn a_read_after_a_failed_merge_of_segments_sees_no_point_twice() {
+    let dir = temp_dir("merge_tiers_failed");
+    let store = large_day(&dir);
+    // The sync of the directory, after the rename.
+    fail_syncs(&store, 1, 1);
+    assert!(store.merge_segments(2).is_err());
+    assert!(files(&dir).contains(&"1970-01-01.1.seg.parquet".to_string()));
+    assert_eq!(scanned(&store, 0, 30_000), large_day_points());
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 30_000), large_day_points());
+}
+
+#[test]
+fn a_merged_segment_holds_the_batch_keys_of_its_inputs_only() {
+    let dir = temp_dir("merge_tiers_keys");
+    let store = large_day(&dir);
+    store.merge_segments(2).unwrap();
+    let mut keys = HashSet::new();
+    metrics::Metrics::load(&mut keys, &dir.0.join("metrics/1970-01-01.2.seg.parquet")).unwrap();
+    assert_eq!(keys.len(), 2);
+}
+
+#[test]
+fn recovers_a_merge_of_segments_cut_after_its_rename() {
+    let dir = temp_dir("merge_tiers_cut");
+    let store = large_day(&dir);
+    let metrics = dir.0.join("metrics");
+    let old = metrics.join("1970-01-01.1.seg.parquet");
+    let bytes = fs::read(&old).unwrap();
+    store.merge_segments(2).unwrap();
+    store.append(vec![gauge(20_002, 1)]).unwrap();
+    drop(store);
+    fs::write(&old, bytes).unwrap();
+    // The removal of a log may not be durable either.
+    fs::write(metrics.join("1970-01-01.1.wal"), b"").unwrap();
+
+    let store = open(&dir);
+    let left = ["1970-01-01.2.seg.parquet", "1970-01-01.3.wal", DAY_FILE];
+    assert_eq!(files(&dir), left);
+    assert_eq!(scanned(&store, 0, 20_002), large_day_points());
+    assert_eq!(scanned(&store, 20_002, 30_000), gauges(20_002..20_003));
+}
+
 #[test]
 fn rows_of_a_page_longer_than_a_chunk_are_all_read() {
     use crate::metrics::read::{Order, SegmentFile, SharedSeries, file_cursors, merge};

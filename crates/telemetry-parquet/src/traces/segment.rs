@@ -18,6 +18,7 @@ use tinyobserve_telemetry::Signal;
 use super::Footer;
 use super::codec::Buffered;
 use super::index;
+use crate::footer::Merged;
 use crate::rows::{SEQUENCE, TIME, required};
 use crate::{Error, footer};
 
@@ -333,7 +334,7 @@ impl TraceWriter {
     }
 
     /// Returns the file for the caller to sync.
-    pub(crate) fn finish(mut self, footer: &Footer, through: Option<u64>) -> Result<File, Error> {
+    pub(crate) fn finish(mut self, footer: &Footer, merged: Option<Merged>) -> Result<File, Error> {
         if !self.rows.is_empty() {
             self.write_row_group()?;
         }
@@ -347,7 +348,7 @@ impl TraceWriter {
                 ),
                 (index::KEY, index::blob(self.index)),
             ],
-            through,
+            merged,
         )
     }
 }

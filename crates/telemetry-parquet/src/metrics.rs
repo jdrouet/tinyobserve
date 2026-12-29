@@ -17,6 +17,7 @@ use tinyobserve_telemetry::{
     Point, QueryError, Signal, day_name,
 };
 
+use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
 use crate::{Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
@@ -75,13 +76,12 @@ impl Kind for Metrics {
     type Probe = ();
     type Limits = Limits;
 
-    fn load(keys: &mut HashSet<u64>, path: &Path) -> Result<Option<u64>, Error> {
+    fn load(keys: &mut HashSet<u64>, path: &Path) -> Result<Option<Merged>, Error> {
         let file = File::open(path)?;
         let reader = SerializedFileReader::new(file.try_clone()?)?;
-        let (stored, through) =
-            footer::keys_and_through(reader.metadata(), &file, Signal::Metrics)?;
+        let (stored, merged) = footer::keys_and_merged(reader.metadata(), &file, Signal::Metrics)?;
         keys.extend(stored);
-        Ok(through)
+        Ok(merged)
     }
 
     fn append(inner: &mut Inner<Self>, points: Vec<Point>) -> Result<(), Error> {
@@ -183,15 +183,14 @@ impl Kind for Metrics {
         writer.finish(keys, None)
     }
 
-    fn footer(keys: Option<&HashSet<u64>>) -> Vec<u64> {
-        keys.map(|keys| keys.iter().copied().collect())
-            .unwrap_or_default()
+    fn footer(keys: &HashSet<u64>) -> Vec<u64> {
+        keys.iter().copied().collect()
     }
 
     fn merge(
         inputs: &[(Option<u64>, PathBuf)],
         keys: &Vec<u64>,
-        through: u64,
+        merged: Merged,
         path: &Path,
         page_rows: usize,
         group_rows: usize,
@@ -218,7 +217,7 @@ impl Kind for Metrics {
                 Ok(true)
             })?;
         }
-        writer.finish(keys, Some(through))
+        writer.finish(keys, Some(merged))
     }
 }
 

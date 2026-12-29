@@ -17,6 +17,7 @@ use prost::bytes::Bytes;
 use tinyobserve_telemetry::Signal;
 
 use super::codec::{Buffered, Row};
+use crate::footer::Merged;
 use crate::rows::{SEQUENCE, TIME, column, required};
 use crate::{Error, footer};
 
@@ -193,12 +194,12 @@ impl LogWriter {
     pub(crate) fn finish<const N: usize>(
         mut self,
         blobs: [(&str, Vec<u8>); N],
-        through: Option<u64>,
+        merged: Option<Merged>,
     ) -> Result<File, Error> {
         if !self.rows.is_empty() {
             self.write_row_group()?;
         }
-        footer::finish(self.file, blobs, through)
+        footer::finish(self.file, blobs, merged)
     }
 }
 

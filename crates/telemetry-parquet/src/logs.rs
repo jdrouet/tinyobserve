@@ -17,6 +17,7 @@ use tinyobserve_telemetry::{
     Query, QueryError, Signal, day_name,
 };
 
+use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
 use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error, rows};
@@ -111,7 +112,7 @@ fn receipts_blob(receipts: &[(u64, u64)]) -> Vec<u8> {
     Receipts::encode(kept.copied())
 }
 
-fn finish(writer: LogWriter, footer: &Footer, through: Option<u64>) -> Result<File, Error> {
+fn finish(writer: LogWriter, footer: &Footer, merged: Option<Merged>) -> Result<File, Error> {
     writer.finish(
         [
             (footer::BATCH_KEYS_KEY, footer::keys(footer.keys.clone())),
@@ -121,7 +122,7 @@ fn finish(writer: LogWriter, footer: &Footer, through: Option<u64>) -> Result<Fi
                 footer.last_sequence.to_le_bytes().to_vec(),
             ),
         ],
-        through,
+        merged,
     )
 }
 
@@ -140,11 +141,11 @@ impl Kind for Logs {
     type Probe = ();
     type Limits = Limits;
 
-    fn load(state: &mut State, path: &Path) -> Result<Option<u64>, Error> {
+    fn load(state: &mut State, path: &Path) -> Result<Option<Merged>, Error> {
         let file = File::open(path)?;
         let reader = SerializedFileReader::new(file.try_clone()?)?;
         let metadata = reader.metadata();
-        let (keys, through) = footer::keys_and_through(metadata, &file, Signal::Logs)?;
+        let (keys, merged) = footer::keys_and_merged(metadata, &file, Signal::Logs)?;
         state.keys.extend(keys);
         let receipts: Receipts = footer::embedded(metadata, &file, RECEIPTS_KEY, Signal::Logs)?;
         for (content, received) in receipts.pairs() {
@@ -156,7 +157,7 @@ impl Kind for Logs {
         state.prune();
         let sequence = footer::sequence(metadata, &file, Signal::Logs)?;
         state.last_sequence = state.last_sequence.max(sequence);
-        Ok(through)
+        Ok(merged)
     }
 
     /// Duplicates are told apart as the `SQLite` adapter does (ADR 0016).
@@ -287,18 +288,18 @@ impl Kind for Logs {
         finish(writer, &footer, None)
     }
 
-    fn footer(state: Option<&State>) -> Footer {
+    fn footer(state: &State) -> Footer {
         Footer {
-            keys: state.map_or_else(Vec::new, |s| s.keys.iter().copied().collect()),
-            receipts: state.map_or_else(Vec::new, |s| s.receipts.iter().copied().collect()),
-            last_sequence: state.map_or(0, |s| s.last_sequence),
+            keys: state.keys.iter().copied().collect(),
+            receipts: state.receipts.iter().copied().collect(),
+            last_sequence: state.last_sequence,
         }
     }
 
     fn merge(
         inputs: &[(Option<u64>, PathBuf)],
         footer: &Footer,
-        through: u64,
+        merged: Merged,
         path: &Path,
         page_rows: usize,
         group_rows: usize,
@@ -307,7 +308,7 @@ impl Kind for Logs {
         let mut writer = LogWriter::create(path, page_rows, group_rows, group_bytes)?;
         let paths = inputs.iter().map(|(_, path)| path.as_path());
         rows::merge::<read::Filter>(paths, |row| writer.push(row))?;
-        finish(writer, footer, Some(through))
+        finish(writer, footer, Some(merged))
     }
 }
 

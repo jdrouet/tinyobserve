@@ -19,6 +19,7 @@ use tinyobserve_telemetry::{
     day_name,
 };
 
+use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
 use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error, rows};
@@ -90,15 +91,15 @@ impl Kind for Traces {
     type Probe = Arc<OnceLock<read::Probe>>;
     type Limits = Limits;
 
-    fn load(state: &mut State, path: &Path) -> Result<Option<u64>, Error> {
+    fn load(state: &mut State, path: &Path) -> Result<Option<Merged>, Error> {
         let file = File::open(path)?;
         let reader = segment::open(file.try_clone()?, false)?;
         let metadata = reader.metadata();
-        let (keys, through) = footer::keys_and_through(metadata, &file, Signal::Traces)?;
+        let (keys, merged) = footer::keys_and_merged(metadata, &file, Signal::Traces)?;
         state.keys.extend(keys);
         let sequence = footer::sequence(metadata, &file, Signal::Traces)?;
         state.last_sequence = state.last_sequence.max(sequence);
-        Ok(through)
+        Ok(merged)
     }
 
     /// Duplicates are told apart as the `SQLite` adapter does (ADR 0016).
@@ -179,17 +180,17 @@ impl Kind for Traces {
         writer.finish(&footer, None)
     }
 
-    fn footer(state: Option<&State>) -> Footer {
+    fn footer(state: &State) -> Footer {
         Footer {
-            keys: state.map_or_else(Vec::new, |s| s.keys.iter().copied().collect()),
-            last_sequence: state.map_or(0, |s| s.last_sequence),
+            keys: state.keys.iter().copied().collect(),
+            last_sequence: state.last_sequence,
         }
     }
 
     fn merge(
         inputs: &[(Option<u64>, PathBuf)],
         footer: &Footer,
-        through: u64,
+        merged: Merged,
         path: &Path,
         page_rows: usize,
         group_rows: usize,
@@ -198,7 +199,7 @@ impl Kind for Traces {
         let mut writer = TraceWriter::create(path, page_rows, group_rows, group_bytes)?;
         let paths = inputs.iter().map(|(_, path)| path.as_path());
         rows::merge::<read::Scan>(paths, |row| writer.push(row))?;
-        writer.finish(footer, Some(through))
+        writer.finish(footer, Some(merged))
     }
 }
 
