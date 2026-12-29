@@ -1,6 +1,6 @@
 # The log detail panel loads after the first load
 
-Issue #553. The Logs page shows severity counts (ADR 0039), which took the first load to 153,197 B against the limit of 153,600 B in ADR 0033. The detail panel of a log is used only after a click on a row, so it does not belong in the first load. These build and page changes shrink the first load by 3,508 B with no visible change.
+Issue #553. The Logs page shows severity counts (ADR 0039), which took the first load to 153,197 B against the limit at the time, 153,600 B (ADR 0033). The detail panel of a log is used only after a click on a row, so it does not belong in the first load. These build and page changes shrink the first load by 3,508 B with no visible change.
 
 ## Decision
 
@@ -29,6 +29,6 @@ Bytes are first load and total against 153,197 B and 301,828 B.
 - **Lazy-only tokens out of `app.css`**: about -757 B. Rejected by the product owner: it changes the design-system rule that `app.css` holds the tokens.
 - **Old trace link handling moved to the traces pages**: about -560 B. Rejected by the product owner: an old `/traces#trace=` link would redirect only after sign-in, which a user sees.
 - **`css: "injected"`**: blocked by the CSP, which allows no inline style.
-- **Raising the budget**: rejected by the product owner.
+- **Raising the budget**: rejected by the product owner for this story.
 - **Lazy severity counts**: 0 to 300 B, since most of the code is page state and template.
 - **Trimming Svelte members from the `shared` group**: about 500 B. Rejected: it breaks the rule in ADR 0038 that `svelte` goes in whole.

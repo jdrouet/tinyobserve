@@ -29,6 +29,16 @@ export function rowTime(date, wide) {
   return (today ? "" : day(date).slice(5) + " ") + clock(date);
 }
 
+// The server picks the same Step for the range (ADR 0039).
+const STEPS = [1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
+export function barSpan(start, end, i) {
+  const step = 1000 * STEPS.find((s) => end - start <= 60000 * s);
+  const from = +start + i * step;
+  const to = Math.min(from + step, end);
+  const [a, b] = [from, to].map((t) => rowTime(new Date(t), true).slice(5, to - from < 60000 ? -4 : -7));
+  return `${a}–${b.startsWith(a.slice(0, 6)) ? b.slice(6) : b}`;
+}
+
 export function millis(nanos) {
   return Number(BigInt(nanos) / 1000000n);
 }

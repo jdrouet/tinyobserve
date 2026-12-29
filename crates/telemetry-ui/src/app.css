@@ -573,7 +573,7 @@ textarea[aria-invalid="true"] {
   position: fixed;
   inset-block-end: var(--space-2);
   inset-inline: var(--space-2);
-  z-index: var(--z-overlay);
+  z-index: calc(var(--z-overlay) + 1);
   max-width: var(--measure);
   min-height: var(--row-h);
   padding: var(--space-2) var(--space-3);

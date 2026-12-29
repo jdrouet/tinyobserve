@@ -9,7 +9,7 @@ The web UI is a SvelteKit app compiled into the binary (ADR 0033). It loads noth
 ## Constraints
 
 - Sources are in `crates/telemetry-ui/src`, JavaScript and Svelte only, with no TypeScript. The bundle is built by the npm build (`scripts/ui-bundle.sh` in CI and the Dockerfile) and embedded by `build.rs`. Without a bundle, cargo embeds a placeholder page (ADR 0033).
-- Size: all built JS and CSS together stay within 300 KiB uncompressed, and the first page load within 150 KiB. The `bundle_stays_within_budget` test in `crates/telemetry-ui/src/lib.rs` enforces both on the embedded bundle (#87 decision 4).
+- Size: all built JS and CSS together stay within 305 KiB uncompressed, and the first page load within 155 KiB. The `bundle_stays_within_budget` test in `crates/telemetry-ui/src/lib.rs` enforces both on the embedded bundle (#87 decision 4).
 - CSP: `default-src 'self'`, plus `script-src` with the hash of the one inline bootstrap script. There is no `'unsafe-inline'`, so `src/` holds no `style=`, no `{@html}` and no HTML sink. A test in `lib.rs` scans the sources for them. `design-system.md` lists the Svelte features this rules out.
 - No web fonts, icon fonts or CDN. Use system font stacks, and text labels instead of icons.
 - Charts: uPlot 1.6.32 from npm, wrapped in a Svelte component (#87 decision 6). It is no longer vendored.

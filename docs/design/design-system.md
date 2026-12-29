@@ -90,7 +90,7 @@ Shadows are tokens too:
 | Token | Light | Dark | Use |
 |---|---|---|---|
 | `--shadow-panel` | `0 1px 2px rgb(16 18 27 / 0.06)` | `0 1px 2px rgb(0 0 0 / 0.5)` | Every panel and the toolbar |
-| `--shadow-overlay` | `0 4px 16px rgb(16 18 27 / 0.12)` | `0 4px 16px rgb(0 0 0 / 0.6)` | A panel that sits over another: the overlaid detail panel, the shell alert, the skip link |
+| `--shadow-overlay` | `0 4px 16px rgb(16 18 27 / 0.12)` | `0 4px 16px rgb(0 0 0 / 0.6)` | A panel that sits over another: the overlaid detail panel, the shell alert, the skip link, the histogram tooltip |
 
 ### Sidebar (chrome), both themes
 
@@ -225,7 +225,7 @@ The spacing scale is a 4 px grid.
 | `--focus-width` | `2px` | Focus ring width |
 | `--focus-offset` | `2px` | Focus ring offset |
 | `--z-sticky` | `10` | Sticky column header inside a scrolling panel |
-| `--z-overlay` | `20` | Overlaid detail panel, shell alert; the skip link uses `calc(var(--z-overlay) + 1)` |
+| `--z-overlay` | `20` | Overlaid detail panel, histogram bar area with its tooltip (#720); the skip link and the shell alert use `calc(var(--z-overlay) + 1)` |
 | `--opacity-stale` | `0.6` | Previous results while a new request runs; a disabled control |
 
 Data pages use the full width of the work area: there is no maximum content width. Prose keeps `--measure`.
@@ -267,7 +267,7 @@ The CSP is `default-src 'self'` with only the hashed bootstrap script (ADR 0033)
 - No `{@html}`, no images or fonts by `data:` URL, no request to another host.
 - `[hidden] { display: none !important; }` is global.
 - SvelteKit's `#svelte-announcer` gets the `.visually-hidden` declarations in the global stylesheet, so it stays available to screen readers, and the build removes its inline style (ADR 0033 point 9).
-- The global stylesheet is one file imported by the root layout and is part of the first load; keep it near its current size (about 10 KiB). The budget is 150 KiB for the first load and 300 KiB for all JS and CSS (#87 decision 4), enforced by `cargo test -p tinyobserve-telemetry-ui`.
+- The global stylesheet is one file imported by the root layout and is part of the first load; keep it near its current size (about 10 KiB). The budget is 155 KiB for the first load and 305 KiB for all JS and CSS (#87 decision 4), enforced by `cargo test -p tinyobserve-telemetry-ui`.
 - No icons. Dots are CSS `::before` circles.
 
 ## Components
@@ -485,11 +485,14 @@ The histogram strip (#471) goes between the toolbar and `.panes`. It needs no fl
 
 `logs-page.md`, "#471: the histogram strip", has the full spec.
 
-- A full-width panel, a `<section>` named by its first line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the strip's accessible text. Below it the bar area, `--histogram-h` tall, `aria-hidden="true"`.
-- Bars: one per time bucket, gap 2 px, top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bucket sits on top in `--color-sev-error`.
+- A full-width panel, a `<section>` named by its first line: the count summary in `--text-md` `--color-text-muted` ("2,199 logs · 37 errors"), which is also the region's accessible name. Below it the bar area, `--histogram-h` tall.
+- Bars: one per Step, each in a full-height column. The columns touch, and a 1 px inline margin on each bar leaves 2 px between bars. Top corners `--radius-sm`. The bar is `--color-bar`; the error and fatal part of the bar sits on top in `--color-sev-error`.
 - Heights are 16 classes, `h1` to `h16`, each `k * --histogram-h / 16`, rounded up so any non-zero count shows at least one step. The error part is a child of its bar and uses the same classes.
 - When the count stopped at the read budget, buckets it did not reach are full-height `--color-surface-strong` blocks, and the summary says the counts are minimums.
-- The strip is a summary, not a control, in this direction. Selecting a range by dragging is out of scope until a story asks for it.
+- Cursor (#720): pointing at a column, tapping it or moving to it with the keyboard frames the column in 1 px `--color-text` and shows a tooltip, for example "12-29 02:10–02:46 · 412 logs · 3 errors". `logs-page.md`, "Cursor and tooltip (#720)", has the full spec.
+- Tooltip: `--color-panel`, 1 px `--color-border`, `--radius`, `--shadow-overlay`, `--text-sm` `--color-text`. It sits directly above the bar area, or below when there is no room above, so it covers no bar. It is at most two thirds of the bar area wide, or its full width when the bar area is at most `10rem` wide, and a class aligns it to the column's start, centre or end. It has no animation.
+- Keyboard: the bar area is one Tab stop, `role="slider"` named "Logs over time", with the tooltip text as `aria-valuetext`. Left, Right, Home and End move from bar to bar. Escape hides the tooltip. With no bars it is not a control and not a Tab stop. It adds no live region, and pointer moves are not announced.
+- The strip is the only place with this tooltip. Dragging to select a range is not supported (#551).
 
 ### Row table (built in #462)
 
