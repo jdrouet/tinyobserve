@@ -2152,6 +2152,16 @@ test("with no counts the chart is not a control", async ({ page }) => {
   await expect(page.getByText("Filters", { exact: true })).toBeFocused();
 });
 
+const tipPlace = async (page) => {
+  const { width, height } = page.viewportSize();
+  const slider = await chart(page).boundingBox();
+  const tip = await chart(page).getByText(/ · /).boundingBox();
+  return {
+    inside: tip.x >= -0.5 && tip.y >= -0.5 && tip.x + tip.width <= width + 0.5 && tip.y + tip.height <= height + 0.5,
+    side: tip.y + tip.height <= slider.y + 0.5 ? "above" : tip.y >= slider.y + slider.height - 0.5 ? "below" : "over",
+  };
+};
+
 test("scrolling with the tooltip open keeps it in the window", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await withSteps(page, distinct(31));
@@ -2161,14 +2171,7 @@ test("scrolling with the tooltip open keeps it in the window", async ({ page }) 
   await search(page).focus();
   await page.keyboard.press("Tab");
   await expect(chart(page)).toBeFocused();
-  const placed = async () => {
-    const slider = await chart(page).boundingBox();
-    const tip = await chart(page).getByText(/ · /).boundingBox();
-    return {
-      inside: tip.x >= -0.5 && tip.y >= -0.5 && tip.x + tip.width <= 320.5 && tip.y + tip.height <= 640.5,
-      side: tip.y + tip.height <= slider.y + 0.5 ? "above" : tip.y >= slider.y + slider.height - 0.5 ? "below" : "over",
-    };
-  };
+  const placed = () => tipPlace(page);
   await expect.poll(placed).toEqual({ inside: true, side: "above" });
   const start = await page.evaluate(() => window.scrollY);
   await chart(page).evaluate((el) => el.scrollIntoView());
@@ -2176,6 +2179,21 @@ test("scrolling with the tooltip open keeps it in the window", async ({ page }) 
   await expect.poll(placed).toEqual({ inside: true, side: "below" });
   await page.evaluate((y) => window.scrollTo(0, y), start);
   await expect.poll(placed).toEqual({ inside: true, side: "above" });
+});
+
+test("resizing with the tooltip open keeps it in the window", async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 640 });
+  await withSteps(page, filled(31).map(() => [12345, 1234]), true);
+  await signIn(page, `/?${absolute()}`);
+  await expect(rowButton(page)).toBeVisible();
+  await chart(page).focus();
+  // 30 px above the chart holds the tooltip on one line, not on the two it takes once narrower.
+  await chart(page).evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 30));
+  // The pending scroll event must run before the resize, or it would place the tooltip afterwards.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect.poll(() => tipPlace(page)).toEqual({ inside: true, side: "above" });
+  await page.setViewportSize({ width: 400, height: 640 });
+  await expect.poll(() => tipPlace(page)).toEqual({ inside: true, side: "below" });
 });
 
 test("the shell alert paints over the chart", async ({ page }) => {
