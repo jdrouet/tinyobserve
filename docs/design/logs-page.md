@@ -1015,7 +1015,7 @@ A press while the chart has no bars starts nothing, even if the counts arrive be
 - Selecting every bar of a relative range such as Last 1 hour does zoom: the range becomes Custom and stops following the clock. Back to a relative range searches it again up to now.
 - From Enter or the release until the counts return, the chart is "Counting…" and not a slider, as for any search. Focus stays on it. Then no tooltip shows until a key, and the position is the last bar again. As in #720, the browser may show the tooltip of a bar that appears under a resting pointer.
 
-Example: Last 1 hour searched at 15:03:45.250 starts at 14:03:45.250. Bars 11 to 13 cover 14:13:45.250 to 14:16:45.250. The zoom asks for 14:13:45 to 14:16:46.
+Example: Last 1 hour searched at 15:03:45.250 starts at 14:03:45.250. Bars 10 to 12 cover 14:13:45.250 to 14:16:45.250. The zoom asks for 14:13:45 to 14:16:46.
 
 Accepted limits:
 
@@ -1042,7 +1042,7 @@ Rejected: a `--color-surface-strong` background has 1.19 contrast with the panel
 
 The tooltip is a child of the moving end's column, and the three alignments, the narrow rule and the `below` check of #720 apply to that column. The width limit does not depend on the number of selected bars, so a selection needs no rule of its own. The tooltip can change side as the moving end crosses a third of the chart.
 
-- When the tooltip is below the chart, it must cover the lines of the columns after it: `z-index: var(--z-sticky)` on `.tip`, inside the stacking context of `.bars`.
+- Below the chart, the tooltip of a selection starts under the line (`top: calc(100% + var(--chart-line))`), so the line stays visible. Without a selection it starts at the bar area, with no gap that would hide it when the pointer moves onto it. `z-index: var(--z-sticky)` on `.tip` keeps the columns after it from painting over its shadow.
 - The longest text is `12-28 23:59:30–12-29 00:00:30 · ≥ 50,000 logs · ≥ 50,000 errors`, one character longer than the longest of #720. It should need no more lines at 320 px and 200 % text (about 204 px for text). The e2e test must confirm that it fits.
 
 #### Text

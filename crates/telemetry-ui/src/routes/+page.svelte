@@ -666,6 +666,10 @@
     bottom: auto;
   }
 
+  .sel :global(.below) {
+    top: calc(100% + var(--chart-line));
+  }
+
   .bars > span > i {
     flex: 1;
     margin-inline: 1px;

@@ -2904,18 +2904,39 @@ test.describe("drag to zoom", () => {
     }
   });
 
-  test("a tooltip below the chart covers the selection line", async ({ page }) => {
+  test("a tooltip below the chart starts under the selection line", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 240 });
     await withSteps(page, filled(31));
     await signIn(page, R31);
-    await chart(page).evaluate((el) => el.scrollIntoView());
-    await drag(page, 6, 0);
-    expect(await marked(page)).toEqual(run(0, 6));
-    expect(await tipPlace(page)).toEqual({ inside: true, side: "below" });
-    const box = await chart(page).boundingBox();
-    const at = [box.x + (3.5 / 31) * box.width, box.y + box.height + 1];
-    expect(await chart(page).getByText(/ · /).evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), at)).toBe(true);
-    await drop(page);
+    const tip = () => chart(page).getByText(/ · /).boundingBox();
+    // Bar 3 is in both selections, so its bottom edge is the bottom of the line.
+    const clear = async (label) => {
+      const line = await chart(page).evaluate((el) => el.children[3].getBoundingClientRect().bottom);
+      expect((await tip()).y, label).toBeGreaterThanOrEqual(line - 0.5);
+      const box = await chart(page).boundingBox();
+      const at = [box.x + (3.5 / 31) * box.width, line - 1];
+      expect(await chart(page).getByText(/ · /).evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), at), label).toBe(false);
+      expect(await tipPlace(page), label).toEqual({ inside: true, side: "below" });
+    };
+    for (const size of ["100%", "200%"]) {
+      await page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
+      await chart(page).evaluate((el) => el.scrollIntoView());
+
+      await drag(page, 6, 0);
+      expect(await marked(page)).toEqual(run(0, 6));
+      await clear(`pointer at ${size}`);
+      await drop(page);
+
+      await page.keyboard.press("End");
+      await page.keyboard.press("Shift+Home");
+      expect(await marked(page)).toEqual(run(0, 30));
+      await clear(`keyboard at ${size}`);
+      await page.keyboard.press("Escape");
+
+      await point(page, 3, 31);
+      const box = await boxOf(page);
+      near((await tip()).y, box.y + box.height);
+    }
   });
 
   test("a selection stays through a scroll and a resize", async ({ page }) => {
