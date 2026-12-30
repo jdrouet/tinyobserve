@@ -60,6 +60,37 @@ pub(crate) const fn corrupt(what: &'static str) -> Error {
     Error::Corrupt(Signal::Metrics, what)
 }
 
+/// The record of the Points of one day, without the Series that `buffer` already holds.
+fn record(buffer: &Buffer, points: &[&Point]) -> Record {
+    let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
+    let mut rows = Vec::with_capacity(points.len());
+    let mut new_series = Vec::new();
+    let mut added = HashSet::new();
+    for point in points {
+        let cached = match resource.take() {
+            Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
+            _ => (
+                &point.resource_attributes,
+                codec::encode_sorted(&point.resource_attributes),
+            ),
+        };
+        let (row, attributes) = codec::encode_point(point, &cached.1);
+        if !buffer.series.contains_key(&row.series) && added.insert(row.series) {
+            new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
+        }
+        rows.push(row);
+        resource = Some(cached);
+    }
+    let mut record = Record {
+        points: rows,
+        ..Record::default()
+    };
+    // Taken before the Series are added, so it depends on the Batch alone.
+    record.key = crate::hash(&record.encode_to_vec());
+    record.series = new_series;
+    record
+}
+
 impl Kind for Metrics {
     const SIGNAL: Signal = Signal::Metrics;
     const SEGMENT_PAGE_ROWS: usize = 1024;
@@ -95,35 +126,10 @@ impl Kind for Metrics {
         for (day, points) in by_day {
             let name = day_name(day);
             let state = inner.days.entry(name.clone()).or_default();
-            let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
-            let mut rows = Vec::with_capacity(points.len());
-            let mut new_series = Vec::new();
-            let mut added = HashSet::new();
-            for point in &points {
-                let cached = match resource.take() {
-                    Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
-                    _ => (
-                        &point.resource_attributes,
-                        codec::encode_sorted(&point.resource_attributes),
-                    ),
-                };
-                let (row, attributes) = codec::encode_point(point, &cached.1);
-                if !state.buffer.series.contains_key(&row.series) && added.insert(row.series) {
-                    new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
-                }
-                rows.push(row);
-                resource = Some(cached);
-            }
-            let mut record = Record {
-                points: rows,
-                ..Record::default()
-            };
-            // Taken before the Series are added, so it depends on the Batch alone.
-            record.key = crate::hash(&record.encode_to_vec());
+            let record = record(&state.buffer, &points);
             if state.state.contains(&record.key) {
                 continue;
             }
-            record.series = new_series;
             inner.log(&name, record)?;
         }
         Ok(())
