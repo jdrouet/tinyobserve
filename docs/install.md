@@ -752,6 +752,8 @@ The first lines name the signals that are not converted. Then there is one line 
 | `2026-12-10: not converted: expected 100 rows and 99 were written` | The check of the number of points, records or spans failed. The day is not marked as converted. | Keep the SQLite file, run the command again, and report the day if it fails again. |
 | `2026-12-10: not converted: <reason>` | The SQLite day could not be read. | Fix the cause that the line names, then run the command again. |
 
+A day with one row has the singular, as in `1 span converted`.
+
 A line about a day of logs or traces has `logs` or `traces` after the date, as in `2026-12-10: logs not converted: <reason>`.
 
 A day that is not converted does not stop the others, of any signal, and the command then ends with exit status 1 and an error that counts these days, such as `error: metric days not converted: 1, log days not converted: 2`. A failure of the `parquet` store, such as a full disk, stops the run for every signal with `error: stopped at <day>: <reason>. Run the command again to convert the days left`, with `logs <day>` or `traces <day>` in place of `<day>` for a day of logs or traces. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT. Run the command again to convert the days left`, with `SIGTERM` in place of `SIGINT` for `docker stop`. In both cases, the finished days stay converted, and the next run continues with the days left.

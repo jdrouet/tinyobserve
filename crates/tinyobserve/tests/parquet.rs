@@ -2253,3 +2253,18 @@ fn the_startup_line_counts_only_the_days_not_converted() {
     let server = launch(server.stop(), PARQUET);
     check(&server, Some(("sqlite", 1)));
 }
+
+#[test]
+fn a_day_with_one_row_is_converted_in_the_singular() {
+    let day = today() - 1;
+    let server = Server::launch(common::tmp("convert_one_row"), ["sqlite"; 3], 99, "");
+    one_of_each(&server, day);
+    let dir = server.stop();
+
+    let run = convert_with(&dir, ["parquet"; 3]);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let lines: String = ["metric point", "log record", "span"]
+        .map(|row| format!("{}: 1 {row} converted\n", day_name(day)))
+        .concat();
+    assert!(run.stdout.starts_with(&lines), "{}", run.stdout);
+}

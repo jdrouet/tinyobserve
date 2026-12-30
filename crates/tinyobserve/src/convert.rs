@@ -20,26 +20,26 @@ struct Names {
     signal: Signal,
     /// Ahead of what a line says of a day.
     prefix: &'static str,
-    rows: &'static str,
+    row: &'static str,
     shown: &'static str,
 }
 
 const METRICS: Names = Names {
     signal: Signal::Metrics,
     prefix: "",
-    rows: "metric points",
+    row: "metric point",
     shown: "your dashboards show",
 };
 const LOGS: Names = Names {
     signal: Signal::Logs,
     prefix: "logs ",
-    rows: "log records",
+    row: "log record",
     shown: "your log searches show",
 };
 const TRACES: Names = Names {
     signal: Signal::Traces,
     prefix: "traces ",
-    rows: "spans",
+    row: "span",
     shown: "your trace searches show",
 };
 
@@ -177,7 +177,10 @@ fn convert_days<S, E: std::fmt::Display>(
                 let listed = day_file(root, names.signal, day).unwrap_or(file);
                 let mut finished = locked(finished);
                 match conversion {
-                    Conversion::Converted => println!("{name}: {rows} {} converted", names.rows),
+                    Conversion::Converted => {
+                        let s = if rows == 1 { "" } else { "s" };
+                        println!("{name}: {rows} {}{s} converted", names.row);
+                    }
                     Conversion::AlreadyConverted => println!("{name}: {prefix}already converted"),
                 }
                 if let Some((_, days)) = finished.last_mut() {
