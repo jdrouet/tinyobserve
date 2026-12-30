@@ -6173,42 +6173,44 @@ fn a_populated_file_with_an_unusable_layout_still_counts_its_rows() {
 }
 
 #[test]
-fn metric_day_files_lists_each_day_with_its_files_main_first() {
-    let dir = temp_dir("export-day-files");
-    assert!(metric_day_files(&dir).unwrap().is_empty());
-    assert!(!dir.exists());
+fn day_files_lists_each_day_with_its_files_main_first() {
+    for signal in [Signal::Logs, Signal::Metrics] {
+        let dir = temp_dir(&format!("export-day-files-{}", signal.as_str()));
+        assert!(crate::day_files(&dir, signal).unwrap().is_empty());
+        assert!(!dir.exists());
 
-    let metrics = dir.join("metrics");
-    fs::create_dir_all(&metrics).unwrap();
-    put_bytes(&metrics, "1970-01-02.sqlite", 5);
-    put_bytes(&metrics, "1970-01-01.sqlite-shm", 3);
-    put_bytes(&metrics, "1970-01-01.sqlite-wal", 2);
-    put_bytes(&metrics, "1970-01-01.sqlite", 1);
-    put_bytes(&metrics, "1970-01-01.sqlite.backup", 7);
-    put_bytes(&metrics, "1970-01-03.sqlite-wal", 7);
+        let files_dir = dir.join(signal.as_str());
+        fs::create_dir_all(&files_dir).unwrap();
+        put_bytes(&files_dir, "1970-01-02.sqlite", 5);
+        put_bytes(&files_dir, "1970-01-01.sqlite-shm", 3);
+        put_bytes(&files_dir, "1970-01-01.sqlite-wal", 2);
+        put_bytes(&files_dir, "1970-01-01.sqlite", 1);
+        put_bytes(&files_dir, "1970-01-01.sqlite.backup", 7);
+        put_bytes(&files_dir, "1970-01-03.sqlite-wal", 7);
 
-    let days: Vec<(u64, Vec<PathBuf>, u64)> = metric_day_files(&dir)
-        .unwrap()
-        .into_iter()
-        .map(|day| (day.day, day.files, day.bytes))
-        .collect();
-    let files = |names: &[&str]| names.iter().map(|name| metrics.join(name)).collect();
-    assert_eq!(
-        days,
-        [
-            (
-                0,
-                files(&[
-                    "1970-01-01.sqlite",
-                    "1970-01-01.sqlite-wal",
-                    "1970-01-01.sqlite-shm"
-                ]),
-                6
-            ),
-            (1, files(&["1970-01-02.sqlite"]), 5),
-        ]
-    );
+        let days: Vec<(u64, Vec<PathBuf>, u64)> = crate::day_files(&dir, signal)
+            .unwrap()
+            .into_iter()
+            .map(|day| (day.day, day.files, day.bytes))
+            .collect();
+        let files = |names: &[&str]| names.iter().map(|name| files_dir.join(name)).collect();
+        assert_eq!(
+            days,
+            [
+                (
+                    0,
+                    files(&[
+                        "1970-01-01.sqlite",
+                        "1970-01-01.sqlite-wal",
+                        "1970-01-01.sqlite-shm"
+                    ]),
+                    6
+                ),
+                (1, files(&["1970-01-02.sqlite"]), 5),
+            ]
+        );
 
-    fs::create_dir(metrics.join("1970-01-04.sqlite")).unwrap();
-    assert!(metric_day_file(&dir, 3).is_err());
+        fs::create_dir(files_dir.join("1970-01-04.sqlite")).unwrap();
+        assert!(day_file(&dir, signal, 3).is_err());
+    }
 }

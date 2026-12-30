@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tinyobserve_telemetry::{Signal, day_name};
 use tinyobserve_telemetry_parquet::{Conversion, ConvertError, ParquetMetricStore};
-use tinyobserve_telemetry_sqlite::{MetricDay, MetricDayFile, metric_day_file, metric_day_files};
+use tinyobserve_telemetry_sqlite::{DayFile, MetricDay, day_file, day_files};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::Config;
@@ -13,9 +13,9 @@ use crate::store;
 
 /// The days the Parquet store holds, or `None` for a run that has no summary. Every line of a
 /// run is printed under this lock, so that none follows the summary of a signal.
-type Finished = Mutex<Option<Vec<MetricDayFile>>>;
+type Finished = Mutex<Option<Vec<DayFile>>>;
 
-fn locked(finished: &Finished) -> MutexGuard<'_, Option<Vec<MetricDayFile>>> {
+fn locked(finished: &Finished) -> MutexGuard<'_, Option<Vec<DayFile>>> {
     finished.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -81,7 +81,7 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
 }
 
 fn convert_days(root: &Path, finished: &Finished) -> anyhow::Result<()> {
-    let days = metric_day_files(root).map_err(|err| store::unusable(root, &err))?;
+    let days = day_files(root, Signal::Metrics).map_err(|err| store::unusable(root, &err))?;
     if days.is_empty() {
         let _printing = locked(finished);
         println!("metrics: no SQLite days to convert");
@@ -99,7 +99,7 @@ fn convert_days(root: &Path, finished: &Finished) -> anyhow::Result<()> {
         match converted {
             Ok((rows, conversion)) => {
                 // Listed again: reading a day can add a file to it.
-                let listed = metric_day_file(root, day).unwrap_or(file);
+                let listed = day_file(root, Signal::Metrics, day).unwrap_or(file);
                 let mut finished = locked(finished);
                 match conversion {
                     Conversion::Converted => println!("{name}: {rows} metric points converted"),
@@ -122,7 +122,7 @@ fn convert_days(root: &Path, finished: &Finished) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn summary(days: Option<&[MetricDayFile]>) {
+fn summary(days: Option<&[DayFile]>) {
     let Some(days) = days else {
         return;
     };
