@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tinyobserve_telemetry::{Signal, day_name};
+use tinyobserve_telemetry::{DayIdentity, Signal, day_name};
 use tinyobserve_telemetry_parquet::{
     Conversion, ConvertError, ParquetLogStore, ParquetMetricStore, ParquetTraceStore,
 };
@@ -109,8 +109,8 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             finished,
             ParquetMetricStore::open,
             |parquet, day| {
-                let (rows, sqlite) = counted(MetricDay::open(&root, day))?;
-                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+                let (source, sqlite) = identified(MetricDay::open(&root, day))?;
+                Ok((source.rows, parquet.convert_day(day, source, sqlite)?))
             },
         )?);
     }
@@ -121,8 +121,8 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             finished,
             ParquetLogStore::open,
             |parquet, day| {
-                let (rows, sqlite) = counted(LogDay::open(&root, day))?;
-                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+                let (source, sqlite) = identified(LogDay::open(&root, day))?;
+                Ok((source.rows, parquet.convert_day(day, source, sqlite)?))
             },
         )?);
     }
@@ -133,8 +133,8 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             finished,
             ParquetTraceStore::open,
             |parquet, day| {
-                let (rows, sqlite) = counted(TraceDay::open(&root, day))?;
-                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+                let (source, sqlite) = identified(TraceDay::open(&root, day))?;
+                Ok((source.rows, parquet.convert_day(day, source, sqlite)?))
             },
         )?);
     }
@@ -142,11 +142,11 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A day with its number of rows.
-fn counted<T>(
+/// A day with what identifies it.
+fn identified<T>(
     day: Result<SqliteDay<T>, SqliteError>,
-) -> Result<(u64, SqliteDay<T>), ConvertError<SqliteError>> {
-    day.and_then(|sqlite| Ok((sqlite.rows()?, sqlite)))
+) -> Result<(DayIdentity, SqliteDay<T>), ConvertError<SqliteError>> {
+    day.and_then(|sqlite| Ok((sqlite.identity()?, sqlite)))
         .map_err(ConvertError::Source)
 }
 

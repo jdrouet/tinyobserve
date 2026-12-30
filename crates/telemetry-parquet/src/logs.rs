@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
-    self as telemetry, Cursor, FilterCounts, LogCount, LogCountQuery, LogRecord, LogStore, Page,
-    Query, QueryError, Signal, day_name,
+    self as telemetry, Cursor, DayIdentity, FilterCounts, LogCount, LogCountQuery, LogRecord,
+    LogStore, Page, Query, QueryError, Signal, day_name,
 };
 
 use crate::footer::Merged;
@@ -322,13 +322,13 @@ impl ParquetStore<Logs> {
         self.append_batch((records, received_unix_nano))
     }
 
-    /// Stores the day of index `day` from another store, which holds `rows` records and yields
-    /// all of them in `batches`, in the order equal times keep. They are numbered after those the
-    /// day holds. A day is stored once. The caller appends nothing meanwhile.
+    /// Stores the day of index `day` from another store, which identifies it as `source` and yields
+    /// all of its records in `batches`, in the order equal times keep. They are numbered after
+    /// those the day holds. A day is stored once. The caller appends nothing meanwhile.
     pub fn convert_day<E: std::error::Error + 'static>(
         &self,
         day: u64,
-        rows: u64,
+        source: DayIdentity,
         batches: impl IntoIterator<Item = Result<Vec<LogRecord>, E>>,
     ) -> Result<Conversion, ConvertError<E>> {
         let name = day_name(day);
@@ -336,7 +336,7 @@ impl ParquetStore<Logs> {
             let day = inner.days.get(&name);
             Ok(day.map_or(0, |day| day.state.last_sequence))
         })?;
-        self.convert(day, rows, batches, |_, records: Vec<LogRecord>| {
+        self.convert(day, source, batches, |_, records: Vec<LogRecord>| {
             let mut encoder = Encoder::default();
             let rows: Vec<_> = records.into_iter().map(|r| encoder.row(r).0).collect();
             let first_sequence = last + 1;

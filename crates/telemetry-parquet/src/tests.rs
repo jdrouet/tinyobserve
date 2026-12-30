@@ -15,8 +15,9 @@ use std::task::{Context, Poll, Waker};
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use tinyobserve_telemetry::{
-    self as telemetry, Aggregation, AnyValue, Buckets, DEFAULT_METRIC_LIMITS, Histogram, KeyValue,
-    MetricStore, MetricTags, Number, PointValue, StoredDay, Summary, Temporality,
+    self as telemetry, Aggregation, AnyValue, Buckets, DEFAULT_METRIC_LIMITS, DayIdentity,
+    Histogram, KeyValue, MetricStore, MetricTags, Number, PointValue, StoredDay, Summary,
+    Temporality,
 };
 
 use super::*;
@@ -1949,17 +1950,27 @@ fn by_day(batches: &[Vec<Point>]) -> BTreeMap<u64, Vec<Vec<Point>>> {
 
 type Converted = Result<Conversion, ConvertError<Infallible>>;
 
+/// A day of `rows` rows. Its Batch keys take every bit of the record.
+pub(crate) fn day_of(rows: u64) -> DayIdentity {
+    DayIdentity {
+        rows,
+        oldest_unix_nano: 1,
+        newest_unix_nano: 2,
+        batch_keys: u64::MAX,
+    }
+}
+
 fn convert(store: &ParquetMetricStore, day: u64, batches: &[Vec<Point>]) -> Converted {
     let rows = batches.iter().map(Vec::len).sum::<usize>() as u64;
-    store.convert_day(day, rows, batches.iter().cloned().map(Ok))
+    store.convert_day(day, day_of(rows), batches.iter().cloned().map(Ok))
 }
 
 /// Converts from a source that must not be read.
-fn convert_unread(store: &ParquetMetricStore, day: u64, rows: u64) -> Converted {
+fn convert_unread(store: &ParquetMetricStore, day: u64, source: DayIdentity) -> Converted {
     let unread = std::iter::from_fn(|| -> Option<Result<Vec<Point>, Infallible>> {
         panic!("the day was read")
     });
-    store.convert_day(day, rows, unread)
+    store.convert_day(day, source, unread)
 }
 
 /// The name and bytes of every file of the store.
@@ -2085,7 +2096,7 @@ fn a_converted_day_is_not_converted_again() {
     let dir = temp_dir("convert_again");
     let points = large_points(0..20_000);
     let again = |store: &ParquetMetricStore, stage: &str| {
-        let result = convert_unread(store, 0, 20_000).unwrap();
+        let result = convert_unread(store, 0, day_of(20_000)).unwrap();
         assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
     };
     let store = open(&dir);
@@ -2124,13 +2135,35 @@ fn a_day_that_changed_after_its_conversion_is_left_alone() {
     store.append(vec![gauge(4, 1)]).unwrap();
     let before = contents(&dir);
     for rows in [4, 2] {
-        let result = convert_unread(&store, 0, rows);
+        let result = convert_unread(&store, 0, day_of(rows));
         assert!(
             matches!(
                 result,
                 Err(ConvertError::Changed { found, recorded: 3 }) if found == rows
             ),
             "{result:?}"
+        );
+        assert!(contents(&dir) == before, "a file changed");
+    }
+    let same_rows = [
+        DayIdentity {
+            oldest_unix_nano: 0,
+            ..day_of(3)
+        },
+        DayIdentity {
+            newest_unix_nano: 3,
+            ..day_of(3)
+        },
+        DayIdentity {
+            batch_keys: 0,
+            ..day_of(3)
+        },
+    ];
+    for source in same_rows {
+        let result = convert_unread(&store, 0, source);
+        assert!(
+            matches!(result, Err(ConvertError::Replaced)),
+            "{source:?}: {result:?}"
         );
         assert!(contents(&dir) == before, "a file changed");
     }
@@ -2147,7 +2180,11 @@ fn a_day_with_a_missing_point_is_not_marked_as_converted() {
     store.inner.lock().unwrap().flush_bytes = 1;
     let before = contents(&dir);
     let batches = [vec![gauge(1, 10)], vec![gauge(2, 20)]];
-    let result = store.convert_day(0, 3, batches.iter().cloned().map(Ok::<_, Infallible>));
+    let result = store.convert_day(
+        0,
+        day_of(3),
+        batches.iter().cloned().map(Ok::<_, Infallible>),
+    );
     assert!(
         matches!(
             result,
@@ -2161,7 +2198,7 @@ fn a_day_with_a_missing_point_is_not_marked_as_converted() {
     assert!(contents(&dir) == before, "a file changed or stayed");
 
     let source = [Ok(batches[0].clone()), Err(Unreadable)];
-    let result = store.convert_day(0, 2, source);
+    let result = store.convert_day(0, day_of(2), source);
     assert!(
         matches!(result, Err(ConvertError::Source(Unreadable))),
         "{result:?}"
@@ -2245,7 +2282,7 @@ fn a_conversion_that_fails_at_any_step_can_be_run_again() {
                 .days
                 .get("1970-01-01")
                 .and_then(|d| d.converted);
-            assert_eq!(record, committed.then_some(3), "step {after}");
+            assert_eq!(record, committed.then(|| day_of(3)), "step {after}");
             let stored = if committed {
                 in_order(&converted, &live)
             } else {
@@ -2300,7 +2337,7 @@ fn an_empty_day_is_converted() {
     drop(store);
     let store = open(&dir);
     assert_eq!(
-        convert_unread(&store, 0, 0).unwrap(),
+        convert_unread(&store, 0, day_of(0)).unwrap(),
         Conversion::AlreadyConverted
     );
 }
@@ -2311,18 +2348,24 @@ fn a_damaged_conversion_record_is_corrupt() {
     let batch = vec![gauge(1, 1), gauge(2, 1), gauge(3, 1)];
     convert(&open(&dir), 0, &[batch]).unwrap();
     let path = dir.0.join("metrics").join(DAY_FILE);
-    let mut bytes = fs::read(&path).unwrap();
+    let bytes = fs::read(&path).unwrap();
     let key = b"tinyobserve.converted";
     let at = bytes.windows(key.len()).rposition(|window| window == key);
     // The field header and the length of the value come between the key and the value.
     let value = at.unwrap() + key.len() + 2;
-    assert_eq!(bytes[value], b'3');
-    bytes[value] = b'x';
-    fs::write(&path, bytes).unwrap();
-    assert!(matches!(
-        ParquetMetricStore::open(&dir.0),
-        Err(Error::Corrupt(_, "footer metadata"))
-    ));
+    assert_eq!(bytes[value..value + 2], *b"3:");
+    // The header of the value's field. Under another field number, the entry has no value.
+    assert_eq!(bytes[value - 2], 0x18);
+    // Not a number, three numbers instead of four, then no value.
+    for (at, byte) in [(value, b'x'), (value + 1, b'0'), (value - 2, 0x28)] {
+        let mut damaged = bytes.clone();
+        damaged[at] = byte;
+        fs::write(&path, damaged).unwrap();
+        assert!(matches!(
+            ParquetMetricStore::open(&dir.0),
+            Err(Error::Corrupt(_, "footer metadata"))
+        ));
+    }
 }
 
 #[test]

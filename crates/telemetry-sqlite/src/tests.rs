@@ -5901,7 +5901,7 @@ fn clustered(mut points: Vec<Point>) -> Vec<Point> {
 
 fn exported(dir: &Path) -> (u64, Vec<Point>) {
     let day = MetricDay::open(dir, 0).unwrap();
-    let rows = day.rows().unwrap();
+    let rows = day.identity().unwrap().rows;
     (rows, day.flat_map(Result::unwrap).collect())
 }
 
@@ -5950,7 +5950,7 @@ fn an_exported_day_has_every_point_of_each_layout_in_stored_order() {
         };
 
         let day = MetricDay::open(&dir, 0).unwrap();
-        let rows = day.rows().unwrap();
+        let rows = day.identity().unwrap().rows;
         let pages: Vec<Vec<Point>> = day.map(Result::unwrap).collect();
         assert_eq!(pages[0].len(), 4096, "{layout:?}");
         assert!(pages.iter().all(|page| page.len() <= 4096), "{layout:?}");
@@ -6217,7 +6217,7 @@ fn day_files_lists_each_day_with_its_files_main_first() {
 
 fn exported_logs(dir: &Path) -> (u64, Vec<LogRecord>) {
     let day = LogDay::open(dir, 0).unwrap();
-    let rows = day.rows().unwrap();
+    let rows = day.identity().unwrap().rows;
     (rows, day.flat_map(Result::unwrap).collect())
 }
 
@@ -6235,7 +6235,7 @@ fn exported_logs_come_by_time_then_arrival() {
     SqliteStore::open(&dir).unwrap().append(&records).unwrap();
 
     let day = LogDay::open(&dir, 0).unwrap();
-    let rows = day.rows().unwrap();
+    let rows = day.identity().unwrap().rows;
     let pages: Vec<Vec<LogRecord>> = day.map(Result::unwrap).collect();
     records.sort_by_key(|record| record.time_unix_nano);
     let found = pages.concat();
@@ -6319,7 +6319,7 @@ fn a_day_without_a_logs_table_has_no_rows() {
 
 fn exported_spans(dir: &Path) -> (u64, Vec<Vec<Span>>) {
     let day = TraceDay::open(dir, 0).unwrap();
-    let rows = day.rows().unwrap();
+    let rows = day.identity().unwrap().rows;
     (rows, day.map(Result::unwrap).collect())
 }
 
@@ -6367,7 +6367,8 @@ fn the_page_queries_of_spans_seek_both_keys() {
         .append_traces(&[span(1, 1, &attrs("svc"))])
         .unwrap();
     let seeks = |seek: &str| {
-        let day = TraceDay::open(&dir, 0).unwrap();
+        let mut day = TraceDay::open(&dir, 0).unwrap();
+        day.next().unwrap().unwrap();
         let select = day.select.as_deref().unwrap();
         let plan = query_plan(&day.conn, select, &["0", "0"]);
         assert!(plan.iter().any(|step| step.contains(seek)), "{plan:?}");
@@ -6386,6 +6387,13 @@ fn the_page_queries_of_spans_seek_both_keys() {
         .unwrap()
         .execute_batch("CREATE TABLE spans_start_time(x)")
         .unwrap();
+    let day = TraceDay::open(&dir, 0).unwrap();
+    day.identity().unwrap();
+    let select = day.select.as_deref().unwrap();
+    assert!(
+        day.conn.prepare(select).is_err(),
+        "the order is built before the first page"
+    );
     let day = seeks("PRIMARY KEY ((start,span)>(?,?))");
     let temp_store: i64 = day
         .conn
@@ -6427,4 +6435,95 @@ fn a_day_without_a_spans_table_has_no_rows() {
     fs::write(traces_file(&dir, 0), []).unwrap();
 
     assert_eq!(exported_spans(&dir), (0, Vec::new()));
+}
+
+fn identified<T>(day: Result<export::SqliteDay<T>, Error>) -> telemetry::DayIdentity {
+    day.unwrap().identity().unwrap()
+}
+
+#[test]
+fn a_day_is_identified_by_its_rows_times_and_batch_keys() {
+    let stored = |content: u8| {
+        let dir = temp_dir(&format!("export-identity-{content}"));
+        let name = content.to_string();
+        let (shared, resource) = (attrs("s3"), attrs(&name));
+        let mut store = SqliteStore::open(&dir).unwrap();
+        // Only the later Batch depends on the content. `s3` puts the key of the first below the
+        // others in one signal and above them in another, so no single key tells the files apart.
+        store.append(&[record(3, &shared)]).unwrap();
+        store.append(&[record(7, &resource)]).unwrap();
+        store.append_metrics(&[gauge("m", 3, &shared)]).unwrap();
+        store.append_metrics(&[gauge(&name, 7, &resource)]).unwrap();
+        store.append_traces(&[span(0, 3, &shared)]).unwrap();
+        store.append_traces(&[span(content, 7, &resource)]).unwrap();
+        [
+            identified(LogDay::open(&dir, 0)),
+            identified(MetricDay::open(&dir, 0)),
+            identified(TraceDay::open(&dir, 0)),
+        ]
+    };
+    for (first, second) in stored(1).into_iter().zip(stored(2)) {
+        assert_eq!(
+            (first.rows, first.oldest_unix_nano, first.newest_unix_nano),
+            (2, 3, 7)
+        );
+        assert_ne!(first.batch_keys, second.batch_keys);
+        let batch_keys = first.batch_keys;
+        assert_eq!(
+            telemetry::DayIdentity {
+                batch_keys,
+                ..second
+            },
+            first
+        );
+    }
+}
+
+#[test]
+fn log_records_without_a_time_are_told_apart_by_their_times() {
+    let [first, second] = [5, 9].map(|received| {
+        let dir = temp_dir(&format!("export-identity-untimed-{received}"));
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append_received(&[record(0, &attrs("svc"))], received)
+            .unwrap();
+        identified(LogDay::open(&dir, 0))
+    });
+    assert_ne!(first, second);
+    assert_eq!(first.batch_keys, second.batch_keys);
+    assert_eq!((first.oldest_unix_nano, first.newest_unix_nano), (5, 5));
+    assert_eq!((second.oldest_unix_nano, second.newest_unix_nano), (9, 9));
+}
+
+#[test]
+fn an_unchanged_day_keeps_its_identity() {
+    let dir = temp_dir("export-identity-checkpoint");
+    killed_day(&dir, &[int_gauge("m", 1, 1), int_gauge("m", 2, 2)]);
+    let before = identified(MetricDay::open(&dir, 0));
+    run_sql(&dir, "PRAGMA wal_checkpoint(TRUNCATE)");
+    assert_eq!(identified(MetricDay::open(&dir, 0)), before);
+
+    // As an older binary wrote it: opening it for writes adds what is missing.
+    let dir = temp_dir("export-identity-older");
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_traces(&[span(1, 1, &attrs("svc"))])
+        .unwrap();
+    drop_start_time_index(&dir, 0);
+    Connection::open(traces_file(&dir, 0))
+        .unwrap()
+        .execute_batch("DROP TABLE batches")
+        .unwrap();
+    let before = identified(TraceDay::open(&dir, 0));
+    SqliteStore::open(&dir)
+        .unwrap()
+        .ensure_open(Signal::Traces, "1970-01-01")
+        .unwrap();
+    assert!(start_time_index_exists(&dir, 0));
+    let batches: i64 = Connection::open(traces_file(&dir, 0))
+        .unwrap()
+        .query_row("SELECT count(*) FROM batches", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(batches, 0);
+    assert_eq!(identified(TraceDay::open(&dir, 0)), before);
 }

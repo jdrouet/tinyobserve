@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tinyobserve_telemetry::day_name;
+use tinyobserve_telemetry::{DayIdentity, day_name};
 
 use crate::kind::Kind;
 use crate::{Error, ParquetStore, footer};
@@ -21,6 +21,11 @@ pub enum ConvertError<E: std::error::Error + 'static> {
     /// The other store changed the day after its conversion.
     #[error("SQLite has {found} rows and had {recorded} when the day was converted")]
     Changed { found: u64, recorded: u64 },
+    /// The other store holds another day than the converted one, with as many rows.
+    #[error(
+        "SQLite has as many rows as when the day was converted, but their times or Batch keys differ"
+    )]
+    Replaced,
     /// The day file would not hold the rows of the day.
     #[error("expected {rows} rows and {written} were written")]
     Mismatch { rows: u64, written: u64 },
@@ -33,12 +38,12 @@ pub enum ConvertError<E: std::error::Error + 'static> {
 }
 
 impl<K: Kind> ParquetStore<K> {
-    /// Stores the day of index `day`, which `batches` yields in full with its `rows` rows,
+    /// Stores the day of index `day`, which `batches` yields in full and `source` identifies,
     /// unless it was converted before. The caller appends nothing meanwhile.
     pub(crate) fn convert<B, E: std::error::Error + 'static>(
         &self,
         day: u64,
-        rows: u64,
+        source: DayIdentity,
         batches: impl IntoIterator<Item = Result<B, E>>,
         mut record: impl FnMut(&K::Buffer, B) -> K::Record,
     ) -> Result<Conversion, ConvertError<E>> {
@@ -59,15 +64,18 @@ impl<K: Kind> ParquetStore<K> {
                 ))
             })?;
         if let Some(recorded) = recorded {
-            return if recorded == rows {
+            return if recorded == source {
                 Ok(Conversion::AlreadyConverted)
-            } else {
+            } else if recorded.rows != source.rows {
                 Err(ConvertError::Changed {
-                    found: rows,
-                    recorded,
+                    found: source.rows,
+                    recorded: recorded.rows,
                 })
+            } else {
+                Err(ConvertError::Replaced)
             };
         }
+        let rows = source.rows;
         // Numbered from `next + 1`: the flush of the live WAL writes number `next`.
         let segment = |n| dir.join(format!("{name}.{n}.seg.parquet.tmp"));
         let mut temporary: Vec<PathBuf> = Vec::new();
@@ -93,7 +101,7 @@ impl<K: Kind> ParquetStore<K> {
             if written != rows {
                 return Err(ConvertError::Mismatch { rows, written });
             }
-            self.merge_converted(&name, &temporary, rows)
+            self.merge_converted(&name, &temporary, source)
         })();
         if let Err(err) = result {
             // Best effort: `open` removes what stays.

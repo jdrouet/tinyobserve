@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tinyobserve_telemetry::DayIdentity;
+
 use crate::footer::{self, Compacted, Merged};
 use crate::kind::{Inner, Kind};
 use crate::{ConvertError, Error, Fault, ParquetStore, caught, sync_dir};
@@ -103,12 +105,12 @@ impl<K: Kind> ParquetStore<K> {
     }
 
     /// Puts the `temporary` segments of a converted day, then its live files, into `D.parquet`,
-    /// which records the day's `rows`. The caller holds `merging`.
+    /// which records the day as `source`. The caller holds `merging`.
     pub(crate) fn merge_converted<E: std::error::Error + 'static>(
         &self,
         day: &str,
         temporary: &[PathBuf],
-        rows: u64,
+        source: DayIdentity,
     ) -> Result<(), ConvertError<E>> {
         self.write(|inner| inner.flush_day(day))?;
         let (merge, through, live) = self.write(|inner| {
@@ -123,7 +125,7 @@ impl<K: Kind> ParquetStore<K> {
                 inputs.push((segment, path));
             }
             let path = inner.dir.join(format!("{day}.parquet"));
-            let converted = Some(rows);
+            let converted = Some(source);
             let merged = Merged::Through(Compacted { through, converted });
             let merge = Merge::new(inner, day.to_string(), inputs, path, merged);
             Ok((merge, through, live))
@@ -135,9 +137,9 @@ impl<K: Kind> ParquetStore<K> {
         #[cfg(test)]
         self.pause();
         let total = footer::rows(&tmp)?;
-        if total != rows + live {
+        if total != source.rows + live {
             return Err(ConvertError::Mismatch {
-                rows: rows + live,
+                rows: source.rows + live,
                 written: total,
             });
         }

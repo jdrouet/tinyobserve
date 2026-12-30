@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, params_from_iter};
-use tinyobserve_telemetry::{LogRecord, Point, Signal, Span};
+use tinyobserve_telemetry::{DayIdentity, LogRecord, Point, Signal, Span};
 
 use crate::Error;
-use crate::codec::{read_point, read_record, read_span};
+use crate::codec::{FNV_OFFSET, fnv, read_point, read_record, read_span};
 use crate::days::day_name;
 use crate::files::{MAIN_EXT, SIDECAR_EXTS, owned_days};
 use crate::read::{Layout, has_table, layout};
@@ -69,6 +69,10 @@ pub fn day_file(root: &Path, signal: Signal, day: u64) -> Result<DayFile, Error>
 pub struct SqliteDay<T> {
     pub(crate) conn: Connection,
     table: &'static str,
+    /// The column of a row's time.
+    time: &'static str,
+    /// Run before the first page.
+    prepare: Option<&'static str>,
     /// The query of a page. `None` once there is nothing left to read.
     pub(crate) select: Option<String>,
     read: fn(&Row<'_>) -> Result<T, Error>,
@@ -90,6 +94,8 @@ impl SqliteDay<Point> {
             select: layout.map(point_page_sql),
             conn,
             table: "points",
+            time: "time",
+            prepare: None,
             read: read_point,
             columns: POINT_COLUMNS,
             after: vec![i64::MIN; key_columns],
@@ -126,6 +132,8 @@ impl SqliteDay<LogRecord> {
             select: has_table(&conn, "logs")?.then(log_page_sql),
             conn,
             table: "logs",
+            time: "time",
+            prepare: None,
             read: read_record,
             columns: LOG_COLUMNS,
             after: vec![i64::MIN; 2],
@@ -157,18 +165,21 @@ impl SqliteDay<Span> {
         let conn = connect(root, Signal::Traces, day)?;
         let indexed = "SELECT EXISTS(SELECT 1 FROM sqlite_schema
             WHERE type = 'index' AND name = 'spans_start_time')";
+        let mut prepare = None;
         let select = if !has_table(&conn, "spans")? {
             None
         } else if conn.query_row(indexed, [], |row| row.get(0))? {
             Some(time_page_sql("spans", "start_time", SPAN_COLUMNS))
         } else {
-            conn.execute_batch(ORDER_SPANS)?;
+            prepare = Some(ORDER_SPANS);
             Some(ordered_span_page_sql())
         };
         Ok(Self {
             select,
             conn,
             table: "spans",
+            time: "start_time",
+            prepare,
             read: read_span,
             columns: SPAN_COLUMN_COUNT,
             after: vec![i64::MIN; 2],
@@ -192,20 +203,49 @@ fn ordered_span_page_sql() -> String {
 }
 
 impl<T> SqliteDay<T> {
-    /// The rows of the table, counted even when the layout is one that yields none.
-    pub fn rows(&self) -> Result<u64, Error> {
-        if !has_table(&self.conn, self.table)? {
-            return Ok(0);
+    /// What tells this day from another. The rows are counted even when the layout is one that
+    /// yields none.
+    pub fn identity(&self) -> Result<DayIdentity, Error> {
+        let (mut rows, mut oldest, mut newest) = (0, 0, 0);
+        if has_table(&self.conn, self.table)? {
+            // An index that lost an entry would hide the same row from the count and from the pages.
+            let sql = format!(
+                "SELECT count(*), ifnull(min({time}), 0), ifnull(max({time}), 0)
+                 FROM {} NOT INDEXED",
+                self.table,
+                time = self.time
+            );
+            (rows, oldest, newest) = self.conn.query_row(&sql, [], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
         }
-        // An index that lost an entry would hide the same row from the count and from the pages.
-        let sql = format!("SELECT count(*) FROM {} NOT INDEXED", self.table);
-        let rows = self.conn.query_row(&sql, [], |row| row.get::<_, i64>(0))?;
-        Ok(u64::try_from(rows)?)
+        // A file without the table holds no Batch key, like one with an empty table.
+        let mut batch_keys = FNV_OFFSET;
+        if has_table(&self.conn, "batches")? {
+            let mut select = self.conn.prepare("SELECT key FROM batches ORDER BY key")?;
+            let mut keys = select.query([])?;
+            while let Some(row) = keys.next()? {
+                batch_keys = fnv(batch_keys, &row.get::<_, i64>(0)?.to_le_bytes());
+            }
+        }
+        Ok(DayIdentity {
+            rows: u64::try_from(rows)?,
+            oldest_unix_nano: u64::try_from(oldest)?,
+            newest_unix_nano: u64::try_from(newest)?,
+            batch_keys,
+        })
     }
 
     // ponytail: the attributes are decoded for every row, also those of one Series or
     // resource; cache the last ones if it shows up.
     fn page(&mut self) -> Result<Vec<T>, Error> {
+        if let Some(sql) = self.prepare.take() {
+            self.conn.execute_batch(sql)?;
+        }
         let Some(select) = &self.select else {
             return Ok(Vec::new());
         };
