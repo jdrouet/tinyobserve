@@ -15,8 +15,8 @@ use std::sync::{Arc, OnceLock};
 
 use parquet::file::reader::FileReader;
 use tinyobserve_telemetry::{
-    self as telemetry, Cursor, QueryError, Signal, Span, Trace, TracePage, TraceQuery, TraceStore,
-    day_name,
+    self as telemetry, Cursor, DayIdentity, QueryError, Signal, Span, Trace, TracePage, TraceQuery,
+    TraceStore, day_name,
 };
 
 use crate::footer::Merged;
@@ -214,13 +214,13 @@ impl ParquetStore<Traces> {
         self.append_batch(spans)
     }
 
-    /// Stores the day of index `day` from another store, which holds `rows` spans and yields
-    /// all of them in `batches`, in the order equal starts keep. They are numbered after those the
+    /// Stores the day of index `day` from another store, which identifies it as `source` and
+    /// yields all of its spans in `batches`, in the order equal starts keep. They are numbered after those the
     /// day holds. A day is stored once. The caller appends nothing meanwhile.
     pub fn convert_day<E: std::error::Error + 'static>(
         &self,
         day: u64,
-        rows: u64,
+        source: DayIdentity,
         batches: impl IntoIterator<Item = Result<Vec<Span>, E>>,
     ) -> Result<Conversion, ConvertError<E>> {
         let name = day_name(day);
@@ -228,7 +228,7 @@ impl ParquetStore<Traces> {
             let day = inner.days.get(&name);
             Ok(day.map_or(0, |day| day.state.last_sequence))
         })?;
-        self.convert(day, rows, batches, |_, spans: Vec<Span>| {
+        self.convert(day, source, batches, |_, spans: Vec<Span>| {
             let mut encoder = Encoder::default();
             let rows: Vec<_> = spans.into_iter().map(|s| encoder.row(s).0).collect();
             let first_sequence = last + 1;

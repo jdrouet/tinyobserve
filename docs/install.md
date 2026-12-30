@@ -635,7 +635,7 @@ metric days of the sqlite engine, which is not selected, kept until retention bu
 trace days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 ```
 
-A line of the `sqlite` engine leaves out the days that `convert` put in the `parquet` engine, so it is gone once every day of the signal is converted. A day that gained SQLite rows after its conversion is left out too: run `convert` again to find these days. A line of the `parquet` engine counts every Parquet day, converted or not.
+A line of the `sqlite` engine leaves out the days that `convert` put in the `parquet` engine, so it is gone once every day of the signal is converted. A day that gained SQLite rows after its conversion, or whose SQLite file was deleted and written again, is left out too: run `convert` again to find these days. A line of the `parquet` engine counts every Parquet day, converted or not.
 
 With the `parquet` engine for logs, one log search request reads up to 256 MiB of log data. A search that reaches the limit returns what it found, with `next_cursor` to continue, and the filter counts of the Logs page and of `count_logs` answer with `"partial": true`.
 
@@ -746,9 +746,10 @@ The first lines name the signals that are not converted. Then there is one line 
 | `2026-12-10: 10493280 metric points converted` | The day is now in the `parquet` engine. | Nothing. |
 | `2026-12-10: 2000000 log records converted` | The same, for a day of logs. | Nothing. |
 | `2026-12-10: 500000 spans converted` | The same, for a day of traces. | Nothing. |
-| `2026-12-10: already converted`, `2026-12-10: logs already converted`, `2026-12-10: traces already converted` | An earlier run converted this day, and nothing was added. | Nothing. |
+| `2026-12-10: already converted`, `2026-12-10: logs already converted`, `2026-12-10: traces already converted` | An earlier run converted this day, and its SQLite rows are still the ones it converted. | Nothing. |
 | `metrics: no SQLite days to convert`, `logs: no SQLite days to convert`, `traces: no SQLite days to convert` | `storage.data_dir` has no SQLite day of that signal. | Nothing, or check `storage.data_dir` if you expected some. |
 | `2026-12-10: not converted: SQLite has 120 rows and had 100 when the day was converted` | SQLite gained rows after the conversion, because tinyobserve ran with the key of that signal at `"sqlite"` again. The command changed nothing in this day. | Keep the SQLite file. The new rows are visible only with the `sqlite` engine. |
+| `2026-12-10: not converted: SQLite has as many rows as when the day was converted, but their times or Batch keys differ` | The SQLite day is not the one that was converted: its file was deleted, and tinyobserve wrote the day again with the key of that signal at `"sqlite"`. The command changed nothing in this day. | Keep the SQLite file. Its rows are visible only with the `sqlite` engine. |
 | `2026-12-10: not converted: expected 100 rows and 99 were written` | The check of the number of points, records or spans failed. The day is not marked as converted. | Keep the SQLite file, run the command again, and report the day if it fails again. |
 | `2026-12-10: not converted: <reason>` | The SQLite day could not be read. | Fix the cause that the line names, then run the command again. |
 
@@ -775,7 +776,7 @@ rm -- /var/lib/tinyobserve/traces/2026-12-11.sqlite
 
 ##### Delete the SQLite files
 
-The command deletes no SQLite file. Once your dashboards show the converted days of metrics, your log searches show those of logs and your trace searches show those of traces, run the `rm` lines that it printed. To check logs or traces, start tinyobserve and search over the converted days. Run the command again to print the lines again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, `storage.logs = "sqlite"` for logs, or `storage.traces = "sqlite"` for traces, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run. Do not run the line of a day whose file came back after you deleted it: see [Limits](#limits).
+The command deletes no SQLite file. Once your dashboards show the converted days of metrics, your log searches show those of logs and your trace searches show those of traces, run the `rm` lines that it printed. To check logs or traces, start tinyobserve and search over the converted days. Run the command again to print the lines again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, `storage.logs = "sqlite"` for logs, or `storage.traces = "sqlite"` for traces, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run.
 
 With systemd, open a shell as the service user, paste the lines, and leave the shell:
 
@@ -794,7 +795,6 @@ Keep the SQLite files of a day reported as not converted, even if your dashboard
 ##### Limits
 
 - Rows that SQLite adds to a day after its conversion, after a return to the `sqlite` engine, stay hidden from the `parquet` engine.
-- For metrics, logs and traces, `convert` can take a SQLite day that you deleted, and that tinyobserve wrote again after a return to the `sqlite` engine, for the converted one. It does so when the new file has the same number of rows. It then prints `already converted` and an `rm` line, but the new rows are only in SQLite. So do not run the `rm` line of a day whose file came back after you deleted it.
 - A collector that retries, after the switch, a Batch that SQLite had already stored can store it twice.
 - At the same time to the nanosecond, a search treats converted log records and spans as newer than those already in the `parquet` engine when you ran `convert`.
 - While both copies exist, both count for the disk cap, which deletes the oldest days in both formats.

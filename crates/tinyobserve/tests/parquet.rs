@@ -2272,3 +2272,55 @@ fn a_day_with_one_row_is_converted_in_the_singular() {
         .concat();
     assert!(run.stdout.starts_with(&lines), "{}", run.stdout);
 }
+
+#[test]
+fn a_day_deleted_and_written_again_is_not_the_converted_one() {
+    const SQLITE: [&str; 3] = ["sqlite"; 3];
+    const PARQUET: [&str; 3] = ["parquet"; 3];
+    let day = today() - 1;
+    let launch = |dir| Server::launch(dir, SQLITE, 99, "");
+    let server = launch(common::tmp("convert_written_again"));
+    one_of_each(&server, day);
+    let dir = server.stop();
+    let data = dir.join("data");
+    let backup = files(&data, ".sqlite");
+    let run = convert_with(&dir, PARQUET);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    remove_as_printed(&run.stdout, &dir);
+
+    // The same counts and times as before: only the Batch keys differ.
+    write_config(&dir, SQLITE, 99, "");
+    let server = launch(dir);
+    ingest_logs(&server, vec![line(day * DAY, "two")]);
+    ingest_metrics(server.ingest, "svc", vec![gauge("two", day * DAY, 2)]);
+    ingest_traces(&server, vec![span(2, 2, None, "two", day * DAY)]);
+    let dir = server.stop();
+    write_config(&dir, PARQUET, 99, "");
+    let before = files(&data, "");
+
+    let run = convert_with(&dir, PARQUET);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    let name = day_name(day);
+    let refused = "not converted: SQLite has as many rows as when the day was converted, but their times or Batch keys differ";
+    assert_eq!(
+        run.stderr,
+        format!(
+            "{name}: {refused}\n{name}: logs {refused}\n{name}: traces {refused}\nerror: metric days not converted: 1, log days not converted: 1, trace days not converted: 1\n"
+        )
+    );
+    assert!(!run.stdout.contains("rm "), "{}", run.stdout);
+    assert!(files(&data, "") == before, "a file changed");
+
+    for path in files(&data, ".sqlite").keys() {
+        fs::remove_file(path).unwrap();
+    }
+    for (path, bytes) in &backup {
+        fs::write(path, bytes).unwrap();
+    }
+    let run = convert_with(&dir, PARQUET);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let again = format!(
+        "{name}: already converted\n{name}: logs already converted\n{name}: traces already converted\n"
+    );
+    assert!(run.stdout.starts_with(&again), "{}", run.stdout);
+}

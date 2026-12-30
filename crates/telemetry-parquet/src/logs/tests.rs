@@ -9,7 +9,7 @@ use tinyobserve_telemetry::{AnyValue, KeyValue, Severity};
 
 use super::*;
 use crate::rows::{CHUNK_ROWS, LARGEST_READ, MOST_OPEN, Rows};
-use crate::tests::{TempDir, fail_syncs, temp_dir, wait};
+use crate::tests::{TempDir, day_of, fail_syncs, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
 
@@ -766,7 +766,7 @@ fn convert(
     batches: &[Vec<LogRecord>],
 ) -> Result<Conversion, ConvertError<Infallible>> {
     let rows = batches.concat().len() as u64;
-    store.convert_day(0, rows, batches.iter().cloned().map(Ok))
+    store.convert_day(0, day_of(rows), batches.iter().cloned().map(Ok))
 }
 
 /// Records of the other store, at the times of some of `mixed` and of one another.
@@ -948,7 +948,11 @@ fn a_missing_record_leaves_the_day_as_it_was() {
     let store = mixed(&dir);
     let before = contents(&dir);
     let batches = [vec![log(1, "s1")], vec![log(5, "s2")]];
-    let result = store.convert_day(0, 3, batches.iter().cloned().map(Ok::<_, Infallible>));
+    let result = store.convert_day(
+        0,
+        day_of(3),
+        batches.iter().cloned().map(Ok::<_, Infallible>),
+    );
     assert!(
         matches!(
             result,
@@ -973,7 +977,7 @@ fn a_converted_log_day_is_not_converted_again() {
         let unread = std::iter::from_fn(|| -> Option<Result<Vec<LogRecord>, Infallible>> {
             panic!("the source was read")
         });
-        let result = store.convert_day(0, 20_000, unread).unwrap();
+        let result = store.convert_day(0, day_of(20_000), unread).unwrap();
         assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
     };
     let store = open(&dir);
@@ -1005,7 +1009,11 @@ fn a_converted_log_day_is_not_converted_again() {
     again(&store, "compacted and reopened");
     assert_eq!(all(&store), rows);
 
-    let result = store.convert_day(0, 20_001, std::iter::empty::<Result<_, Infallible>>());
+    let result = store.convert_day(
+        0,
+        day_of(20_001),
+        std::iter::empty::<Result<_, Infallible>>(),
+    );
     assert!(
         matches!(
             result,

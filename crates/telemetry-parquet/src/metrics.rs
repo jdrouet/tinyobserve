@@ -13,8 +13,8 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use prost::Message;
 use prost::bytes::Bytes;
 use tinyobserve_telemetry::{
-    self as telemetry, KeyValue, MetricName, MetricQuery, MetricResult, MetricStore, MetricTags,
-    Point, QueryError, Signal, day_name,
+    self as telemetry, DayIdentity, KeyValue, MetricName, MetricQuery, MetricResult, MetricStore,
+    MetricTags, Point, QueryError, Signal, day_name,
 };
 
 use crate::footer::Merged;
@@ -233,15 +233,15 @@ impl ParquetStore<Metrics> {
         self.append_batch(points)
     }
 
-    /// Stores the day of index `day` from another store, which holds `rows` Points and yields
-    /// all of them in `batches`. A day is stored once. The caller appends nothing meanwhile.
+    /// Stores the day of index `day` from another store, which identifies it as `source` and
+    /// yields all of its Points in `batches`. A day is stored once. The caller appends nothing meanwhile.
     pub fn convert_day<E: std::error::Error + 'static>(
         &self,
         day: u64,
-        rows: u64,
+        source: DayIdentity,
         batches: impl IntoIterator<Item = Result<Vec<Point>, E>>,
     ) -> Result<Conversion, ConvertError<E>> {
-        self.convert(day, rows, batches, |buffer, points: Vec<Point>| {
+        self.convert(day, source, batches, |buffer, points: Vec<Point>| {
             record(buffer, &points.iter().collect::<Vec<_>>())
         })
     }

@@ -9,7 +9,7 @@ use tinyobserve_telemetry::{AnyValue, KeyValue, SpanEvent, SpanLink, TraceRoot};
 
 use super::*;
 use crate::rows::{CHUNK_ROWS, LARGEST_READ, MOST_OPEN};
-use crate::tests::{TempDir, temp_dir, wait};
+use crate::tests::{TempDir, day_of, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
 
@@ -767,7 +767,7 @@ fn convert(
     batches: &[Vec<Span>],
 ) -> Result<Conversion, ConvertError<Infallible>> {
     let rows = batches.concat().len() as u64;
-    store.convert_day(0, rows, batches.iter().cloned().map(Ok))
+    store.convert_day(0, day_of(rows), batches.iter().cloned().map(Ok))
 }
 
 /// A day file, a segment and a live WAL.
@@ -871,7 +871,7 @@ fn a_converted_trace_day_is_not_converted_again() {
         let unread = std::iter::from_fn(|| -> Option<Result<Vec<Span>, Infallible>> {
             panic!("the source was read")
         });
-        let result = store.convert_day(0, 3, unread).unwrap();
+        let result = store.convert_day(0, day_of(3), unread).unwrap();
         assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
     };
     let store = open(&dir);
@@ -897,7 +897,7 @@ fn a_converted_trace_day_is_not_converted_again() {
         names(store.trace(&id(1)).unwrap()),
         ["1", "2", "3", "4", "5"]
     );
-    let result = store.convert_day(0, 4, std::iter::empty::<Result<_, Infallible>>());
+    let result = store.convert_day(0, day_of(4), std::iter::empty::<Result<_, Infallible>>());
     assert!(
         matches!(
             result,

@@ -466,6 +466,19 @@ pub struct StoredDay {
     pub has_main: bool,
 }
 
+/// What tells one stored day of a signal from another with the same date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DayIdentity {
+    /// The rows of the signal's table.
+    pub rows: u64,
+    /// The earliest time of a row. 0 without rows, as is the newest.
+    pub oldest_unix_nano: u64,
+    /// The latest time of a row.
+    pub newest_unix_nano: u64,
+    /// A digest of the stored Batch keys.
+    pub batch_keys: u64,
+}
+
 /// Storage organized in UTC days that retention and the disk cap can drop.
 pub trait PartitionStore: Send + Sync {
     /// Every stored day of `signal`, future-dated ones included.

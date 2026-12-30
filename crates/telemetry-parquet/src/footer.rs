@@ -9,7 +9,7 @@ use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use prost::Message;
 use prost::bytes::Bytes;
-use tinyobserve_telemetry::Signal;
+use tinyobserve_telemetry::{DayIdentity, Signal};
 
 use crate::Error;
 
@@ -20,7 +20,8 @@ pub(crate) const SEQUENCE_KEY: &str = "tinyobserve.seq";
 const THROUGH_KEY: &str = "tinyobserve.through";
 /// The lowest segment number a merged segment holds. The highest is its own.
 const FROM_KEY: &str = "tinyobserve.from";
-/// The rows of the converted `SQLite` day that a day file holds.
+/// The converted `SQLite` day that a day file holds, as
+/// `<rows>:<oldest>:<newest>:<batch keys>`.
 const CONVERTED_KEY: &str = "tinyobserve.converted";
 
 /// The segments that a merged file replaces. Those still on disk are stale.
@@ -37,8 +38,8 @@ pub enum Merged {
 pub struct Compacted {
     /// Its segments up to this number.
     pub(crate) through: u64,
-    /// The rows of the converted `SQLite` day, if it was converted.
-    pub(crate) converted: Option<u64>,
+    /// The converted `SQLite` day, if it was converted.
+    pub(crate) converted: Option<DayIdentity>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -69,8 +70,12 @@ pub(crate) fn finish<const N: usize>(
             Merged::From(n) => (FROM_KEY, n, None),
         };
         file.append_key_value_metadata(KeyValue::new(name.to_string(), n.to_string()));
-        if let Some(rows) = converted {
-            let entry = KeyValue::new(CONVERTED_KEY.to_string(), rows.to_string());
+        if let Some(day) = converted {
+            let value = format!(
+                "{}:{}:{}:{}",
+                day.rows, day.oldest_unix_nano, day.newest_unix_nano, day.batch_keys
+            );
+            let entry = KeyValue::new(CONVERTED_KEY.to_string(), value);
             file.append_key_value_metadata(entry);
         }
     }
@@ -84,6 +89,17 @@ fn entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str> {
         .find(|entry| entry.key == name)?
         .value
         .as_deref()
+}
+
+fn identity(entry: &str) -> Option<DayIdentity> {
+    let mut numbers = entry.split(':').map(|number| number.parse().ok());
+    let day = DayIdentity {
+        rows: numbers.next()??,
+        oldest_unix_nano: numbers.next()??,
+        newest_unix_nano: numbers.next()??,
+        batch_keys: numbers.next()??,
+    };
+    numbers.next().is_none().then_some(day)
 }
 
 /// The offset and length of the blob that the footer entry `name` points to.
@@ -135,7 +151,9 @@ pub(crate) fn keys_and_merged(
     let merged = match number(THROUGH_KEY)? {
         Some(through) => Some(Merged::Through(Compacted {
             through,
-            converted: number(CONVERTED_KEY)?,
+            converted: entry(metadata, CONVERTED_KEY)
+                .map(|day| identity(day).ok_or(Error::Corrupt(signal, "footer metadata")))
+                .transpose()?,
         })),
         None => number(FROM_KEY)?.map(Merged::From),
     };

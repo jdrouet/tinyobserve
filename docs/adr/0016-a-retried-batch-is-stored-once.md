@@ -29,7 +29,7 @@ Consequences:
 - Batch keys of Batches with only timed records do not depend on the rule for records with no time.
 - Two different Batch parts with the same 64-bit key lose the second one without an error. We accept that at 64 bits, as ADR 0005 does for a Series id.
 - The `batches` table stays small. Retention deletes whole files (ADR 0011), and a file holds one 8-byte key per Batch part. It also removes the receipts with their day file.
-- Both tables are additive. An older day file gains them on its next write, a neighbour file without receipts counts as no match, and readers and older binaries ignore them.
+- Both tables are additive. An older day file gains them on its next write, a neighbour file without receipts counts as no match, and queries and older binaries ignore them. `convert` reads the Batch keys to recognise a converted day (ADR 0061).
 - A retry redoes the insert work and then rolls it back. The cost is bounded by the size cap of a Batch.
 - WAL with `synchronous=FULL` makes the rows and the key atomic in one file. It cannot tell that two requests are the same Batch. Only the content key does.
 
