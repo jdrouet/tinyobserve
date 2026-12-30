@@ -176,18 +176,18 @@ impl SqliteDay<Span> {
     }
 }
 
-pub(crate) fn span_page_sql() -> String {
+fn span_page_sql() -> String {
     time_page_sql("spans", "start_time", SPAN_COLUMNS)
 }
 
 // Built in memory, as the host may have no directory for temporary files. The rows of a page
 // then follow in time: in arrival order, a merge would hold a part of every segment (ADR 0064).
-pub(crate) const ORDER_SPANS: &str = "PRAGMA temp_store = MEMORY;
+const ORDER_SPANS: &str = "PRAGMA temp_store = MEMORY;
     CREATE TEMP TABLE ordered(start INTEGER, span INTEGER, PRIMARY KEY(start, span)) WITHOUT ROWID;
     INSERT INTO ordered SELECT start_time, rowid FROM spans;";
 
 /// The page query of a file without the start time index.
-pub(crate) fn ordered_span_page_sql() -> String {
+fn ordered_span_page_sql() -> String {
     format!(
         "SELECT {SPAN_COLUMNS}, o.start, o.span
          FROM temp.ordered o CROSS JOIN spans s ON s.rowid = o.span
@@ -201,7 +201,8 @@ impl<T> SqliteDay<T> {
         if !has_table(&self.conn, self.table)? {
             return Ok(0);
         }
-        let sql = format!("SELECT count(*) FROM {}", self.table);
+        // An index that lost an entry would hide the same row from the count and from the pages.
+        let sql = format!("SELECT count(*) FROM {} NOT INDEXED", self.table);
         let rows = self.conn.query_row(&sql, [], |row| row.get::<_, i64>(0))?;
         Ok(u64::try_from(rows)?)
     }

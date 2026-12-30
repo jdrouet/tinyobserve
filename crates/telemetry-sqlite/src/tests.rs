@@ -6381,12 +6381,43 @@ fn the_page_queries_of_spans_seek_both_keys() {
     };
     drop(seeks("(start_time=? AND rowid>?)"));
     drop_start_time_index(&dir, 0);
+    // A table of that name is not the index.
+    Connection::open(traces_file(&dir, 0))
+        .unwrap()
+        .execute_batch("CREATE TABLE spans_start_time(x)")
+        .unwrap();
     let day = seeks("PRIMARY KEY ((start,span)>(?,?))");
     let temp_store: i64 = day
         .conn
         .query_row("PRAGMA temp_store", [], |row| row.get(0))
         .unwrap();
     assert_eq!(temp_store, 2, "the order is not built in memory");
+}
+
+#[test]
+fn a_row_missing_from_the_index_is_counted() {
+    let dir = temp_dir("export-spans-damaged-index");
+    let resource = attrs("svc");
+    let spans: Vec<_> = (1..4).map(|start| span(1, start, &resource)).collect();
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_traces(&spans)
+        .unwrap();
+    drop_start_time_index(&dir, 0);
+    // Built without one row, then declared whole.
+    Connection::open(traces_file(&dir, 0))
+        .unwrap()
+        .execute_batch(
+            "CREATE INDEX spans_start_time ON spans(start_time) WHERE start_time <> 2;
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_schema SET sql = 'CREATE INDEX spans_start_time ON spans(start_time)'
+             WHERE name = 'spans_start_time';",
+        )
+        .unwrap();
+
+    let (rows, pages) = exported_spans(&dir);
+    assert_eq!(rows, 3);
+    assert_eq!(pages.concat().len(), 2);
 }
 
 #[test]
