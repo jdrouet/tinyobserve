@@ -206,11 +206,11 @@ fn line(time: u64, body: &str) -> LogRecord {
     }
 }
 
-fn logs_request(records: Vec<LogRecord>) -> Vec<u8> {
+fn logs_request(service: &str, records: Vec<LogRecord>) -> Vec<u8> {
     ExportLogsServiceRequest {
         resource_logs: vec![ResourceLogs {
             resource: Some(Resource {
-                attributes: vec![attr("service.name", string("svc"))],
+                attributes: vec![attr("service.name", string(service))],
             }),
             scope_logs: vec![ScopeLogs {
                 scope: None,
@@ -222,7 +222,12 @@ fn logs_request(records: Vec<LogRecord>) -> Vec<u8> {
 }
 
 fn ingest_logs(server: &Server, records: Vec<LogRecord>) {
-    let body = logs_request(records);
+    ingest_service_logs(server, "svc", records);
+}
+
+/// Sends the `records` of one service.
+fn ingest_service_logs(server: &Server, service: &str, records: Vec<LogRecord>) {
+    let body = logs_request(service, records);
     let length = body.len().to_string();
     let headers = [
         ("authorization", "Bearer secret"),
@@ -564,7 +569,7 @@ fn a_failed_parquet_write_ends_the_process() {
 #[test]
 fn a_failed_parquet_log_write_ends_the_process() {
     let server = Server::start_logs(common::tmp("parquet_log_writer"), "parquet");
-    let body = logs_request(vec![line(now_nanos(), "lost")]);
+    let body = logs_request("svc", vec![line(now_nanos(), "lost")]);
     let folder = server.logs_dir();
     write_ends_the_process(server, &folder, "/v1/logs", &body);
 }
@@ -1646,30 +1651,6 @@ metrics: not converted, storage.metrics is \"sqlite\"
 
 fn log_summary(dir: &Path, days: &[u64]) -> String {
     summary_of(dir, "log", "your log searches show", days)
-}
-
-/// Sends the `records` of one service.
-fn ingest_service_logs(server: &Server, service: &str, records: Vec<LogRecord>) {
-    let body = ExportLogsServiceRequest {
-        resource_logs: vec![ResourceLogs {
-            resource: Some(Resource {
-                attributes: vec![attr("service.name", string(service))],
-            }),
-            scope_logs: vec![ScopeLogs {
-                scope: None,
-                log_records: records,
-            }],
-        }],
-    }
-    .encode_to_vec();
-    let length = body.len().to_string();
-    let headers = [
-        ("authorization", "Bearer secret"),
-        ("content-type", "application/x-protobuf"),
-        ("content-length", &length),
-    ];
-    let response = exchange(server.ingest, "POST", "/v1/logs", &headers, &body);
-    assert_eq!(response.status, 200);
 }
 
 /// Four Batches of two services for `day`, each with a record at its first nanosecond.
