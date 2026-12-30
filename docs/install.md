@@ -744,6 +744,7 @@ The first lines name the signals that are not converted. Then there is one line 
 | `2026-12-10: 10493280 metric points converted` | The day is now in the `parquet` engine. | Nothing. |
 | `2026-12-10: 2000000 log records converted` | The same, for a day of logs. | Nothing. |
 | `2026-12-10: already converted`, `2026-12-10: logs already converted` | An earlier run converted this day, and nothing was added. | Nothing. |
+| `metrics: no SQLite days to convert`, `logs: no SQLite days to convert` | `storage.data_dir` has no SQLite day of that signal. | Nothing, or check `storage.data_dir` if you expected some. |
 | `2026-12-10: not converted: SQLite has 120 rows and had 100 when the day was converted` | SQLite gained rows after the conversion, because tinyobserve ran with the key of that signal at `"sqlite"` again. The command changed nothing in this day. | Keep the SQLite file. The new rows are visible only with the `sqlite` engine. |
 | `2026-12-10: not converted: expected 100 rows and 99 were written` | The check of the number of points or records failed. The day is not marked as converted. | Keep the SQLite file, run the command again, and report the day if it fails again. |
 | `2026-12-10: not converted: <reason>` | The SQLite day could not be read. | Fix the cause that the line names, then run the command again. |
