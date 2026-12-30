@@ -734,8 +734,9 @@ fn a_reload_keeps_the_engine() {
     assert!(names.all(|name| !name.ends_with(".sqlite")));
 }
 
-/// The `SQLite` layout a seeded day file has: the current one, or one an older version wrote.
+/// The oldest `points` table: rows in the order they were appended.
 const ROWID: &str = "CREATE TABLE points(series INTEGER NOT NULL, time INTEGER NOT NULL, start_time INTEGER NOT NULL, flags INTEGER NOT NULL, value ANY) STRICT;";
+/// A later `points` table: rows by Series and time, the histogram bounds in each value.
 const INLINE: &str = "CREATE TABLE points(series INTEGER NOT NULL, time INTEGER NOT NULL, seq INTEGER NOT NULL, start_time INTEGER NOT NULL, flags INTEGER NOT NULL, value ANY, PRIMARY KEY(series, time, seq)) STRICT, WITHOUT ROWID;";
 
 fn today() -> u64 {
@@ -1116,6 +1117,32 @@ fn the_printed_commands_delete_the_converted_files_and_nothing_else() {
 }
 
 #[test]
+fn the_summary_lists_the_shm_that_reading_a_wal_created() {
+    let day = today() - 1;
+    let server = Server::start(common::tmp("convert_no_shm"), "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(day));
+    let dir = server.kill();
+    let main = sqlite_file(&dir, day);
+    let [wal, shm] =
+        ["-wal", "-shm"].map(|suffix| PathBuf::from(format!("{}{suffix}", main.display())));
+    fs::remove_file(&shm).unwrap();
+    let before = [&main, &wal].map(|file| fs::read(file).unwrap());
+    assert!(!before[1].is_empty(), "no live WAL to read");
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let removal = format!(
+        "rm -- {} {} {}\n",
+        main.display(),
+        wal.display(),
+        shm.display()
+    );
+    assert!(run.stdout.ends_with(&removal), "{}", run.stdout);
+    let after = [&main, &wal].map(|file| fs::read(file).unwrap());
+    assert!(after == before, "the main file or the WAL changed");
+}
+
+#[test]
 fn the_day_of_the_switch_holds_both_parts_once() {
     let day = today();
     let dir = common::tmp("convert_switch");
@@ -1132,7 +1159,7 @@ fn the_day_of_the_switch_holds_both_parts_once() {
         vec![gauge("temp", day * DAY + 2 * SEC, 2)],
     );
     let dir = server.stop();
-    let mut query = json!({
+    let query = json!({
         "name": "temp",
         "start_unix_nano": (day * DAY).to_string(),
         "end_unix_nano": ((day + 1) * DAY).to_string(),
@@ -1156,7 +1183,6 @@ fn the_day_of_the_switch_holds_both_parts_once() {
         run.stdout
     );
     let server = Server::start(dir, "parquet");
-    query["aggregation"] = "sum".into();
     let result = server.post("/api/metrics/query", &query);
     assert_eq!(result["groups"][0]["values"], json!([3.0]), "{result}");
 }
