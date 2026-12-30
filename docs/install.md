@@ -766,7 +766,7 @@ rm -- /var/lib/tinyobserve/logs/2026-12-11.sqlite
 
 ##### Delete the SQLite files
 
-The command deletes nothing. Once your dashboards show the converted days of metrics, and your log searches show those of logs, run the `rm` lines that it printed. To check logs, start tinyobserve and search over the converted days. Run the command again to print them again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, or `storage.logs = "sqlite"` for logs, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run.
+The command deletes nothing. Once your dashboards show the converted days of metrics, and your log searches show those of logs, run the `rm` lines that it printed. To check logs, start tinyobserve and search over the converted days. Run the command again to print the lines again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, or `storage.logs = "sqlite"` for logs, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run.
 
 With systemd, open a shell as the service user, paste the lines, and leave the shell:
 
