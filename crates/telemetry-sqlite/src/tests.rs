@@ -6367,7 +6367,8 @@ fn the_page_queries_of_spans_seek_both_keys() {
         .append_traces(&[span(1, 1, &attrs("svc"))])
         .unwrap();
     let seeks = |seek: &str| {
-        let day = TraceDay::open(&dir, 0).unwrap();
+        let mut day = TraceDay::open(&dir, 0).unwrap();
+        day.next().unwrap().unwrap();
         let select = day.select.as_deref().unwrap();
         let plan = query_plan(&day.conn, select, &["0", "0"]);
         assert!(plan.iter().any(|step| step.contains(seek)), "{plan:?}");
@@ -6386,6 +6387,13 @@ fn the_page_queries_of_spans_seek_both_keys() {
         .unwrap()
         .execute_batch("CREATE TABLE spans_start_time(x)")
         .unwrap();
+    let day = TraceDay::open(&dir, 0).unwrap();
+    day.rows().unwrap();
+    let select = day.select.as_deref().unwrap();
+    assert!(
+        day.conn.prepare(select).is_err(),
+        "the order is built before the first page"
+    );
     let day = seeks("PRIMARY KEY ((start,span)>(?,?))");
     let temp_store: i64 = day
         .conn

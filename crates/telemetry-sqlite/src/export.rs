@@ -69,6 +69,8 @@ pub fn day_file(root: &Path, signal: Signal, day: u64) -> Result<DayFile, Error>
 pub struct SqliteDay<T> {
     pub(crate) conn: Connection,
     table: &'static str,
+    /// Run before the first page.
+    prepare: Option<&'static str>,
     /// The query of a page. `None` once there is nothing left to read.
     pub(crate) select: Option<String>,
     read: fn(&Row<'_>) -> Result<T, Error>,
@@ -90,6 +92,7 @@ impl SqliteDay<Point> {
             select: layout.map(point_page_sql),
             conn,
             table: "points",
+            prepare: None,
             read: read_point,
             columns: POINT_COLUMNS,
             after: vec![i64::MIN; key_columns],
@@ -126,6 +129,7 @@ impl SqliteDay<LogRecord> {
             select: has_table(&conn, "logs")?.then(log_page_sql),
             conn,
             table: "logs",
+            prepare: None,
             read: read_record,
             columns: LOG_COLUMNS,
             after: vec![i64::MIN; 2],
@@ -157,18 +161,20 @@ impl SqliteDay<Span> {
         let conn = connect(root, Signal::Traces, day)?;
         let indexed = "SELECT EXISTS(SELECT 1 FROM sqlite_schema
             WHERE type = 'index' AND name = 'spans_start_time')";
+        let mut prepare = None;
         let select = if !has_table(&conn, "spans")? {
             None
         } else if conn.query_row(indexed, [], |row| row.get(0))? {
             Some(time_page_sql("spans", "start_time", SPAN_COLUMNS))
         } else {
-            conn.execute_batch(ORDER_SPANS)?;
+            prepare = Some(ORDER_SPANS);
             Some(ordered_span_page_sql())
         };
         Ok(Self {
             select,
             conn,
             table: "spans",
+            prepare,
             read: read_span,
             columns: SPAN_COLUMN_COUNT,
             after: vec![i64::MIN; 2],
@@ -206,6 +212,9 @@ impl<T> SqliteDay<T> {
     // ponytail: the attributes are decoded for every row, also those of one Series or
     // resource; cache the last ones if it shows up.
     fn page(&mut self) -> Result<Vec<T>, Error> {
+        if let Some(sql) = self.prepare.take() {
+            self.conn.execute_batch(sql)?;
+        }
         let Some(select) = &self.select else {
             return Ok(Vec::new());
         };
