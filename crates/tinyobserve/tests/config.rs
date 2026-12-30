@@ -713,7 +713,7 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
     use std::os::unix::ffi::OsStringExt;
 
     let bad_utf8 = OsString::from_vec(vec![0xff, 0xfe]);
-    let cases: [Vec<&OsStr>; 4] = [
+    let cases: [Vec<&OsStr>; 7] = [
         vec!["--config".as_ref(), bad_utf8.as_os_str()],
         vec![
             "--check".as_ref(),
@@ -722,15 +722,35 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
         ],
         vec!["--config".as_ref(), "--check".as_ref()],
         vec!["--check".as_ref(), "--config".as_ref(), "--check".as_ref()],
+        vec!["convert".as_ref()],
+        vec!["convert".as_ref(), "--check".as_ref()],
+        vec!["--check".as_ref(), "convert".as_ref()],
     ];
     for args in &cases {
         let out = exec(args);
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
         assert!(
-            out.stderr
-                .contains("usage: tinyobserve [--check] --config <path> | --version"),
+            out.stderr.contains(
+                "usage: tinyobserve [--check] --config <path> | convert --config <path> | --version"
+            ),
             "{args:?}: {}",
             out.stderr
         );
     }
+}
+
+#[cfg(not(feature = "parquet"))]
+#[test]
+fn convert_needs_the_parquet_feature() {
+    // The file does not exist: the refusal comes before the config is read.
+    let out = exec(&[
+        "convert".as_ref(),
+        "--config".as_ref(),
+        "/nonexistent.toml".as_ref(),
+    ]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "error: convert needs a tinyobserve built with the parquet feature\n"
+    );
 }
