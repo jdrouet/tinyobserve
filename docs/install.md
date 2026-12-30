@@ -659,7 +659,7 @@ At startup, tinyobserve reads the footer of each Parquet file and every log of t
 
 `tinyobserve convert --config <path>` copies every SQLite day of metrics into the `parquet` engine, so that queries, dashboards and Monitors still show your history after the switch. It runs while tinyobserve is stopped, and it keeps the SQLite files. Metrics are the only signal it converts, and only when `storage.metrics` is `"parquet"`. If you already switched, follow the same steps: the command adds the SQLite days to what the `parquet` engine stored since.
 
-Install a release that has the `convert` command first (sections 8 and 10). An earlier one only prints its usage.
+Install a release that has the `convert` command first (sections 8 and 10). An earlier one only prints its usage. A tinyobserve from before this command does not take the lock of the data directory, so stop it before converting, also right after an upgrade.
 
 ##### Disk space
 
@@ -758,7 +758,7 @@ rm -- /var/lib/tinyobserve/metrics/2026-12-11.sqlite
 
 ##### Delete the SQLite files
 
-The command deletes nothing. Once your dashboards show the converted days, run the `rm` lines that it printed. Run the command again to print them again, with tinyobserve stopped. The lines use `storage.data_dir` as written in the config: when it is relative, run them from the directory where you ran `convert`.
+The command deletes nothing. Once your dashboards show the converted days, run the `rm` lines that it printed. Run the command again to print them again, with tinyobserve stopped.
 
 With systemd, open a shell as the service user, paste the lines, and leave the shell:
 

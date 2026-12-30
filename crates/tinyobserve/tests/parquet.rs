@@ -1116,6 +1116,61 @@ fn the_printed_commands_delete_the_converted_files_and_nothing_else() {
     assert_eq!(left.into_keys().collect::<Vec<_>>(), [backup]);
 }
 
+/// Runs the `rm` lines of `stdout` from the directory `from`.
+fn remove_as_printed(stdout: &str, from: &Path) {
+    let commands: String = stdout
+        .lines()
+        .filter(|line| line.starts_with("rm "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let shell = Command::new("sh")
+        .args(["-ec", &commands])
+        .current_dir(from)
+        .status()
+        .unwrap();
+    assert!(shell.success(), "{commands}");
+}
+
+/// `tree` without the `SQLite` files of `day`.
+fn without_sqlite_day(
+    mut tree: BTreeMap<PathBuf, Vec<u8>>,
+    dir: &Path,
+    day: u64,
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    let main = sqlite_file(dir, day);
+    assert!(tree.remove(&main).is_some(), "{}", main.display());
+    for suffix in ["-wal", "-shm"] {
+        tree.remove(Path::new(&format!("{}{suffix}", main.display())));
+    }
+    tree
+}
+
+#[test]
+fn the_printed_commands_of_a_relative_data_dir_work_from_any_directory() {
+    let day = today() - 1;
+    let dir = seed(common::tmp("convert_relative"), &[day]);
+    let config = write_config(&dir, ["sqlite", "parquet", "sqlite"], 99, "");
+    let text = fs::read_to_string(&config).unwrap();
+    let relative = text.replace(&format!("{:?}", dir.join("data")), "\"data\"");
+    assert_ne!(relative, text);
+    fs::write(config, relative).unwrap();
+    let elsewhere = dir.join("elsewhere");
+    let decoy = sqlite_file(&elsewhere, day);
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(&decoy, b"another installation").unwrap();
+
+    let mut command = convert_command(&dir);
+    command.current_dir(&*dir);
+    let run = Running::spawn(command).finish(String::new());
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let before = files(&dir, "");
+    remove_as_printed(&run.stdout, &elsewhere);
+    assert!(decoy.exists(), "{}", run.stdout);
+    let after = files(&dir, "");
+    let expected = without_sqlite_day(before, &dir, day);
+    assert!(after == expected, "{:?}", after.keys());
+}
+
 #[test]
 fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     let day = today() - 1;
@@ -1349,6 +1404,38 @@ fn a_full_disk_stops_the_conversion() {
         )
     );
     finishes(&dir, days);
+}
+
+fn send(running: &Running, option: &str) {
+    let pid = running.child.id().to_string();
+    let sent = Command::new("kill").args([option, &pid]).status().unwrap();
+    assert!(sent.success());
+}
+
+#[test]
+fn a_signal_during_the_config_read_stops_the_conversion() {
+    let dir = common::tmp("convert_signal_config");
+    let config = dir.join("config.toml");
+    let made = Command::new("mkfifo").arg(&config).status().unwrap();
+    assert!(made.success());
+    let running = Running::spawn(convert_command(&dir));
+    // Opening for writing returns once the command has opened the FIFO to read it.
+    let (send_writer, opened) = mpsc::channel();
+    thread::spawn(move || send_writer.send(fs::File::options().write(true).open(config)));
+    let writer = opened
+        .recv_timeout(common::TIMEOUT)
+        .expect("the config was not opened")
+        .unwrap();
+    send(&running, "-TERM");
+
+    let run = running.finish(String::new());
+    drop(writer);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "error: stopped by SIGTERM. Run the command again to convert the days left\n"
+    );
+    assert_eq!(run.stdout, "");
 }
 
 #[test]
