@@ -135,7 +135,7 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. For `convert`, one entry per conversion, with the further fields below, and `command` is the `tinyobserve convert` command. |
 | `runs[].append_max_ns` | As the bench reports it: only for an `ingest` on a commit whose bench has the field |
 | `runs[].merge_every`, `merges`, `merge_total_ns`, `merge_max_ns` | As the bench reports them, only for an `ingest` with `parquet-merged` |
-| `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included |
+| `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included. For `convert`, of the whole `tinyobserve convert` process instead. |
 | `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact`, `convert` and the queries of `parquet-merged` only; null for other queries. For `convert`, the files of the data directory after the second run. |
 | `runs[].steal_percent` | `convert` only, as `steal_percent` above, over this conversion alone |
 | `runs[].sqlite_bytes` | `convert` only: the size of all files of the data directory before the conversion. The `lock` files in it are empty. |
