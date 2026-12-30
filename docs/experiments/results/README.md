@@ -40,13 +40,15 @@ scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|d
 scripts/oracle2.sh check
 ```
 
-`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `logs compact`, `metrics compact` and `traces compact`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the storage engine of a bench and defaults to `sqlite`. The measured commit must have the engine.
+`convert` does not time the bench tool: it times `tinyobserve convert`, built from the measured commit, on one SQLite day. It does not take `--profile`.
+
+`--mode` is required. The defaults are `--commit HEAD`, `--size day` and `--runs 5`. `--size 6h` needs a measured commit whose dataset generator has that size. The store and scenario pairs are those of `crates/storage-bench/README.md`, plus `logs compact`, `metrics compact`, `traces compact`, `logs convert`, `metrics convert` and `traces convert`, and the load scenarios are `ingest`, `query` and `mixed`. A relative `--out` is resolved against the directory the command runs from. `--engine` selects the storage engine of a bench and defaults to `sqlite`. The measured commit must have the engine.
 
 | `--engine` | Allowed | What runs |
 |---|---|---|
-| `sqlite` | Every pair but `logs compact`, `metrics compact` and `traces compact` | The bench without `--engine` |
-| `parquet` | Every store | The bench and its setup ingest with `--engine parquet` |
-| `parquet-merged` | Every store, but not `compact` | As `parquet`, with `--merge-every 4` on every ingest |
+| `sqlite` | Every pair but `logs compact`, `metrics compact` and `traces compact` | The bench without `--engine`. For `convert`, the engine of the day it converts. |
+| `parquet` | Every store, but not `convert` | The bench and its setup ingest with `--engine parquet` |
+| `parquet-merged` | Every store, but not `compact` or `convert` | As `parquet`, with `--merge-every 4` on every ingest |
 | `parquet-compacted` | Queries of every store | As `parquet`, with a `compact` step after the setup ingest |
 
 For `load`, `--engine` takes `sqlite` or `parquet`. With `parquet`, the runner builds tinyobserve with the `parquet` feature and sets `storage.metrics = "parquet"` in its config, and `storage.logs = "parquet"` and `storage.traces = "parquet"` if the measured commit has these keys. The measured commit must have the feature. A load result names its engine only in its path and its `invocation`.
@@ -82,9 +84,12 @@ A cold sample starts after the page cache of oracle2 was dropped. A warm run nev
 |---|---|---|
 | bench `ingest` | N fresh processes, each with one sample, with a cache drop before each | The same without the drop |
 | bench query | N fresh processes after a cache drop, each with one sample and no warm-up | One invocation with N samples after one warm-up call |
+| bench `convert` | N conversions of the same day, with a cache drop before each, and another before the second run on the converted day | The same without the drops |
 | load | A cache drop before each run, and a fresh tinyobserve with an empty store for each run | The same without the drop |
 
 `logs compact` and `metrics compact` time one compaction per run. Each run first ingests into a fresh directory without timing it, drops the cache when cold, then removes the store after listing its files. `started_at`, `finished_at` and `steal_percent` therefore cover these ingests too.
+
+Each `convert` run starts from the same SQLite day and no Parquet file: the runner removes the Parquet file after each run. Runs after the first also find the two empty `lock` files that `tinyobserve convert` leaves.
 
 A warm bench query therefore has one entry in `runs`, and that entry holds all N samples. Every other result has one entry per run.
 
@@ -93,6 +98,8 @@ For a load `query`, setup loads the dataset into the store again for each run, s
 ## Where the data lives
 
 The bench dataset is generated on the workstation and copied to oracle2 with the binary. It uses the default seed and start of ADR 0046.
+
+For `convert`, the dataset stays on the workstation. The setup ingest runs there, before the lock is taken, and the SQLite day it wrote is copied to oracle2 with `tinyobserve` and a config that selects Parquet for the store. That copied SQLite file may be less fragmented than one that grew over a day.
 
 The load dataset is generated on the workstation with a start of 24 hours before the run, and stays there, because k6 reads it there. It is not copied. The start is recorded as `dataset_start`.
 
@@ -121,23 +128,30 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 
 | Field | Meaning |
 |---|---|
-| `store`, `scenario` | As in `crates/storage-bench/README.md`, plus `compact` |
+| `store`, `scenario` | As in `crates/storage-bench/README.md`, plus `compact` and `convert` |
 | `engine` | The `--engine` of the runner. Older results have no `engine` and measured SQLite. |
 | `seed`, `dataset_start` | Always 1, and the default start of the generator |
-| `setup_command` | The untimed ingest that built the store a query reads, followed by `&&` and the compaction for `parquet-compacted`. For `compact`, the ingest of the first run. Null for `ingest`. |
-| `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. |
+| `setup_command` | The untimed ingest that built the store a query reads, followed by `&&` and the compaction for `parquet-compacted`. For `compact`, the ingest of the first run. For `convert`, the ingest that ran on the workstation. Null for `ingest`. |
+| `runs` | `{command, samples, items, rusage, store_files}` for each invocation. `command` is the bench command without the timing wrapper. For `convert`, one entry per conversion, with the further fields below, and `command` is the `tinyobserve convert` command. |
 | `runs[].append_max_ns` | As the bench reports it: only for an `ingest` on a commit whose bench has the field |
 | `runs[].merge_every`, `merges`, `merge_total_ns`, `merge_max_ns` | As the bench reports them, only for an `ingest` with `parquet-merged` |
 | `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included |
-| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact` and the queries of `parquet-merged` only; null for other queries. |
+| `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact`, `convert` and the queries of `parquet-merged` only; null for other queries. For `convert`, the files of the data directory after the second run. |
+| `runs[].steal_percent` | `convert` only, as `steal_percent` above, over this conversion alone |
+| `runs[].sqlite_bytes` | `convert` only: the size of all files of the data directory before the conversion. The `lock` files in it are empty. |
+| `runs[].parquet_bytes` | `convert` only: the size of the Parquet day file after the conversion |
+| `runs[].disk_growth_bytes` | `convert` only: the largest sampled size of the data directory during the conversion, minus its size before. It is sampled each second, so it is a lower bound. |
+| `runs[].second_rusage` | `convert` only: as `rusage`, for a second `tinyobserve convert` on the day already converted |
 | `unit` | `ns` |
 | `median`, `min`, `max` | Over all samples. An even count takes the lower middle value plus half the gap, floored to an integer. Null if any sample is null. |
-| `samples` | All samples, in run order |
-| `items` | Items per call, from the first invocation |
+| `samples` | All samples, in run order. For `convert`, one per run: the GNU time wall seconds in ns, so their resolution is 10 ms. |
+| `items` | Items per call, from the first invocation. For `convert`, the rows converted. |
 | `items_per_second` | `items` divided by the median, for `ingest`. Null otherwise. |
 | `max_rss_kib`, `cpu_percent` | `median`, `min` and `max` over the runs of the peak RSS in KiB and of the CPU use, `(user_s + sys_s) * 100 / wall_s`, where 100 is one vCPU. These cover the whole process, so they are secondary to the load `server_*` figures for the ingest RSS and CPU. |
 
 A bench run fails when the tool prints anything other than one result line with the expected commit and sample count. A query that reaches its deadline makes the run fail and no result is written.
+
+A `convert` run also fails when the setup ingest on the workstation does not print its one result line, when the conversion does not report the number of rows that ingest wrote, when the second run does not report the day as already converted, or when the data directory does not hold exactly the same SQLite files at the same sizes, the new Parquet day file and `lock` files.
 
 ## Load fields
 
