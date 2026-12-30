@@ -74,7 +74,7 @@ _Avoid_: time series, stream, metric (when the labelled instance is meant)
 A resource attribute or data-point attribute of a Series. Shown together on the Metrics page, marked by kind, since queries filter them differently.
 
 **Engine**:
-The storage format that holds the log records, the metric Points or the Spans, `sqlite` or `parquet`, chosen by `storage.logs`, `storage.metrics` and `storage.traces`. Each engine reads only its own days; `tinyobserve convert` copies the SQLite days of metrics and logs into `parquet`.
+The storage format that holds the log records, the metric Points or the Spans, `sqlite` or `parquet`, chosen by `storage.logs`, `storage.metrics` and `storage.traces`. Each engine reads only its own days; `tinyobserve convert` copies the SQLite days into `parquet`.
 _Avoid_: backend, driver
 
 **Segment**:

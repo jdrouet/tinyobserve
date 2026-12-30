@@ -553,16 +553,16 @@ jobs:
               --data-binary @span.bin \
               http://127.0.0.1:4318/v1/traces
           }
-          traces_found() {
+          spans_found() {
             now="$(date +%s)"
             curl --silent --show-error --fail --max-time 5 --request POST \
               --header "Authorization: Bearer $api" \
               --header 'Content-Type: application/json' \
               --data "{\"start_unix_nano\": \"$(( (now - 3600) * 1000000000 ))\", \"end_unix_nano\": \"$(( (now + 60) * 1000000000 ))\"}" \
-              http://127.0.0.1:8080/api/traces/search | jq '.traces | length'
+              http://127.0.0.1:8080/api/traces/search | jq '[.traces[].span_count] | add // 0'
           }
           post_span
-          test "$(traces_found)" = 1
+          test "$(spans_found)" = 1
           sudo sed -i -e 's/^#logs = "sqlite"$/logs = "parquet"/' -e 's/^#metrics = "sqlite"$/metrics = "parquet"/' -e 's/^#traces = "sqlite"$/traces = "parquet"/' "$conf"
           test "$(sudo grep -cE '^(logs|metrics|traces) = "parquet"$' "$conf")" = 3
           mark
@@ -574,9 +574,9 @@ jobs:
           post_record "$ingest"
           test "$(logs_found)" = 1
           test -n "$(sudo find /var/lib/tinyobserve/logs -name '*.wal' -size +0)"
-          test "$(traces_found)" = 0
+          test "$(spans_found)" = 0
           post_span
-          test "$(traces_found)" = 1
+          test "$(spans_found)" = 1
           test -n "$(sudo find /var/lib/tinyobserve/traces -name '*.wal' -size +0)"
           sudo sed -i -E 's/^(logs|metrics|traces) = "parquet"$/#\1 = "sqlite"/' "$conf"
           mark
@@ -585,9 +585,9 @@ jobs:
           wait_journal 'log days of the parquet engine, which is not selected, kept until retention but not queried: '
           wait_journal 'trace days of the parquet engine, which is not selected, kept until retention but not queried: '
           test "$(logs_found)" -ge 1
-          test "$(traces_found)" = 1
+          test "$(spans_found)" = 1
 
-          # Stored logs and metrics are converted to Parquet by the procedure of the install guide
+          # Stored metrics, logs and traces are converted to Parquet by the procedure of the install guide
           # One gauge point of 42.5 under a name that nothing else writes
           post_metric() {
             python3 -I -c 'import struct, sys, time; field = lambda tag, body: tag + bytes([len(body)]) + body; point = b"\x19" + struct.pack("<Q", time.time_ns()) + b"\x21" + struct.pack("<d", 42.5); metric = field(b"\x0a", b"smoke.converted") + field(b"\x2a", field(b"\x0a", point)); sys.stdout.buffer.write(field(b"\x0a", field(b"\x12", field(b"\x12", metric))))' > metric.bin
@@ -620,13 +620,14 @@ jobs:
           sqlite_logs="$(logs_found)"
           test "$sqlite_logs" -ge 1
           sudo systemctl stop tinyobserve
-          sudo sed -i -e 's/^#logs = "sqlite"$/logs = "parquet"/' -e 's/^#metrics = "sqlite"$/metrics = "parquet"/' "$conf"
-          test "$(sudo grep -cE '^(logs|metrics) = "parquet"$' "$conf")" = 2
+          sudo sed -i -e 's/^#logs = "sqlite"$/logs = "parquet"/' -e 's/^#metrics = "sqlite"$/metrics = "parquet"/' -e 's/^#traces = "sqlite"$/traces = "parquet"/' "$conf"
+          test "$(sudo grep -cE '^(logs|metrics|traces) = "parquet"$' "$conf")" = 3
           # The point is hidden until the conversion, so the answer after it comes from Parquet
           sudo systemctl reset-failed tinyobserve
           sudo systemctl start tinyobserve
           wait_ready
           test "$(metric_values)" = '[]'
+          test "$(spans_found)" = 1
           # The record of the earlier Parquet run makes this a day of both engines
           parquet_logs="$(logs_found)"
           test "$parquet_logs" -ge 1
@@ -636,6 +637,8 @@ jobs:
           grep -qE '^metric days converted: [1-9][0-9]*, their SQLite files use [0-9]+ MB$' convert.log
           grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}: [0-9]+ log records converted$' convert.log
           grep -qE '^log days converted: [1-9][0-9]*, their SQLite files use [0-9]+ MB$' convert.log
+          grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}: [0-9]+ spans? converted$' convert.log
+          grep -qE '^trace days converted: [1-9][0-9]*, their SQLite files use [0-9]+ MB$' convert.log
           others="$(sudo find /var/lib/tinyobserve ! -user tinyobserve)"
           test -z "$others"
           mark
@@ -644,16 +647,19 @@ jobs:
           wait_ready
           test "$(metric_values)" = '[42.5]'
           test "$(logs_found)" = "$((sqlite_logs + parquet_logs))"
+          # One span from each engine, in one trace
+          test "$(spans_found)" = 2
           wait_journal 'metric days of the sqlite engine, which is not selected, kept until retention but not queried: '
           wait_journal 'api listening on 127.0.0.1:8080'
           test "$(systemctl is-active tinyobserve)" = active
-          sudo sed -i -E 's/^(logs|metrics) = "parquet"$/#\1 = "sqlite"/' "$conf"
-          test "$(sudo grep -cE '^#(logs|metrics) = "sqlite"$' "$conf")" = 2
+          sudo sed -i -E 's/^(logs|metrics|traces) = "parquet"$/#\1 = "sqlite"/' "$conf"
+          test "$(sudo grep -cE '^#(logs|metrics|traces) = "sqlite"$' "$conf")" = 3
           sudo systemctl reset-failed tinyobserve
           sudo systemctl restart tinyobserve
           wait_ready
           test "$(metric_values)" = '[42.5]'
           test "$(logs_found)" = "$sqlite_logs"
+          test "$(spans_found)" = 1
 
           # Upgrade keeps the edited config and restarts the service
           echo '# local edit' | sudo tee -a "$conf" > /dev/null

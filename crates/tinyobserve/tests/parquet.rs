@@ -18,8 +18,9 @@ use tinyobserve_telemetry::{LogCountQuery, LogStore, Number, Point, PointValue, 
 use tinyobserve_telemetry_otlp::{
     AnyValue, ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest,
     Gauge, Histogram, HistogramDataPoint, LogRecord, Metric, NumberDataPoint, Resource,
-    ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans, Span, Sum,
-    Summary, SummaryDataPoint, ValueAtQuantile, any_value, metric, number_data_point,
+    ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans, Span,
+    SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value, metric,
+    number_data_point,
 };
 use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetMetricStore};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
@@ -1605,7 +1606,7 @@ fn converting_while_the_service_runs_is_refused() {
 #[test]
 fn signals_that_are_not_converted_are_named() {
     let dir = seed(common::tmp("convert_signals"), &[today() - 1]);
-    write_config(&dir, ["sqlite", "sqlite", "parquet"], 99, "");
+    write_config(&dir, ["sqlite", "sqlite", "sqlite"], 99, "");
     let before = files(&dir.join("data/metrics"), "");
     let run = Running::spawn(convert_command(&dir)).finish(String::new());
     let after = files(&dir.join("data/metrics"), "");
@@ -1618,7 +1619,7 @@ fn signals_that_are_not_converted_are_named() {
     assert_eq!(
         run.stdout,
         "logs: not converted, storage.logs is \"sqlite\"
-traces: not converted, this version converts only metrics and logs
+traces: not converted, storage.traces is \"sqlite\"
 metrics: not converted, storage.metrics is \"sqlite\"
 "
     );
@@ -1982,6 +1983,238 @@ fn a_full_disk_in_the_logs_part_keeps_the_converted_metrics() {
             day_name(metric_day),
             summary(&dir, &[metric_day]),
             log_summary(&dir, &[])
+        )
+    );
+}
+
+const TRACES_ONLY: [&str; 3] = ["sqlite", "sqlite", "parquet"];
+
+fn trace_summary(dir: &Path, days: &[u64]) -> String {
+    summary_of(dir, "trace", "your trace searches show", days)
+}
+
+/// Four Batches of two services for the day of index `index`, each with three traces of a root
+/// and a child. The roots of all Batches start at the same three times.
+fn varied_spans(server: &Server, day: u64, index: u8) {
+    for (batch, service) in (0..4_u8).zip(["api", "web"].into_iter().cycle()) {
+        let spans = (0..3_u8)
+            .flat_map(|n| {
+                let trace = index * 12 + batch * 3 + n + 1;
+                let start = day * DAY + u64::from(n) * SEC;
+                let mut root = span(trace, 1, None, if n == 0 { "get" } else { "put" }, start);
+                root.end_time_unix_nano = start + if n == 1 { SEC } else { 5 * SEC };
+                let k = if n == 1 { "b" } else { "a" };
+                root.attributes = vec![attr("k", string(k))];
+                let mut child = span(trace, 2, Some(1), "query", start + SEC / 2);
+                if n == 0 {
+                    child.status = Some(SpanStatus {
+                        code: 2,
+                        message: "failed".into(),
+                    });
+                }
+                [root, child]
+            })
+            .collect();
+        ingest_service_spans(server, service, spans);
+    }
+}
+
+/// Every search answer over the days from `first` up to `end`, then the lookup of every trace.
+fn trace_answers(server: &Server, first: u64, end: u64) -> Vec<Value> {
+    let range = json!({
+        "start_unix_nano": (first * DAY).to_string(),
+        "end_unix_nano": (end * DAY).to_string(),
+    });
+    let conditions = [
+        ("service", json!("api")),
+        ("operation", json!("get")),
+        ("min_duration_nanos", json!((3 * SEC).to_string())),
+        ("attributes", json!({"k": "a"})),
+        ("errors_only", json!(true)),
+    ];
+    let mut all = range.clone();
+    let mut filters = vec![range.clone()];
+    for (key, value) in conditions {
+        let mut filter = range.clone();
+        filter[key] = value.clone();
+        all[key] = value;
+        filters.push(filter);
+    }
+    filters.push(all);
+    let everything = searched(server, "traces", &range, 100);
+    let mut answers = Vec::new();
+    for (n, filter) in filters.iter().enumerate() {
+        for limit in [100, 2] {
+            let found = searched(server, "traces", filter, limit);
+            assert!(!found.is_empty(), "{filter}");
+            assert_eq!(found.len() < everything.len(), n > 0, "{filter}");
+            answers.push(found.into());
+        }
+    }
+    for trace in &everything {
+        let id = json!({"trace_id": trace["trace_id"]});
+        answers.push(server.post("/api/traces/get", &id));
+    }
+    answers
+}
+
+/// Whether the traces day file has the index of the start times.
+fn start_time_indexed(dir: &Path, day: u64) -> bool {
+    let conn = rusqlite::Connection::open(day_file_of(dir, "traces", day)).unwrap();
+    let count = "SELECT count(*) FROM sqlite_schema WHERE name = 'spans_start_time'";
+    conn.query_row(count, [], |row| row.get::<_, i64>(0))
+        .unwrap()
+        == 1
+}
+
+#[test]
+fn converted_traces_answer_like_sqlite_did() {
+    let now = today();
+    let days = [now - 3, now - 2, now - 1];
+    let server = Server::start_traces(common::tmp("convert_traces"), "sqlite");
+    for (index, day) in (0..).zip(days) {
+        varied_spans(&server, day, index);
+    }
+    // One trace over the midnight between the first two days.
+    let midnight = days[1] * DAY;
+    ingest_service_spans(
+        &server,
+        "api",
+        vec![
+            span(100, 1, None, "midnight", midnight - 10 * SEC),
+            span(100, 2, Some(1), "after midnight", midnight + SEC),
+        ],
+    );
+    let expected = trace_answers(&server, days[0], now);
+    let dir = server.stop();
+    // As a day file of a version from before the index.
+    sql(
+        &day_file_of(&dir, "traces", days[1]),
+        "DROP INDEX spans_start_time",
+    );
+    assert!(start_time_indexed(&dir, days[0]));
+    assert!(!start_time_indexed(&dir, days[1]));
+
+    let run = convert_with(&dir, TRACES_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let lines: String = days
+        .iter()
+        .zip([25, 25, 24])
+        .map(|(&day, spans)| format!("{}: {spans} spans converted\n", day_name(day)))
+        .collect();
+    let printed = format!(
+        "logs: not converted, storage.logs is \"sqlite\"
+metrics: not converted, storage.metrics is \"sqlite\"
+{lines}{}",
+        trace_summary(&dir, &days)
+    );
+
+    let server = Server::start_traces(dir, "parquet");
+    assert_eq!(trace_answers(&server, days[0], now), expected);
+    assert_eq!(run.stdout, printed);
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn the_day_of_the_switch_holds_the_spans_of_both_parts_once() {
+    let day = today();
+    let server = Server::start_traces(common::tmp("convert_trace_switch"), "sqlite");
+    // Each part numbers its span at the shared time first.
+    ingest_traces(
+        &server,
+        vec![
+            span(5, 1, None, "sqlite", day * DAY + SEC),
+            span(1, 1, None, "root", day * DAY + SEC),
+            span(3, 1, None, "root", day * DAY - 10 * SEC),
+        ],
+    );
+    let server = Server::start_traces(server.stop(), "parquet");
+    ingest_traces(
+        &server,
+        vec![
+            span(4, 1, None, "parquet", day * DAY + SEC),
+            span(1, 2, Some(1), "child", day * DAY + 2 * SEC),
+            span(3, 2, Some(1), "child", day * DAY + 3 * SEC),
+        ],
+    );
+    let dir = server.kill();
+    let wal = files(&dir.join("data/traces"), ".wal");
+    assert!(wal.values().any(|log| !log.is_empty()), "no live WAL");
+
+    let run = convert_with(&dir, TRACES_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let check = |server: &Server| {
+        let range = json!({
+            "start_unix_nano": (day * DAY).to_string(),
+            "end_unix_nano": ((day + 1) * DAY).to_string(),
+        });
+        let found = searched(server, "traces", &range, 1);
+        let ids: Vec<_> = found.iter().map(|trace| &trace["trace_id"]).collect();
+        let expected = [3, 1, 5, 4].map(|trace| format!("0{trace}").repeat(16));
+        assert_eq!(json!(ids), json!(expected));
+        for trace in [1, 3] {
+            let id = format!("0{trace}").repeat(16);
+            let got = server.post("/api/traces/get", &json!({"trace_id": id}));
+            let spans = got["spans"].as_array().unwrap().iter();
+            let names: Vec<_> = spans.map(|span| span["name"].clone()).collect();
+            assert_eq!(names, ["root", "child"], "{got}");
+            assert_eq!(got["span_count"], 2, "{got}");
+            assert_eq!(got["incomplete"], false, "{got}");
+        }
+    };
+    let server = Server::start_traces(dir, "parquet");
+    check(&server);
+    let dir = server.stop();
+
+    let run = convert_with(&dir, TRACES_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let again = format!("{}: traces already converted\n", day_name(day));
+    assert!(run.stdout.contains(&again), "{}", run.stdout);
+    check(&Server::start_traces(dir, "parquet"));
+}
+
+#[test]
+fn a_trace_day_that_is_not_converted_stops_no_other() {
+    let [gained, garbage, good] = [today() - 3, today() - 2, today() - 1];
+    let spans = |day: u64| {
+        vec![
+            span(1, 1, None, "first", day * DAY),
+            span(1, 2, Some(1), "second", day * DAY + SEC),
+        ]
+    };
+    let server = Server::start_traces(common::tmp("convert_trace_failures"), "sqlite");
+    ingest_traces(&server, spans(gained));
+    let dir = server.stop();
+    let run = convert_with(&dir, TRACES_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+
+    let server = Server::start_traces(dir, "sqlite");
+    ingest_traces(
+        &server,
+        vec![span(2, 1, None, "third", gained * DAY + 2 * SEC)],
+    );
+    ingest_traces(&server, spans(good));
+    let dir = server.stop();
+    fs::write(day_file_of(&dir, "traces", garbage), [b'x'; 4096]).unwrap();
+
+    let run = convert_with(&dir, ["parquet", "parquet", "parquet"]);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "{}: traces not converted: SQLite has 3 rows and had 2 when the day was converted\n{}: traces not converted: file is not a database\nerror: trace days not converted: 2\n",
+            day_name(gained),
+            day_name(garbage)
+        )
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "metrics: no SQLite days to convert\nlogs: no SQLite days to convert\n{}: 2 spans converted\n{}{}{}",
+            day_name(good),
+            summary(&dir, &[]),
+            log_summary(&dir, &[]),
+            trace_summary(&dir, &[good])
         )
     );
 }

@@ -11,6 +11,7 @@ The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind 
 5. **Duplicates as in ADR 0016.** A day part of a Batch has a key over its rows. Every span has a start time, so there are no receipts.
 6. **Budgets.** A search examines at most 256 MiB of column data and trace indexes. A lookup returns at most 10000 spans and 2 MiB, as the SQLite adapter does. Every read has a 10 s deadline, which starts after its first wait for the writes in progress.
 7. **A config key.** `storage.traces` is `"sqlite"`, the default, or `"parquet"`, with the rules of ADR 0061 and independent of the other keys.
+8. **Spans converted from SQLite (ADR 0061)** get the sequence numbers after those the day holds, in SQLite's order of start time and arrival. They carry no Batch key, since a page read from SQLite is not a Batch, so the key of a record is optional. A day file without the start time index (ADR 0006) is read through an order built in memory, about 20 bytes per span.
 
 ## Consequences
 
@@ -19,9 +20,12 @@ The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind 
 - The Batch keys of every stored day stay in memory.
 - Each merge rebuilds the index of its file, and holds 8 bytes per span in memory to do it.
 - As for metrics, a write waits while a segment is written, and a file with a damaged footer stops the start.
+- In a day with spans from both engines, at the same nanosecond the converted spans are listed as the newer ones.
 
 ## Considered Options
 
 - **Rows grouped by trace**: rejected. It saves 0.5% of the size on the synthetic day, and makes the newest-first read harder.
 - **Bloom filters**: rejected. They say which file holds a trace, not which row.
 - **A stored summary per trace**: rejected. A late span, or a second file with spans of the trace, makes it wrong.
+- **Read a day file without the start time index in arrival order**: the temporary segments then overlap in time, and the merge holds a part of each. A shuffled day of 40,000 spans of 16 KB took 694 MB, against 43 MB.
+- **Sort such a file for each page**: the time grows with the square of the day.
