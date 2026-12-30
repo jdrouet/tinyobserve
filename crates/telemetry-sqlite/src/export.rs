@@ -31,26 +31,33 @@ pub struct MetricDayFile {
 /// The metrics days with a main file, oldest first. A missing directory has none.
 pub fn metric_day_files(root: &Path) -> Result<Vec<MetricDayFile>, Error> {
     let dir = root.join(Signal::Metrics.as_str());
-    let mut days = Vec::new();
-    for (day, owned) in owned_days(&dir)? {
-        if !owned.contains(&MAIN_EXT) {
-            continue;
-        }
-        let mut file = MetricDayFile {
-            day,
-            files: Vec::new(),
-            bytes: 0,
-        };
-        for ext in std::iter::once(MAIN_EXT).chain(SIDECAR_EXTS) {
-            if owned.contains(&ext) {
-                let path = dir.join(format!("{}.{ext}", day_name(day)));
-                file.bytes += fs::metadata(&path)?.len();
+    let days = owned_days(&dir)?.into_iter();
+    days.filter(|(_, owned)| owned.contains(&MAIN_EXT))
+        .map(|(day, _)| metric_day_file(root, day))
+        .collect()
+}
+
+/// The files of one metrics day. A day without its main file is an error.
+pub fn metric_day_file(root: &Path, day: u64) -> Result<MetricDayFile, Error> {
+    let dir = root.join(Signal::Metrics.as_str());
+    let mut file = MetricDayFile {
+        day,
+        files: Vec::new(),
+        bytes: 0,
+    };
+    for ext in std::iter::once(MAIN_EXT).chain(SIDECAR_EXTS) {
+        let path = dir.join(format!("{}.{ext}", day_name(day)));
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_file() => {
+                file.bytes += found.len();
                 file.files.push(path);
             }
+            Ok(_) => {}
+            Err(err) if ext != MAIN_EXT && err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
         }
-        days.push(file);
     }
-    Ok(days)
+    Ok(file)
 }
 
 /// The Points of one metrics day, in stored order and in pages, within one read transaction.
