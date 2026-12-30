@@ -1186,6 +1186,9 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
 
     let run = convert(&dir);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let from_wal = format!("{}: 14 metric points converted\n", day_name(day));
+    assert!(run.stdout.contains(&from_wal), "{}", run.stdout);
+    assert_eq!(stored_points(&dir, day).len(), 14);
     let removal = format!(
         "rm -- {} {} {}\n",
         main.display(),
