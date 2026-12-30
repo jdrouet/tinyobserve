@@ -669,7 +669,7 @@ For metrics, as an example, on one generated day of 10.5 million metric points w
 
 For logs, as an indication from one generated day of 2 million log records on an 8-core x86_64 host with an SSD, with no Parquet data before: the SQLite file used 492 MB and the Parquet day file 72 MB. The data directory grew by at most 143 MB during the run. The command took about 15 seconds and about 60 MB of memory. Text compresses less than metric points, so plan for free space of about a sixth of your SQLite log files, plus a sixth of the largest day. The ratio depends on the text of your logs.
 
-For traces, as an indication from one generated day of 530,000 spans on an 8-core x86_64 host with an SSD, with no Parquet data before: the SQLite file used 309 MB and the Parquet day file 27 MB. The data directory grew by at most 55 MB during the run. The command took about 7 seconds and about 70 MB of memory. A day file that tinyobserve last wrote before v0.12.0 has no index of start times, and converting the same day without that index took about 5 MB more memory. Plan for free space of about a fifth of your SQLite trace files, plus a fifth of the largest day. The ratio depends on the attributes of your spans.
+For traces, as an indication from one generated day of 530,000 spans on an 8-core x86_64 host with an SSD, with no Parquet data before: the SQLite file used 309 MB and the Parquet day file 27 MB. The data directory grew by at most 55 MB during the run. The command took about 7 seconds and about 70 MB of memory. A day file that tinyobserve last wrote before v0.12.0 has no index of start times, and converting the same day without that index took about 5 MB more memory. Plan for free space of about a tenth of your SQLite trace files, plus a tenth of the largest day. The ratio depends on the attributes of your spans.
 
 During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both before you convert many days.
 
@@ -691,7 +691,7 @@ Check the free space with `df`. Both copies count for `disk_cap_percent`: if the
    sudo -u tinyobserve tinyobserve convert --config /etc/tinyobserve/config.toml
    ```
 
-   If a `token_env` names a variable, the command needs it to be set, to any value, because it does not read the `Environment=` or `EnvironmentFile=` of the unit: `sudo -u tinyobserve env NTFY_TOKEN=unused tinyobserve convert --config /etc/tinyobserve/config.toml`.
+   If a `token_env` names a variable, the command needs it to be set, to any non-empty value, because it does not read the `Environment=` or `EnvironmentFile=` of the unit: `sudo -u tinyobserve env NTFY_TOKEN=unused tinyobserve convert --config /etc/tinyobserve/config.toml`.
 
 4. Start tinyobserve:
 
@@ -754,9 +754,9 @@ The first lines name the signals that are not converted. Then there is one line 
 
 A day with one row has the singular, as in `1 span converted`.
 
-A line about a day of logs or traces has `logs` or `traces` after the date, as in `2026-12-10: logs not converted: <reason>`.
+A `not converted` line about a day of logs or traces has `logs` or `traces` after the date, as in `2026-12-10: logs not converted: <reason>`.
 
-A day that is not converted does not stop the others, of any signal, and the command then ends with exit status 1 and an error that counts these days, such as `error: metric days not converted: 1, log days not converted: 2`. A failure of the `parquet` store, such as a full disk, stops the run for every signal with `error: stopped at <day>: <reason>. Run the command again to convert the days left`, with `logs <day>` or `traces <day>` in place of `<day>` for a day of logs or traces. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT. Run the command again to convert the days left`, with `SIGTERM` in place of `SIGINT` for `docker stop`. In both cases, the finished days stay converted, and the next run continues with the days left.
+A day that is not converted does not stop the others, of any signal, and the command then ends with exit status 1 and an error that counts these days, such as `error: metric days not converted: 1, log days not converted: 2`. A failure of the `parquet` store, such as a full disk, stops the run for every signal with `error: stopped at <day>: <reason>. Run the command again to convert the days left`, with `logs <day>` or `traces <day>` in place of `<day>` for a day of logs or traces. A data directory or a `parquet` store that cannot be opened stops the run with `error: cannot use storage.data_dir <directory>: <reason>`. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT. Run the command again to convert the days left`, with `SIGTERM` in place of `SIGINT` for `docker stop`. In all these cases, the finished days stay converted, and the next run continues with the days left.
 
 For each signal that it converts, the output ends with the number of days converted by this run and by earlier ones, the disk space their SQLite files use, and one `rm` line for each of these days:
 
@@ -775,7 +775,7 @@ rm -- /var/lib/tinyobserve/traces/2026-12-11.sqlite
 
 ##### Delete the SQLite files
 
-The command deletes nothing. Once your dashboards show the converted days of metrics, your log searches show those of logs and your trace searches show those of traces, run the `rm` lines that it printed. To check logs or traces, start tinyobserve and search over the converted days. Run the command again to print the lines again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, `storage.logs = "sqlite"` for logs, or `storage.traces = "sqlite"` for traces, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run.
+The command deletes no SQLite file. Once your dashboards show the converted days of metrics, your log searches show those of logs and your trace searches show those of traces, run the `rm` lines that it printed. To check logs or traces, start tinyobserve and search over the converted days. Run the command again to print the lines again, with tinyobserve stopped. The lines of a signal are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"`, `storage.logs = "sqlite"` for logs, or `storage.traces = "sqlite"` for traces, since the run that printed them. If it has, stop tinyobserve, set the key to `"parquet"`, run `convert` again and use only the lines of that run. Do not run the line of a day whose file came back after you deleted it: see [Limits](#limits).
 
 With systemd, open a shell as the service user, paste the lines, and leave the shell:
 
@@ -794,8 +794,9 @@ Keep the SQLite files of a day reported as not converted, even if your dashboard
 ##### Limits
 
 - Rows that SQLite adds to a day after its conversion, after a return to the `sqlite` engine, stay hidden from the `parquet` engine.
+- For metrics, logs and traces, `convert` can take a SQLite day that you deleted, and that tinyobserve wrote again after a return to the `sqlite` engine, for the converted one. It does so when the new file has the same number of rows. It then prints `already converted` and an `rm` line, but the new rows are only in SQLite. So do not run the `rm` line of a day whose file came back after you deleted it.
 - A collector that retries, after the switch, a Batch that SQLite had already stored can store it twice.
-- In a day with logs or traces from both engines, the records or spans with the same time to the nanosecond are listed with those from SQLite first.
+- At the same time to the nanosecond, a search treats converted log records and spans as newer than those already in the `parquet` engine when you ran `convert`.
 - While both copies exist, both count for the disk cap, which deletes the oldest days in both formats.
 - A converted day follows Retention and the disk cap like any other day. If a later `convert` brings back a day that was deleted from the `parquet` engine only, the same rules apply to it.
 - Going back to an older version that has the `parquet` engine but no `convert` keeps the converted days readable. If that version merges such a day again, it drops the record of the conversion, and a later `convert` stores the day twice. Delete the SQLite files of the converted days before you downgrade.

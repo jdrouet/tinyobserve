@@ -27,5 +27,5 @@ The `parquet` engine of ADR 0060 and ADR 0062 also stores spans. It sits behind 
 - **Rows grouped by trace**: rejected. It saves 0.5% of the size on the synthetic day, and makes the newest-first read harder.
 - **Bloom filters**: rejected. They say which file holds a trace, not which row.
 - **A stored summary per trace**: rejected. A late span, or a second file with spans of the trace, makes it wrong.
-- **Read a day file without the start time index in arrival order**: the temporary segments then overlap in time, and the merge holds a part of each. A shuffled day of 40,000 spans of 16 KB took 694 MB, against 43 MB.
+- **Read a day file without the start time index in arrival order**: the temporary segments then overlap in time, and the merge holds a part of each. A shuffled day of 40,000 spans of 16 KB took about 700 MB of memory, against less than 50 MB.
 - **Sort such a file for each page**: the time grows with the square of the day.
