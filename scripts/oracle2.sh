@@ -1060,8 +1060,7 @@ bench_one() {
     die "run $2 printed output that is not one result line with $3 sample(s): $(x head -c 300 "$work/b.out")"
   fi
   [ -z "$profile" ] || return 0
-  remote "cat $run/rusage" >"$work/rusage" || die "cannot read the resource use of run $2"
-  usage=$(rusage_json "$work/rusage") || die "run $2 left no usable resource use"
+  read_rusage "$2"
   files=null
   [ -z "${4:-}" ] || list_files "$2" "$4"
   x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" \
