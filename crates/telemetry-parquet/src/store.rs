@@ -142,6 +142,18 @@ impl<K: Kind> ParquetHandle<K> {
         answered(listed.await, "reader stopped")
     }
 
+    /// The days converted from `SQLite`.
+    pub async fn converted_days(&self) -> Result<Vec<u64>, QueryError> {
+        self.read(|store, _| {
+            let inner = store.inner.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
+            let converted = inner.days.iter().filter(|(_, day)| day.converted.is_some());
+            Ok(converted
+                .filter_map(|(name, _)| crate::day_index(name))
+                .collect())
+        })
+        .await
+    }
+
     /// Deletes a day, after the merge in progress.
     pub async fn drop_day(&self, day: u64) -> Result<(), telemetry::Error> {
         let (reply, dropped) = oneshot::channel();

@@ -635,7 +635,7 @@ metric days of the sqlite engine, which is not selected, kept until retention bu
 trace days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 ```
 
-These lines count converted days too, while their SQLite files exist. Searches and queries read those days from the `parquet` engine.
+A line of the `sqlite` engine leaves out the days that `convert` put in the `parquet` engine, so it is gone once every day of the signal is converted. A day that gained SQLite rows after its conversion is left out too: run `convert` again to find these days. A line of the `parquet` engine counts every Parquet day, converted or not.
 
 With the `parquet` engine for logs, one log search request reads up to 256 MiB of log data. A search that reaches the limit returns what it found, with `next_cursor` to continue, and the filter counts of the Logs page and of `count_logs` answer with `"partial": true`.
 

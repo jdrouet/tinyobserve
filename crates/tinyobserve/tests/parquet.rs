@@ -2218,3 +2218,38 @@ fn a_trace_day_that_is_not_converted_stops_no_other() {
         )
     );
 }
+
+/// Sends one row of each signal at the start of `day`.
+fn one_of_each(server: &Server, day: u64) {
+    ingest_logs(server, vec![line(day * DAY, "one")]);
+    ingest_metrics(server.ingest, "svc", vec![gauge("one", day * DAY, 1)]);
+    ingest_traces(server, vec![span(1, 1, None, "one", day * DAY)]);
+}
+
+#[test]
+fn the_startup_line_counts_only_the_days_not_converted() {
+    const SQLITE: [&str; 3] = ["sqlite"; 3];
+    const PARQUET: [&str; 3] = ["parquet"; 3];
+    let [first, second] = [today() - 2, today() - 1];
+    let launch = |dir, engines| Server::launch(dir, engines, 99, "");
+    let check = |server: &Server, line: Option<(&str, usize)>| {
+        for noun in ["log", "metric", "trace"] {
+            let expected = line.map(|(engine, days)| unselected_line(noun, engine, days));
+            assert_eq!(server.unselected(noun), expected.as_deref(), "{noun}");
+        }
+    };
+    let server = launch(common::tmp("convert_startup_line"), SQLITE);
+    one_of_each(&server, first);
+    let dir = server.stop();
+    let run = convert_with(&dir, PARQUET);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+
+    let server = launch(dir, PARQUET);
+    check(&server, None);
+    one_of_each(&server, second);
+    let server = launch(server.stop(), SQLITE);
+    check(&server, Some(("parquet", 2)));
+    one_of_each(&server, second);
+    let server = launch(server.stop(), PARQUET);
+    check(&server, Some(("sqlite", 1)));
+}

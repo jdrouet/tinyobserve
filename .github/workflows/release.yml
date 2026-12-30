@@ -624,8 +624,10 @@ jobs:
           test "$(sudo grep -cE '^(logs|metrics|traces) = "parquet"$' "$conf")" = 3
           # The point is hidden until the conversion, so the answer after it comes from Parquet
           sudo systemctl reset-failed tinyobserve
+          mark
           sudo systemctl start tinyobserve
           wait_ready
+          wait_journal 'metric days of the sqlite engine, which is not selected, kept until retention but not queried: '
           test "$(metric_values)" = '[]'
           test "$(spans_found)" = 1
           # The record of the earlier Parquet run makes this a day of both engines
@@ -649,8 +651,12 @@ jobs:
           test "$(logs_found)" = "$((sqlite_logs + parquet_logs))"
           # One span from each engine, in one trace
           test "$(spans_found)" = 2
-          wait_journal 'metric days of the sqlite engine, which is not selected, kept until retention but not queried: '
           wait_journal 'api listening on 127.0.0.1:8080'
+          # Every SQLite day is converted, so no line says that some are hidden
+          sudo journalctl -b -u tinyobserve --after-cursor "$cursor" --no-pager | tee start.log > /dev/null
+          if grep -F 'not queried' start.log; then
+            exit 1
+          fi
           test "$(systemctl is-active tinyobserve)" = active
           sudo sed -i -E 's/^(logs|metrics|traces) = "parquet"$/#\1 = "sqlite"/' "$conf"
           test "$(sudo grep -cE '^#(logs|metrics|traces) = "sqlite"$' "$conf")" = 3

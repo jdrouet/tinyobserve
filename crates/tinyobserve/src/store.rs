@@ -127,15 +127,20 @@ impl Store {
     pub async fn report_unselected_days(&self) {
         for signal in Signal::ALL {
             let noun = noun(signal);
-            let selected = match signal {
-                Signal::Logs => self.parquet_logs().is_some(),
-                Signal::Metrics => self.parquet_metrics().is_some(),
-                Signal::Traces => self.parquet_traces().is_some(),
-            };
-            let (engine, days) = if selected {
-                ("sqlite", self.sqlite.stored_days(signal).await)
-            } else {
-                ("parquet", self.parquet_days(signal).await)
+            let (engine, days) = match self.converted_days(signal).await {
+                // The converted days are queried from Parquet, so they are not hidden.
+                Some(Ok(converted)) => {
+                    let days = self.sqlite.stored_days(signal).await.map(|mut days| {
+                        days.retain(|day| !converted.contains(&day.day));
+                        days
+                    });
+                    ("sqlite", days)
+                }
+                Some(Err(err)) => {
+                    eprintln!("listing the parquet {noun} days failed: {err}");
+                    continue;
+                }
+                None => ("parquet", self.parquet_days(signal).await),
             };
             match days.map(|days| days.iter().filter(|day| day.has_main).count()) {
                 Ok(0) => {}
@@ -145,6 +150,16 @@ impl Store {
                 Err(err) => eprintln!("listing the {engine} {noun} days failed: {err}"),
             }
         }
+    }
+
+    /// The converted days of `signal`, if Parquet is its engine.
+    #[cfg(feature = "parquet")]
+    async fn converted_days(&self, signal: Signal) -> Option<Result<Vec<u64>, QueryError>> {
+        Some(match signal {
+            Signal::Logs => self.parquet_logs()?.converted_days().await,
+            Signal::Metrics => self.parquet_metrics()?.converted_days().await,
+            Signal::Traces => self.parquet_traces()?.converted_days().await,
+        })
     }
 
     pub async fn writer_stopped(&self) {
