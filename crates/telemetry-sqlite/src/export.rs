@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, params_from_iter};
-use tinyobserve_telemetry::{Point, Signal};
+use tinyobserve_telemetry::{LogRecord, Point, Signal};
 
 use crate::Error;
-use crate::codec::read_point;
+use crate::codec::{read_point, read_record};
 use crate::days::day_name;
 use crate::files::{MAIN_EXT, SIDECAR_EXTS, owned_days};
 use crate::read::{Layout, has_table, layout};
@@ -20,6 +20,8 @@ const PAGE_ROWS: usize = 4096;
 pub(crate) const PAGE_BYTES: usize = 4 << 20;
 /// The columns ahead of the key, in the order `read_point` takes them.
 const POINT_COLUMNS: usize = 12;
+/// The columns ahead of the key, in the order `read_record` takes them.
+const LOG_COLUMNS: usize = 12;
 
 pub struct DayFile {
     pub day: u64,
@@ -108,6 +110,35 @@ fn point_page_sql(layout: Layout) -> String {
             s.attributes, p.start_time, p.time, p.flags, p.value, {bounds}, {key}
          FROM points p CROSS JOIN series s ON s.id = p.series {join}
          WHERE ({key}) > ({after}) ORDER BY {key} LIMIT {PAGE_ROWS}"
+    )
+}
+
+/// The records of one logs day, by time and then arrival.
+pub type LogDay = SqliteDay<LogRecord>;
+
+impl SqliteDay<LogRecord> {
+    pub fn open(root: &Path, day: u64) -> Result<Self, Error> {
+        let conn = connect(root, Signal::Logs, day)?;
+        Ok(Self {
+            select: has_table(&conn, "logs")?.then(log_page_sql),
+            conn,
+            table: "logs",
+            read: read_record,
+            columns: LOG_COLUMNS,
+            after: vec![i64::MIN; 2],
+        })
+    }
+}
+
+// Two arms, so that the index seeks both keys: a row value comparison seeks only the time.
+pub(crate) fn log_page_sql() -> String {
+    let columns = "time, observed, severity_number, severity_text, scope_name, scope_version,
+        body, attributes, resource_attributes, trace_id, span_id, flags, time, rowid";
+    format!(
+        "SELECT {columns} FROM logs WHERE time = ?1 AND rowid > ?2
+         UNION ALL
+         SELECT {columns} FROM logs WHERE time > ?1
+         ORDER BY time, rowid LIMIT {PAGE_ROWS}"
     )
 }
 

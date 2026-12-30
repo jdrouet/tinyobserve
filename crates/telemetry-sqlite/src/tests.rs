@@ -6214,3 +6214,105 @@ fn day_files_lists_each_day_with_its_files_main_first() {
         assert!(day_file(&dir, signal, 3).is_err());
     }
 }
+
+fn exported_logs(dir: &Path) -> (u64, Vec<LogRecord>) {
+    let day = LogDay::open(dir, 0).unwrap();
+    let rows = day.rows().unwrap();
+    (rows, day.flat_map(Result::unwrap).collect())
+}
+
+#[test]
+fn exported_logs_come_by_time_then_arrival() {
+    let dir = temp_dir("export-logs-order");
+    let resource = attrs("svc");
+    let numbered = |time, flags| LogRecord {
+        flags,
+        ..record(time, &resource)
+    };
+    // Over a page at one time, then earlier times that arrive later.
+    let mut records: Vec<_> = (0..5000).map(|i| numbered(100, i)).collect();
+    records.extend((5000..5010).map(|i| numbered(u64::from(i % 3), i)));
+    SqliteStore::open(&dir).unwrap().append(&records).unwrap();
+
+    let day = LogDay::open(&dir, 0).unwrap();
+    let rows = day.rows().unwrap();
+    let pages: Vec<Vec<LogRecord>> = day.map(Result::unwrap).collect();
+    records.sort_by_key(|record| record.time_unix_nano);
+    let found = pages.concat();
+    assert_eq!(found.len(), records.len());
+    assert!(found == records, "the records are in another order");
+    assert_eq!(rows, 5010);
+    assert_eq!(pages[0].len(), 4096);
+    assert!(pages.iter().all(|page| page.len() <= 4096));
+}
+
+#[test]
+fn a_logs_file_older_than_its_index_and_side_tables_is_exported() {
+    let dir = temp_dir("export-logs-oldest");
+    fs::create_dir_all(dir.join("logs")).unwrap();
+    fs::copy(FIXTURE, dir.join("logs/1970-01-01.sqlite")).unwrap();
+
+    let (rows, found) = exported_logs(&dir);
+    let expected = fixture_records();
+    assert_eq!(rows, 12);
+    assert_eq!(found.len(), expected.len());
+    let last = expected.len() - 1;
+    assert_eq!(found[..last], expected[..last]);
+    for (found, expected) in found.iter().zip(&expected) {
+        assert_eq!(blobs(found), blobs(expected));
+    }
+}
+
+#[test]
+fn a_page_of_large_bodies_stops_at_the_byte_bound() {
+    let dir = temp_dir("export-logs-large");
+    let resource = attrs("svc");
+    let body = "x".repeat(64 << 10);
+    let records: Vec<_> = (0..200)
+        .map(|time| LogRecord {
+            body: Some(AnyValue::String(body.clone())),
+            ..record(time, &resource)
+        })
+        .collect();
+    SqliteStore::open(&dir).unwrap().append(&records).unwrap();
+
+    let pages: Vec<Vec<LogRecord>> = LogDay::open(&dir, 0).unwrap().map(Result::unwrap).collect();
+    for page in &pages {
+        assert!(
+            (page.len() - 1) * body.len() < export::PAGE_BYTES,
+            "a page of {} rows",
+            page.len()
+        );
+    }
+    assert!(pages.concat() == records, "the records differ");
+}
+
+#[test]
+fn the_page_query_of_logs_seeks_both_keys() {
+    let dir = temp_dir("export-logs-plan");
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append(&[record(1, &attrs("svc"))])
+        .unwrap();
+    let conn = Connection::open(dir.join("logs/1970-01-01.sqlite")).unwrap();
+
+    let plan = query_plan(&conn, &export::log_page_sql(), &["0", "0"]);
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("(time=? AND rowid>?)")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn a_day_without_a_logs_table_has_no_rows() {
+    let dir = temp_dir("export-logs-half-built");
+    fs::create_dir_all(dir.join("logs")).unwrap();
+    fs::write(dir.join("logs/1970-01-01.sqlite"), []).unwrap();
+
+    assert_eq!(exported_logs(&dir), (0, Vec::new()));
+}
