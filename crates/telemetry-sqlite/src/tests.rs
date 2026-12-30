@@ -6208,4 +6208,7 @@ fn metric_day_files_lists_each_day_with_its_files_main_first() {
             (1, files(&["1970-01-02.sqlite"]), 5),
         ]
     );
+
+    fs::create_dir(metrics.join("1970-01-04.sqlite")).unwrap();
+    assert!(metric_day_file(&dir, 3).is_err());
 }

@@ -52,6 +52,7 @@ pub fn metric_day_file(root: &Path, day: u64) -> Result<MetricDayFile, Error> {
                 file.bytes += found.len();
                 file.files.push(path);
             }
+            Ok(_) if ext == MAIN_EXT => return Err(refused(&path, "is not a regular file")),
             Ok(_) => {}
             Err(err) if ext != MAIN_EXT && err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(err.into()),
