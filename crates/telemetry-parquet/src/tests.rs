@@ -2178,7 +2178,7 @@ fn a_merge_that_loses_a_row_is_not_committed() {
     smaller.compact().unwrap();
     let dir = temp_dir("convert_lost_row");
     let store = open(&dir);
-    segments(&store, 1..2);
+    segments(&store, 1..3);
     store.compact().unwrap();
     fs::copy(
         other.0.join("metrics").join(DAY_FILE),
@@ -2191,16 +2191,10 @@ fn a_merge_that_loses_a_row_is_not_committed() {
         let tmp = dir.join("1970-01-01.parquet.tmp");
         fs::copy(dir.join("../smaller"), tmp).unwrap();
     });
-    let result = convert(&store, 0, &[vec![gauge(2, 1), gauge(3, 1)]]);
-    assert!(
-        matches!(
-            result,
-            Err(ConvertError::Mismatch {
-                rows: 2,
-                written: 0
-            })
-        ),
-        "{result:?}"
+    let result = convert(&store, 0, &[vec![gauge(3, 1), gauge(4, 1)]]);
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "expected 4 rows and 1 were written"
     );
     assert!(contents(&dir) == before, "a file changed or stayed");
 }
@@ -2242,7 +2236,32 @@ fn a_conversion_that_fails_at_any_step_can_be_run_again() {
             );
             drop(store);
             let store = open(&dir);
-            convert(&store, 0, &batches).unwrap();
+            // Only the last step, the directory sync, comes after the rename.
+            let committed = after == steps - 1;
+            let record = store
+                .inner
+                .lock()
+                .unwrap()
+                .days
+                .get("1970-01-01")
+                .and_then(|d| d.converted);
+            assert_eq!(record, committed.then_some(3), "step {after}");
+            let stored = if committed {
+                in_order(&converted, &live)
+            } else {
+                debug(&live)
+            };
+            assert_eq!(scanned(&store, 0, 10), stored, "step {after}");
+            for point in &live {
+                store.append(vec![point.clone()]).unwrap();
+            }
+            assert_eq!(scanned(&store, 0, 10), stored, "retried at step {after}");
+            let again = if committed {
+                Conversion::AlreadyConverted
+            } else {
+                Conversion::Converted
+            };
+            assert_eq!(convert(&store, 0, &batches).unwrap(), again);
             assert_eq!(
                 scanned(&store, 0, 10),
                 in_order(&converted, &live),
@@ -2326,4 +2345,53 @@ fn a_dropped_day_can_be_converted_again() {
     store.drop_day(0).unwrap();
     assert_eq!(convert(&store, 0, &batches).unwrap(), Conversion::Converted);
     assert_eq!(scanned(&store, 0, 10), gauges(1..2));
+}
+
+#[test]
+fn a_batch_equal_to_a_converted_one_is_a_retry() {
+    let dir = temp_dir("convert_retry");
+    let batch = vec![gauge(1, 1), gauge(2, 1)];
+    let store = open(&dir);
+    convert(&store, 0, std::slice::from_ref(&batch)).unwrap();
+    store.append(batch.clone()).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..3));
+    drop(store);
+    let store = open(&dir);
+    store.append(batch).unwrap();
+    assert_eq!(scanned(&store, 0, 10), gauges(1..3), "reopened");
+}
+
+#[test]
+fn an_append_after_a_failed_merge_of_a_conversion_survives_a_restart() {
+    let other = temp_dir("convert_failed_smaller");
+    let smaller = stored(&other, &[vec![gauge(9, 9)]], &[]);
+    smaller.compact().unwrap();
+    let dir = temp_dir("convert_failed_append");
+    open(&dir).append(vec![gauge(9, 9)]).unwrap();
+    let wal = dir.0.join("metrics/1970-01-01.0.wal");
+    let file = OpenOptions::new().write(true).open(wal).unwrap();
+    file.set_len(5).unwrap();
+    let store = open(&dir);
+    fs::copy(
+        other.0.join("metrics").join(DAY_FILE),
+        dir.0.join("smaller"),
+    )
+    .unwrap();
+    *store.paused.lock().unwrap() = Some(|store| {
+        let dir = store.inner.lock().unwrap().dir.clone();
+        let tmp = dir.join("1970-01-01.parquet.tmp");
+        fs::copy(dir.join("../smaller"), tmp).unwrap();
+    });
+    let batches = [vec![gauge(1, 1), gauge(3, 1)]];
+    let result = convert(&store, 0, &batches);
+    assert!(
+        matches!(result, Err(ConvertError::Mismatch { .. })),
+        "{result:?}"
+    );
+    store.append(vec![gauge(2, 1)]).unwrap();
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(scanned(&store, 0, 10), gauges(2..3));
+    assert_eq!(convert(&store, 0, &batches).unwrap(), Conversion::Converted);
+    assert_eq!(scanned(&store, 0, 10), gauges(1..4));
 }

@@ -22,7 +22,7 @@ pub enum ConvertError<E: std::error::Error + 'static> {
     #[error("SQLite has {found} rows and had {recorded} when the day was converted")]
     Changed { found: u64, recorded: u64 },
     /// The day file would not hold the rows of the day.
-    #[error("SQLite has {rows} rows and {written} were written")]
+    #[error("expected {rows} rows and {written} were written")]
     Mismatch { rows: u64, written: u64 },
     /// The day could not be read.
     #[error(transparent)]

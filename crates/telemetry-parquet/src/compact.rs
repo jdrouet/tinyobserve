@@ -135,13 +135,17 @@ impl<K: Kind> ParquetStore<K> {
         self.pause();
         let total = footer::rows(&tmp)?;
         if total != rows + live {
-            let written = total.saturating_sub(live);
-            return Err(ConvertError::Mismatch { rows, written });
+            return Err(ConvertError::Mismatch {
+                rows: rows + live,
+                written: total,
+            });
         }
         self.commit(&merge, &tmp)?;
         // Later appends go above `through`, or `open` would take their WAL for a merged one.
         self.write(|inner| {
             let day = inner.days.entry(merge.day.clone()).or_default();
+            // As a reopen would, so a Batch equal to a converted one is a retry now too.
+            K::load(&mut day.state, &merge.path)?;
             day.next = through + 1;
             day.wal = None;
             Ok(())
