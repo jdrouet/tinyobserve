@@ -2354,10 +2354,12 @@ fn a_damaged_conversion_record_is_corrupt() {
     // The field header and the length of the value come between the key and the value.
     let value = at.unwrap() + key.len() + 2;
     assert_eq!(bytes[value..value + 2], *b"3:");
-    // Not a number, then three numbers instead of four.
-    for (offset, byte) in [(0, b'x'), (1, b'0')] {
+    // The header of the value's field. Under another field number, the entry has no value.
+    assert_eq!(bytes[value - 2], 0x18);
+    // Not a number, three numbers instead of four, then no value.
+    for (at, byte) in [(value, b'x'), (value + 1, b'0'), (value - 2, 0x28)] {
         let mut damaged = bytes.clone();
-        damaged[value + offset] = byte;
+        damaged[at] = byte;
         fs::write(&path, damaged).unwrap();
         assert!(matches!(
             ParquetMetricStore::open(&dir.0),

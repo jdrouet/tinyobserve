@@ -84,11 +84,9 @@ pub(crate) fn finish<const N: usize>(
 
 fn entry<'a>(metadata: &'a ParquetMetaData, name: &str) -> Option<&'a str> {
     let entries = metadata.file_metadata().key_value_metadata()?;
-    entries
-        .iter()
-        .find(|entry| entry.key == name)?
-        .value
-        .as_deref()
+    let entry = entries.iter().find(|entry| entry.key == name)?;
+    // Without a value the entry is damaged, not absent: an empty one fails every parser.
+    Some(entry.value.as_deref().unwrap_or_default())
 }
 
 fn identity(entry: &str) -> Option<DayIdentity> {
