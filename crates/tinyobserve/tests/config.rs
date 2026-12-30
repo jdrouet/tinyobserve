@@ -735,7 +735,9 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
     use std::os::unix::ffi::OsStringExt;
 
     let bad_utf8 = OsString::from_vec(vec![0xff, 0xfe]);
-    let cases: [Vec<&OsStr>; 7] = [
+    let dir = tmp("config_usage");
+    let config = write_config(&dir, "127.0.0.1:0", &dir.join("data"), "");
+    let cases: [Vec<&OsStr>; 9] = [
         vec!["--config".as_ref(), bad_utf8.as_os_str()],
         vec![
             "--check".as_ref(),
@@ -747,6 +749,18 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
         vec!["convert".as_ref()],
         vec!["convert".as_ref(), "--check".as_ref()],
         vec!["--check".as_ref(), "convert".as_ref()],
+        vec![
+            "convert".as_ref(),
+            "--check".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ],
+        vec![
+            "--check".as_ref(),
+            "convert".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ],
     ];
     for args in &cases {
         let out = exec(args);

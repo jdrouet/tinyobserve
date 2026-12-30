@@ -6107,33 +6107,40 @@ fn a_day_that_sqlite_would_change_or_misread_is_refused() {
 
 #[test]
 fn a_page_of_large_series_stops_at_the_byte_bound() {
-    let dir = temp_dir("export-large-series");
-    let text = AnyValue::String("x".repeat(64 << 10));
-    let name = "n".repeat(64 << 10);
-    let points: Vec<Point> = (0..200)
-        .map(|value| Point {
-            attributes: vec![kv("large", Some(text.clone()))],
-            ..int_gauge(&name, value, value.cast_signed())
-        })
-        .collect();
-    append_day(&dir, &points);
-    let row_bytes = name.len()
-        + points[0].unit.len()
-        + encode_attributes(&points[0].attributes).len()
-        + encode_attributes(&points[0].resource_attributes).len();
+    let large = "x".repeat(64 << 10);
+    let attributes = vec![kv("large", Some(AnyValue::String(large.clone())))];
+    // The unit alone too: each large column must count on its own.
+    for (case, name, unit, attributes) in [
+        ("name", large.as_str(), "1", attributes),
+        ("unit", "m", large.as_str(), Vec::new()),
+    ] {
+        let dir = temp_dir(&format!("export-large-{case}"));
+        let points: Vec<Point> = (0..200)
+            .map(|value| Point {
+                unit: unit.into(),
+                attributes: attributes.clone(),
+                ..int_gauge(name, value, value.cast_signed())
+            })
+            .collect();
+        append_day(&dir, &points);
+        let row_bytes = name.len()
+            + unit.len()
+            + encode_attributes(&points[0].attributes).len()
+            + encode_attributes(&points[0].resource_attributes).len();
 
-    let pages: Vec<Vec<Point>> = MetricDay::open(&dir, 0)
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    for page in &pages {
-        assert!(
-            (page.len() - 1) * row_bytes < export::PAGE_BYTES,
-            "a page of {} rows of {row_bytes} bytes",
-            page.len()
-        );
+        let pages: Vec<Vec<Point>> = MetricDay::open(&dir, 0)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for page in &pages {
+            assert!(
+                (page.len() - 1) * row_bytes < export::PAGE_BYTES,
+                "{case}: a page of {} rows of {row_bytes} bytes",
+                page.len()
+            );
+        }
+        assert_points(&pages.concat(), &points);
     }
-    assert_points(&pages.concat(), &points);
 }
 
 #[test]
