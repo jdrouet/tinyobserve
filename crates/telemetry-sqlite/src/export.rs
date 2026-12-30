@@ -153,7 +153,8 @@ impl<T> SqliteDay<T> {
         Ok(u64::try_from(rows)?)
     }
 
-    // ponytail: the attributes are decoded for every row; keep the last Series if it shows up.
+    // ponytail: the attributes are decoded for every row, also those of one Series or
+    // resource; cache the last ones if it shows up.
     fn page(&mut self) -> Result<Vec<T>, Error> {
         let Some(select) = &self.select else {
             return Ok(Vec::new());

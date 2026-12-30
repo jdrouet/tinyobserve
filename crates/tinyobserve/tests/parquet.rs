@@ -1882,13 +1882,16 @@ fn a_log_day_that_is_not_converted_stops_no_other() {
     ingest_logs(&server, records(good));
     ingest_metrics(server.ingest, "svc", every_kind(good));
     let dir = server.stop();
-    fs::write(day_file_of(&dir, "logs", garbage), [b'x'; 4096]).unwrap();
+    for signal in ["logs", "metrics"] {
+        fs::write(day_file_of(&dir, signal, garbage), [b'x'; 4096]).unwrap();
+    }
 
     let run = convert_with(&dir, ["parquet", "parquet", "sqlite"]);
     assert_eq!(
         run.stderr,
         format!(
-            "{}: logs not converted: SQLite has 3 rows and had 2 when the day was converted\n{}: logs not converted: file is not a database\nerror: log days not converted: 2\n",
+            "{}: not converted: file is not a database\n{}: logs not converted: SQLite has 3 rows and had 2 when the day was converted\n{}: logs not converted: file is not a database\nerror: metric days not converted: 1, log days not converted: 2\n",
+            day_name(garbage),
             day_name(gained),
             day_name(garbage)
         )
@@ -1945,6 +1948,46 @@ fn a_store_failure_stops_every_signal() {
             "traces: not converted, storage.traces is \"sqlite\"\n{}: 14 metric points converted\n{}",
             day_name(days[0]),
             summary(&dir, &days[..1])
+        )
+    );
+}
+
+#[test]
+fn a_full_disk_in_the_logs_part_keeps_the_converted_metrics() {
+    let [metric_day, log_day] = [today() - 2, today() - 1];
+    let server = Server::start(common::tmp("convert_log_full"), "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(metric_day));
+    // Pseudo-random text, so the Parquet file passes the size limit.
+    let mut state = 1_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        char::from(b' ' + state.to_le_bytes()[0] % 95)
+    };
+    let records = (0..2000)
+        .map(|n| {
+            let body: String = std::iter::repeat_with(&mut random).take(1000).collect();
+            line(log_day * DAY + n * SEC, &body)
+        })
+        .collect();
+    ingest_logs(&server, records);
+    let dir = server.stop();
+
+    let run = limited_with(&dir, ["parquet", "parquet", "sqlite"], "trap '' XFSZ; ");
+    let stopped = format!("error: stopped at logs {}: ", day_name(log_day));
+    assert!(run.stderr.starts_with(&stopped), "{}", run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    let logs = dir.join("data/logs");
+    assert_eq!(files(&logs, ".parquet").len(), 0);
+    assert_eq!(files(&logs, ".tmp").len(), 0);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "traces: not converted, storage.traces is \"sqlite\"\n{}: 14 metric points converted\n{}{}",
+            day_name(metric_day),
+            summary(&dir, &[metric_day]),
+            log_summary(&dir, &[])
         )
     );
 }
