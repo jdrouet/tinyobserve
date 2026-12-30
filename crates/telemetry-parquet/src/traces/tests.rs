@@ -1,12 +1,14 @@
 use std::cell::Cell;
+use std::convert::Infallible;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
+use prost::Message;
 use tinyobserve_telemetry::{AnyValue, KeyValue, SpanEvent, SpanLink, TraceRoot};
 
 use super::*;
-use crate::rows::{CHUNK_ROWS, LARGEST_READ};
+use crate::rows::{CHUNK_ROWS, LARGEST_READ, MOST_OPEN};
 use crate::tests::{TempDir, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
@@ -758,4 +760,152 @@ fn the_handle_is_a_trace_store() {
         assert_eq!(trace.spans, [span(1, 1)]);
         assert_eq!(handle.stored_days().await.unwrap()[0].day, 0);
     });
+}
+
+fn convert(
+    store: &ParquetTraceStore,
+    batches: &[Vec<Span>],
+) -> Result<Conversion, ConvertError<Infallible>> {
+    let rows = batches.concat().len() as u64;
+    store.convert_day(0, rows, batches.iter().cloned().map(Ok))
+}
+
+/// A day file, a segment and a live WAL.
+fn mixed(dir: &TempDir) -> ParquetTraceStore {
+    let store = open(dir);
+    store.append(vec![span(1, 1), span(2, 5)]).unwrap();
+    store.compact().unwrap();
+    store.append(vec![span(3, 5), span(4, 5)]).unwrap();
+    store.flush().unwrap();
+    store.append(vec![span(5, 9)]).unwrap();
+    store
+}
+
+/// `(start, sequence, trace)` of every trace.
+fn positions(store: &ParquetTraceStore, limit: usize) -> Vec<(u64, u64, Vec<u8>)> {
+    let found = paged(store, &everything(), limit, |_| {});
+    let found = found.into_iter();
+    found
+        .map(|(id, at)| (at.time_unix_nano, at.sequence, id))
+        .collect()
+}
+
+#[test]
+fn a_converted_day_is_numbered_after_the_spans_it_holds() {
+    let dir = temp_dir("traces_convert_numbers");
+    let store = mixed(&dir);
+    store.inner.lock().unwrap().flush_bytes = 1;
+    let exported = [
+        vec![span(11, 1), span(12, 5), span(13, 5)],
+        vec![span(14, 5), span(15, 7)],
+    ];
+    MOST_OPEN.set(0);
+    assert_eq!(convert(&store, &exported).unwrap(), Conversion::Converted);
+    // One temporary segment, and the day file, segment or flush that overlaps it.
+    let open_at_once = MOST_OPEN.get();
+    let expected = [
+        (9, 5, 5),
+        (7, 10, 15),
+        (5, 9, 14),
+        (5, 8, 13),
+        (5, 7, 12),
+        (5, 4, 4),
+        (5, 3, 3),
+        (5, 2, 2),
+        (1, 6, 11),
+        (1, 1, 1),
+    ]
+    .map(|(start, sequence, trace)| (start, sequence, id(trace)));
+    for limit in [1, 2, 3, 1000] {
+        assert_eq!(positions(&store, limit), expected, "{limit}");
+    }
+    assert_eq!(open_at_once, 2);
+    for converted in exported.concat() {
+        let trace = store.trace(&converted.trace_id).unwrap().unwrap();
+        assert_eq!(trace.spans, [converted]);
+    }
+    let sequence = |store: &ParquetTraceStore, trace| {
+        let found = positions(store, 1000);
+        found.into_iter().find(|row| row.2 == id(trace)).unwrap().1
+    };
+    store.append(vec![span(21, 5)]).unwrap();
+    assert_eq!(sequence(&store, 21), 11);
+    drop(store);
+    let store = open(&dir);
+    store.append(vec![span(22, 5)]).unwrap();
+    assert_eq!(sequence(&store, 22), 12);
+}
+
+#[test]
+fn converted_spans_have_no_batch_key() {
+    let dir = temp_dir("traces_convert_no_key");
+    let store = open(&dir);
+    let batch = vec![span(1, 1), span(2, 2)];
+    convert(&store, std::slice::from_ref(&batch)).unwrap();
+    store.append(batch).unwrap();
+    let spans = |store: &ParquetTraceStore| [1, 2].map(|n| names(store.trace(&id(n)).unwrap()));
+    let twice = [["1", "1"], ["2", "2"]];
+    assert_eq!(spans(&store), twice);
+    drop(store);
+    assert_eq!(spans(&open(&dir)), twice, "reopened");
+}
+
+#[test]
+fn the_key_of_a_wal_record_keeps_its_bytes() {
+    let keyed = |key| Record {
+        key,
+        ..Record::default()
+    };
+    let bytes = [9, 8, 7, 6, 5, 4, 3, 2, 1];
+    let record = keyed(Some(0x0102_0304_0506_0708));
+    assert_eq!(record.encode_to_vec(), bytes);
+    assert_eq!(Record::decode(bytes.as_slice()).unwrap(), record);
+    assert_eq!(keyed(Some(0)).encode_to_vec(), [9, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(Record::decode([0u8; 0].as_slice()).unwrap().key, None);
+}
+
+#[test]
+fn a_converted_trace_day_is_not_converted_again() {
+    let dir = temp_dir("traces_convert_again");
+    let again = |store: &ParquetTraceStore, stage: &str| {
+        let unread = std::iter::from_fn(|| -> Option<Result<Vec<Span>, Infallible>> {
+            panic!("the source was read")
+        });
+        let result = store.convert_day(0, 3, unread).unwrap();
+        assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
+    };
+    let store = open(&dir);
+    let batch = vec![span(1, 1), span(1, 2), span(1, 3)];
+    assert_eq!(convert(&store, &[batch]).unwrap(), Conversion::Converted);
+    again(&store, "at once");
+    for start in [4, 5] {
+        store.append(vec![span(1, start)]).unwrap();
+        store.flush().unwrap();
+    }
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    store.compact().unwrap();
+    drop(store);
+    let store = open(&dir);
+    again(&store, "at the end");
+    let mut files: Vec<_> = fs::read_dir(dir.0.join("traces"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["1970-01-01.parquet", "lock"]);
+    assert_eq!(
+        names(store.trace(&id(1)).unwrap()),
+        ["1", "2", "3", "4", "5"]
+    );
+    let result = store.convert_day(0, 4, std::iter::empty::<Result<_, Infallible>>());
+    assert!(
+        matches!(
+            result,
+            Err(ConvertError::Changed {
+                found: 4,
+                recorded: 3
+            })
+        ),
+        "{result:?}"
+    );
 }

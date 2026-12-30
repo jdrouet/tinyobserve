@@ -22,7 +22,10 @@ use tinyobserve_telemetry::{
 use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error, rows};
+use crate::{
+    Conversion, ConvertError, Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer,
+    query_error, rows,
+};
 use codec::{Buffered, Encoder, Record};
 use segment::TraceWriter;
 
@@ -126,7 +129,7 @@ impl Kind for Traces {
                 continue;
             }
             let record = Record {
-                key,
+                key: Some(key),
                 first_sequence: state.map_or(0, |state| state.last_sequence) + 1,
                 resources: encoder.into_resources(),
                 rows,
@@ -150,8 +153,10 @@ impl Kind for Traces {
             state.last_sequence = state.last_sequence.max(sequence);
             buffer.rows.push(Arc::new(row));
         }
-        state.keys.insert(record.key);
-        buffer.keys.push(record.key);
+        if let Some(key) = record.key {
+            state.keys.insert(key);
+            buffer.keys.push(key);
+        }
         bytes
     }
 
@@ -207,6 +212,35 @@ impl ParquetStore<Traces> {
     /// Stores a Batch. On `Ok` it is durable, and a retry of it is not stored again.
     pub fn append(&self, spans: Vec<Span>) -> Result<(), Error> {
         self.append_batch(spans)
+    }
+
+    /// Stores the day of index `day` from another store, which holds `rows` spans and yields
+    /// all of them in `batches`, in the order equal starts keep. They are numbered after those the
+    /// day holds. A day is stored once. The caller appends nothing meanwhile.
+    pub fn convert_day<E: std::error::Error + 'static>(
+        &self,
+        day: u64,
+        rows: u64,
+        batches: impl IntoIterator<Item = Result<Vec<Span>, E>>,
+    ) -> Result<Conversion, ConvertError<E>> {
+        let name = day_name(day);
+        let mut last = self.write(|inner| {
+            let day = inner.days.get(&name);
+            Ok(day.map_or(0, |day| day.state.last_sequence))
+        })?;
+        self.convert(day, rows, batches, |_, spans: Vec<Span>| {
+            let mut encoder = Encoder::default();
+            let rows: Vec<_> = spans.into_iter().map(|s| encoder.row(s).0).collect();
+            let first_sequence = last + 1;
+            last += rows.len() as u64;
+            // No Batch key, as a page is not a Batch.
+            Record {
+                first_sequence,
+                resources: encoder.into_resources(),
+                rows,
+                ..Record::default()
+            }
+        })
     }
 
     /// `TraceStore::search_traces` on the calling thread. The port is on the handle.

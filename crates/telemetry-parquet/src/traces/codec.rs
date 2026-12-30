@@ -53,8 +53,9 @@ pub struct Row {
 /// One WAL record: a Batch's part for one day.
 #[derive(Clone, PartialEq, Eq, Message)]
 pub struct Record {
-    #[prost(fixed64, tag = "1")]
-    pub key: u64,
+    /// None for spans converted from another store.
+    #[prost(fixed64, optional, tag = "1")]
+    pub key: Option<u64>,
     /// The rows are numbered from this one.
     #[prost(uint64, tag = "2")]
     pub first_sequence: u64,
