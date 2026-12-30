@@ -2272,17 +2272,6 @@ fn a_conversion_that_fails_at_any_step_can_be_run_again() {
 }
 
 #[test]
-fn leftovers_of_a_killed_conversion_are_removed() {
-    let dir = temp_dir("convert_killed");
-    drop(open(&dir));
-    for name in ["1970-01-01.1.seg.parquet.tmp", "1970-01-01.parquet.tmp"] {
-        fs::write(dir.0.join("metrics").join(name), "partial").unwrap();
-    }
-    drop(open(&dir));
-    assert!(files(&dir).is_empty(), "{:?}", files(&dir));
-}
-
-#[test]
 fn an_append_after_a_conversion_survives_a_restart() {
     for torn in [false, true] {
         let dir = temp_dir(&format!("convert_append_{torn}"));

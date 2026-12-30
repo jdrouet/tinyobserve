@@ -105,9 +105,7 @@ fn convert_days(root: &Path, finished: &Finished) -> anyhow::Result<()> {
                     Conversion::Converted => println!("{name}: {rows} metric points converted"),
                     Conversion::AlreadyConverted => println!("{name}: already converted"),
                 }
-                if let Some(finished) = finished.as_mut() {
-                    finished.push(listed);
-                }
+                finished.get_or_insert_default().push(listed);
             }
             // The next day would meet the same failure.
             Err(ConvertError::Store(err)) => anyhow::bail!(
