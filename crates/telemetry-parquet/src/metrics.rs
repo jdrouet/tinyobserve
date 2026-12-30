@@ -233,8 +233,8 @@ impl ParquetStore<Metrics> {
         self.append_batch(points)
     }
 
-    /// Stores the day of index `day` from another store, which identifies it as `source` and
-    /// yields all of its Points in `batches`. A day is stored once. The caller appends nothing meanwhile.
+    /// Stores the day of index `day` from another store, which identifies it as `source` and yields
+    /// all of its Points in `batches`. A day is stored once. The caller appends nothing meanwhile.
     pub fn convert_day<E: std::error::Error + 'static>(
         &self,
         day: u64,

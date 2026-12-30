@@ -6446,17 +6446,16 @@ fn a_day_is_identified_by_its_rows_times_and_batch_keys() {
     let stored = |content: u8| {
         let dir = temp_dir(&format!("export-identity-{content}"));
         let name = content.to_string();
-        let resource = attrs(&name);
+        let (shared, resource) = (attrs("s3"), attrs(&name));
         let mut store = SqliteStore::open(&dir).unwrap();
-        store
-            .append(&[record(3, &resource), record(7, &resource)])
-            .unwrap();
-        store
-            .append_metrics(&[gauge(&name, 3, &resource), gauge(&name, 7, &resource)])
-            .unwrap();
-        store
-            .append_traces(&[span(content, 3, &resource), span(content, 7, &resource)])
-            .unwrap();
+        // Only the later Batch depends on the content. `s3` puts the key of the first below the
+        // others in one signal and above them in another, so no single key tells the files apart.
+        store.append(&[record(3, &shared)]).unwrap();
+        store.append(&[record(7, &resource)]).unwrap();
+        store.append_metrics(&[gauge("m", 3, &shared)]).unwrap();
+        store.append_metrics(&[gauge(&name, 7, &resource)]).unwrap();
+        store.append_traces(&[span(0, 3, &shared)]).unwrap();
+        store.append_traces(&[span(content, 7, &resource)]).unwrap();
         [
             identified(LogDay::open(&dir, 0)),
             identified(MetricDay::open(&dir, 0)),

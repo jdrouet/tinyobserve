@@ -214,9 +214,9 @@ impl ParquetStore<Traces> {
         self.append_batch(spans)
     }
 
-    /// Stores the day of index `day` from another store, which identifies it as `source` and
-    /// yields all of its spans in `batches`, in the order equal starts keep. They are numbered after those the
-    /// day holds. A day is stored once. The caller appends nothing meanwhile.
+    /// Stores the day of index `day` from another store, which identifies it as `source` and yields
+    /// all of its spans in `batches`, in the order equal starts keep. They are numbered after those
+    /// the day holds. A day is stored once. The caller appends nothing meanwhile.
     pub fn convert_day<E: std::error::Error + 'static>(
         &self,
         day: u64,

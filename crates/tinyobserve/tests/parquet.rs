@@ -2289,13 +2289,11 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
     remove_as_printed(&run.stdout, &dir);
 
     // The same counts and times as before: only the Batch keys differ.
-    write_config(&dir, SQLITE, 99, "");
     let server = launch(dir);
     ingest_logs(&server, vec![line(day * DAY, "two")]);
     ingest_metrics(server.ingest, "svc", vec![gauge("two", day * DAY, 2)]);
     ingest_traces(&server, vec![span(2, 2, None, "two", day * DAY)]);
     let dir = server.stop();
-    write_config(&dir, PARQUET, 99, "");
     let before = files(&data, "");
 
     let run = convert_with(&dir, PARQUET);
