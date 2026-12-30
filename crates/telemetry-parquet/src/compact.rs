@@ -145,8 +145,8 @@ impl<K: Kind> ParquetStore<K> {
         // Later appends go above `through`, or `open` would take their WAL for a merged one.
         self.write(|inner| {
             let day = inner.days.entry(merge.day.clone()).or_default();
-            // As a reopen would: metrics then know the Batch keys of the converted rows, and logs
-            // number later records after them.
+            // As a reopen would: metrics then know the Batch keys of the converted rows, and logs and
+            // traces number later rows after them.
             K::load(&mut day.state, &merge.path)?;
             day.next = through + 1;
             day.wal = None;

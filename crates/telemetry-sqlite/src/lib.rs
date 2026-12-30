@@ -93,7 +93,7 @@ mod schema;
 mod wire;
 mod write;
 
-pub use export::{DayFile, LogDay, MetricDay, SqliteDay, day_file, day_files};
+pub use export::{DayFile, LogDay, MetricDay, SqliteDay, TraceDay, day_file, day_files};
 
 #[cfg(any(test, all(feature = "fault-injection", debug_assertions)))]
 pub const PANIC_WRITER: &str = "tinyobserve-fault-panic-writer";

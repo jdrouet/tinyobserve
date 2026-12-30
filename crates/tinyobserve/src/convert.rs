@@ -1,14 +1,14 @@
-//! `tinyobserve convert`: puts the stored metrics and logs days in the Parquet engine.
+//! `tinyobserve convert`: puts the stored `SQLite` days in the Parquet engine.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tinyobserve_telemetry::{Signal, day_name};
 use tinyobserve_telemetry_parquet::{
-    Conversion, ConvertError, ParquetLogStore, ParquetMetricStore,
+    Conversion, ConvertError, ParquetLogStore, ParquetMetricStore, ParquetTraceStore,
 };
 use tinyobserve_telemetry_sqlite::{
-    DayFile, Error as SqliteError, LogDay, MetricDay, SqliteDay, day_file, day_files,
+    DayFile, Error as SqliteError, LogDay, MetricDay, SqliteDay, TraceDay, day_file, day_files,
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -20,21 +20,27 @@ struct Names {
     signal: Signal,
     /// Ahead of what a line says of a day.
     prefix: &'static str,
-    rows: &'static str,
+    row: &'static str,
     shown: &'static str,
 }
 
 const METRICS: Names = Names {
     signal: Signal::Metrics,
     prefix: "",
-    rows: "metric points",
+    row: "metric point",
     shown: "your dashboards show",
 };
 const LOGS: Names = Names {
     signal: Signal::Logs,
     prefix: "logs ",
-    rows: "log records",
+    row: "log record",
     shown: "your log searches show",
+};
+const TRACES: Names = Names {
+    signal: Signal::Traces,
+    prefix: "traces ",
+    row: "span",
+    shown: "your trace searches show",
 };
 
 /// The days the Parquet store holds, by signal in the order of the run. Every line of a run is
@@ -85,24 +91,18 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             (Signal::Traces, &storage.traces),
             (Signal::Metrics, &storage.metrics),
         ] {
-            let name = signal.as_str();
             if engine != "parquet" {
+                let name = signal.as_str();
                 println!("{name}: not converted, storage.{name} is \"{engine}\"");
-            } else if signal == Signal::Traces {
-                println!("{name}: not converted, this version converts only metrics and logs");
             }
         }
-    }
-    let (metrics, logs) = (storage.metrics == "parquet", storage.logs == "parquet");
-    if !metrics && !logs {
-        return Ok(());
     }
     // The printed commands must delete the same files from any directory.
     let root = std::path::absolute(&storage.data_dir)
         .map_err(|err| store::unusable(&storage.data_dir, &err))?;
     let mut failed = Vec::new();
     // Metrics first: dashboards and Monitors need them most.
-    if metrics {
+    if storage.metrics == "parquet" {
         failed.extend(convert_days(
             &METRICS,
             &root,
@@ -114,7 +114,7 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             },
         )?);
     }
-    if logs {
+    if storage.logs == "parquet" {
         failed.extend(convert_days(
             &LOGS,
             &root,
@@ -122,6 +122,18 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
             ParquetLogStore::open,
             |parquet, day| {
                 let (rows, sqlite) = counted(LogDay::open(&root, day))?;
+                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+            },
+        )?);
+    }
+    if storage.traces == "parquet" {
+        failed.extend(convert_days(
+            &TRACES,
+            &root,
+            finished,
+            ParquetTraceStore::open,
+            |parquet, day| {
+                let (rows, sqlite) = counted(TraceDay::open(&root, day))?;
                 Ok((rows, parquet.convert_day(day, rows, sqlite)?))
             },
         )?);
@@ -165,7 +177,10 @@ fn convert_days<S, E: std::fmt::Display>(
                 let listed = day_file(root, names.signal, day).unwrap_or(file);
                 let mut finished = locked(finished);
                 match conversion {
-                    Conversion::Converted => println!("{name}: {rows} {} converted", names.rows),
+                    Conversion::Converted => {
+                        let s = if rows == 1 { "" } else { "s" };
+                        println!("{name}: {rows} {}{s} converted", names.row);
+                    }
                     Conversion::AlreadyConverted => println!("{name}: {prefix}already converted"),
                 }
                 if let Some((_, days)) = finished.last_mut() {
