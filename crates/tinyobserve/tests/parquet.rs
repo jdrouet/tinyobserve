@@ -250,11 +250,11 @@ fn span(trace: u8, id: u8, parent: Option<u8>, name: &str, start: u64) -> Span {
     }
 }
 
-fn traces_request(spans: Vec<Span>) -> Vec<u8> {
+fn traces_request(service: &str, spans: Vec<Span>) -> Vec<u8> {
     ExportTraceServiceRequest {
         resource_spans: vec![ResourceSpans {
             resource: Some(Resource {
-                attributes: vec![attr("service.name", string("svc"))],
+                attributes: vec![attr("service.name", string(service))],
             }),
             scope_spans: vec![ScopeSpans { scope: None, spans }],
         }],
@@ -263,7 +263,12 @@ fn traces_request(spans: Vec<Span>) -> Vec<u8> {
 }
 
 fn ingest_traces(server: &Server, spans: Vec<Span>) {
-    let body = traces_request(spans);
+    ingest_service_spans(server, "svc", spans);
+}
+
+/// Sends the `spans` of one service.
+fn ingest_service_spans(server: &Server, service: &str, spans: Vec<Span>) {
+    let body = traces_request(service, spans);
     let length = body.len().to_string();
     let headers = [
         ("authorization", "Bearer secret"),
@@ -577,7 +582,7 @@ fn a_failed_parquet_log_write_ends_the_process() {
 #[test]
 fn a_failed_parquet_trace_write_ends_the_process() {
     let server = Server::start_traces(common::tmp("parquet_trace_writer"), "parquet");
-    let body = traces_request(vec![span(1, 1, None, "lost", now_nanos())]);
+    let body = traces_request("svc", vec![span(1, 1, None, "lost", now_nanos())]);
     let folder = server.traces_dir();
     write_ends_the_process(server, &folder, "/v1/traces", &body);
 }
@@ -846,16 +851,15 @@ fn parquet_file(dir: &Path, day: u64) -> PathBuf {
     dir.join(format!("data/metrics/{}.parquet", day_name(day)))
 }
 
-fn sql(dir: &Path, day: u64, statement: &str) {
-    let conn = rusqlite::Connection::open(sqlite_file(dir, day)).unwrap();
+fn sql(file: &Path, statement: &str) {
+    let conn = rusqlite::Connection::open(file).unwrap();
     conn.execute_batch(statement).unwrap();
 }
 
 /// Adds `count` points of random values to a day that holds one gauge.
 fn grow(dir: &Path, day: u64, count: u32) {
     sql(
-        dir,
-        day,
+        &sqlite_file(dir, day),
         &format!(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})
              INSERT INTO points(series, time, seq, start_time, flags, bounds, value)
@@ -1054,8 +1058,8 @@ fn a_converted_history_answers_like_sqlite_did() {
     let dir = common::tmp("convert_history");
     let metrics = dir.join("data/metrics");
     fs::create_dir_all(&metrics).unwrap();
-    sql(&dir, days[0], ROWID);
-    sql(&dir, days[1], INLINE);
+    sql(&sqlite_file(&dir, days[0]), ROWID);
+    sql(&sqlite_file(&dir, days[1]), INLINE);
     let dir = seed(dir, &days);
     let server = Server::start(dir, "sqlite");
     let expected = answers(&server, days[0], now);
@@ -1147,7 +1151,10 @@ fn without_sqlite_day(
 fn the_printed_commands_delete_the_converted_files_and_nothing_else() {
     let [kept, day] = [today() - 2, today() - 1];
     let dir = seed(common::tmp("convert it's removal"), &[kept]);
-    sql(&dir, kept, "DELETE FROM series WHERE name = 'delta';");
+    sql(
+        &sqlite_file(&dir, kept),
+        "DELETE FROM series WHERE name = 'delta';",
+    );
     let server = Server::start(dir, "sqlite");
     ingest_metrics(server.ingest, "svc", every_kind(day));
     let dir = server.kill();
@@ -1324,7 +1331,10 @@ fn a_day_that_gained_points_is_named_and_the_others_are_converted() {
 fn a_day_whose_counts_differ_is_reported_and_not_converted() {
     let days = [today() - 3, today() - 2, today() - 1];
     let dir = seed(common::tmp("convert_counts"), &days);
-    sql(&dir, days[1], "DELETE FROM series WHERE name = 'delta';");
+    sql(
+        &sqlite_file(&dir, days[1]),
+        "DELETE FROM series WHERE name = 'delta';",
+    );
 
     let run = convert(&dir);
     assert!(!parquet_file(&dir, days[1]).exists(), "{}", run.stdout);
@@ -1357,7 +1367,10 @@ fn a_day_that_cannot_be_read_does_not_stop_the_others() {
         let _ = fs::remove_file(format!("{}{suffix}", garbage.display()));
     }
     fs::write(&garbage, [b'x'; 4096]).unwrap();
-    sql(&dir, days[2], "UPDATE series SET attributes = x'ff';");
+    sql(
+        &sqlite_file(&dir, days[2]),
+        "UPDATE series SET attributes = x'ff';",
+    );
 
     let run = convert(&dir);
     assert!(parquet_file(&dir, days[3]).exists(), "{}", run.stderr);
@@ -1679,14 +1692,14 @@ fn varied_logs(server: &Server, day: u64) {
     }
 }
 
-/// Every record the search gives for `filter`, over pages of `limit`.
-fn searched(server: &Server, filter: &Value, limit: usize) -> Vec<Value> {
+/// Every item the search of `signal` gives for `filter`, over pages of `limit`.
+fn searched(server: &Server, signal: &str, filter: &Value, limit: usize) -> Vec<Value> {
     let mut request = filter.clone();
     request["limit"] = limit.into();
     let mut found = Vec::new();
     for _ in 0..1000 {
-        let page = server.post("/api/logs/search", &request);
-        found.extend(page["logs"].as_array().unwrap().iter().cloned());
+        let page = server.post(&format!("/api/{signal}/search"), &request);
+        found.extend(page[signal].as_array().unwrap().iter().cloned());
         if page["next_cursor"].is_null() {
             return found;
         }
@@ -1720,7 +1733,7 @@ fn log_answers(server: &Server, first: u64, end: u64) -> Vec<Value> {
     let mut answers = Vec::new();
     for filter in filters {
         for limit in [1000, 3] {
-            let found = searched(server, &filter, limit);
+            let found = searched(server, "logs", &filter, limit);
             assert!(!found.is_empty(), "{filter}");
             answers.push(found.into());
         }
@@ -1795,7 +1808,7 @@ fn bodies_one_by_one(server: &Server, day: u64) -> Vec<String> {
         "start_unix_nano": (day * DAY).to_string(),
         "end_unix_nano": ((day + 1) * DAY).to_string(),
     });
-    let found = searched(server, &range, 1);
+    let found = searched(server, "logs", &range, 1);
     found
         .iter()
         .map(|log| log["body"].as_str().unwrap().to_string())
