@@ -1370,7 +1370,9 @@ fn limited(dir: &Path, before: &str) -> Run {
         .args(["-c", &format!("{before}ulimit -f 1000; exec \"$0\" \"$@\"")])
         .arg(env!("CARGO_BIN_EXE_tinyobserve"))
         .args(["convert", "--config"])
-        .arg(dir.join("config.toml"));
+        .arg(dir.join("config.toml"))
+        // A coverage profile is larger than the limit, and its write error would reach stderr.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
     Running::spawn(command).finish(String::new())
 }
 
