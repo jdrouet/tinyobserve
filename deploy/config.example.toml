@@ -8,8 +8,8 @@ read_timeout_secs = 10
 # Keep in sync with StateDirectory in the systemd unit.
 data_dir = "/var/lib/tinyobserve"
 # Engines of the logs, the metrics and the traces, each "sqlite" or "parquet". "parquet" is
-# being evaluated, and a change hides the days of the other engine, except metrics converted
-# with `tinyobserve convert`. See docs/install.md first.
+# being evaluated, and a change hides the days of the other engine, except metrics and logs
+# converted with `tinyobserve convert`. See docs/install.md first.
 #logs = "sqlite"
 #metrics = "sqlite"
 #traces = "sqlite"
