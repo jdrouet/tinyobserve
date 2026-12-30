@@ -6,7 +6,7 @@ use std::time::Duration;
 use tinyobserve_telemetry::{AnyValue, KeyValue, Severity};
 
 use super::*;
-use crate::rows::{CHUNK_ROWS, LARGEST_READ};
+use crate::rows::{CHUNK_ROWS, LARGEST_READ, MOST_OPEN, Rows};
 use crate::tests::{TempDir, fail_syncs, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
@@ -483,6 +483,53 @@ fn a_merge_reads_its_inputs_a_chunk_at_a_time() {
     store.compact().unwrap();
     assert_eq!(LARGEST_READ.get(), CHUNK_ROWS);
     assert_eq!(all(&store).len(), 3001);
+}
+
+#[test]
+fn a_merge_opens_only_the_files_whose_rows_are_next() {
+    let large = |time| log(time, &format!("{time} {}", "x".repeat(16 << 10)));
+    // The times of five segments that follow each other, then of three that overlap.
+    let disjoint: Vec<Vec<u64>> = (0..5).map(|n| (3 * n + 1..=3 * n + 3).collect()).collect();
+    let overlapping: Vec<Vec<u64>> = (1..=3).map(|n| vec![n, n + 3, n + 6]).collect();
+    for (name, segments, open_at_once) in
+        [("disjoint", disjoint, 1), ("overlapping", overlapping, 3)]
+    {
+        let dir = temp_dir(&format!("logs_merge_{name}"));
+        let store = open(&dir);
+        for times in &segments {
+            store
+                .append(times.iter().copied().map(large).collect(), 1)
+                .unwrap();
+            store.flush().unwrap();
+        }
+        MOST_OPEN.set(0);
+        store.compact().unwrap();
+        assert_eq!(MOST_OPEN.get(), open_at_once, "{name}");
+        let times: Vec<u64> = all(&store).iter().map(|row| row.0).collect();
+        let expected: Vec<u64> = (1..=segments.concat().len() as u64).rev().collect();
+        assert_eq!(times, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_merge_keeps_the_order_of_times_on_both_sides_of_the_signed_limit() {
+    let dir = temp_dir("logs_merge_signed_limit");
+    let store = open(&dir);
+    let limit = i64::MAX.cast_unsigned();
+    let crossing = vec![log(limit - 1, "a"), log(limit + 1, "c")];
+    for batch in [crossing, vec![log(limit, "b")]] {
+        store.append(batch, 1).unwrap();
+        store.flush().unwrap();
+    }
+    let name = day_name(limit / DAY);
+    let paths = [0, 1].map(|n| dir.0.join(format!("logs/{name}.{n}.seg.parquet")));
+    let mut merged = Vec::new();
+    rows::merge::<read::Filter>(paths.iter().map(std::path::PathBuf::as_path), |row| {
+        merged.push(read::Filter::position(&row));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(merged, [(limit - 1, 1), (limit, 3), (limit + 1, 2)]);
 }
 
 #[test]

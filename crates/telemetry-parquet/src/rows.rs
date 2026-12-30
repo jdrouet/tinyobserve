@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use parquet::column::reader::get_typed_column_reader;
 use parquet::data_type::DataType;
+use parquet::file::metadata::RowGroupMetaData;
 use parquet::file::reader::{FileReader, RowGroupReader, SerializedFileReader};
+use parquet::file::statistics::Statistics;
 use tinyobserve_telemetry::Signal;
 
 use crate::Error;
@@ -27,6 +29,8 @@ const ENTRY_BYTES: usize = 256;
 
 #[cfg(test)]
 thread_local! {
+    /// The most inputs a merge has had open at once on this thread.
+    pub(crate) static MOST_OPEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most rows one column read has returned on this thread.
     pub(crate) static LARGEST_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -187,29 +191,62 @@ impl<R: Rows> Input<R> {
     }
 }
 
-/// Passes the rows of the files to `push` in order, holding one chunk of each.
+/// The lowest and highest value of an `Int64` column of a group, from its statistics.
+pub(crate) fn range(
+    signal: Signal,
+    group: &RowGroupMetaData,
+    column: usize,
+) -> Result<(u64, u64), Error> {
+    let found = match group.column(column).statistics() {
+        Some(Statistics::Int64(values)) => values.min_opt().zip(values.max_opt()),
+        _ => None,
+    };
+    let (min, max) = found.ok_or(Error::Corrupt(signal, "time or sequence statistics"))?;
+    Ok((min.cast_unsigned(), max.cast_unsigned()))
+}
+
+/// Passes the rows of the files, each sorted, to `push` in order, holding one chunk of each.
+/// A file is open only while its rows are next.
 pub(crate) fn merge<'a, R: Rows>(
     paths: impl Iterator<Item = &'a Path>,
     mut push: impl FnMut(R::Row) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut inputs = paths
-        .map(|path| {
-            Ok(Input::<R> {
-                reader: R::open(File::open(path)?)?,
-                group: 0,
-                row: 0,
-                ready: VecDeque::new(),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    // The files not yet open, each with a position none of its rows is below. The lowest is last.
+    let mut waiting = Vec::new();
+    for path in paths {
+        let reader = R::open(File::open(path)?)?;
+        if let Some(group) = reader.metadata().row_groups().first() {
+            let (min, max) = range(R::SIGNAL, group, TIME)?;
+            let (sequence, _) = range(R::SIGNAL, group, SEQUENCE)?;
+            // Statistics are signed: times on both sides of `i64::MAX` come out reversed.
+            let bound = if min > max { (0, 0) } else { (min, sequence) };
+            waiting.push((bound, path));
+        }
+    }
+    waiting.sort_unstable_by(|a, b| b.cmp(a));
+    let mut inputs: Vec<Input<R>> = Vec::new();
     loop {
         for input in &mut inputs {
             input.fill()?;
         }
+        inputs.retain(|input| !input.ready.is_empty());
+        #[cfg(test)]
+        MOST_OPEN.set(MOST_OPEN.get().max(inputs.len()));
         let next = inputs
             .iter_mut()
-            .filter(|input| !input.ready.is_empty())
             .min_by_key(|input| input.ready.front().map(R::position));
+        let front = next.as_ref().and_then(|input| input.ready.front());
+        let front = front.map(R::position);
+        let due = waiting.pop_if(|(bound, _)| front.is_none_or(|front| *bound <= front));
+        if let Some((_, path)) = due {
+            inputs.push(Input {
+                reader: R::open(File::open(path)?)?,
+                group: 0,
+                row: 0,
+                ready: VecDeque::new(),
+            });
+            continue;
+        }
         let Some(row) = next.and_then(|input| input.ready.pop_front()) else {
             return Ok(());
         };
