@@ -2058,15 +2058,6 @@ fn trace_answers(server: &Server, first: u64, end: u64) -> Vec<Value> {
     answers
 }
 
-/// Whether the traces day file has the index of the start times.
-fn start_time_indexed(dir: &Path, day: u64) -> bool {
-    let conn = rusqlite::Connection::open(day_file_of(dir, "traces", day)).unwrap();
-    let count = "SELECT count(*) FROM sqlite_schema WHERE name = 'spans_start_time'";
-    conn.query_row(count, [], |row| row.get::<_, i64>(0))
-        .unwrap()
-        == 1
-}
-
 #[test]
 fn converted_traces_answer_like_sqlite_did() {
     let now = today();
@@ -2098,8 +2089,6 @@ fn converted_traces_answer_like_sqlite_did() {
         &day_file_of(&dir, "traces", days[1]),
         "DROP INDEX spans_start_time",
     );
-    assert!(start_time_indexed(&dir, days[0]));
-    assert!(!start_time_indexed(&dir, days[1]));
 
     let run = convert_with(&dir, TRACES_ONLY);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);

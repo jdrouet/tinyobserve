@@ -160,7 +160,7 @@ impl SqliteDay<Span> {
         let select = if !has_table(&conn, "spans")? {
             None
         } else if conn.query_row(indexed, [], |row| row.get(0))? {
-            Some(span_page_sql())
+            Some(time_page_sql("spans", "start_time", SPAN_COLUMNS))
         } else {
             conn.execute_batch(ORDER_SPANS)?;
             Some(ordered_span_page_sql())
@@ -174,10 +174,6 @@ impl SqliteDay<Span> {
             after: vec![i64::MIN; 2],
         })
     }
-}
-
-fn span_page_sql() -> String {
-    time_page_sql("spans", "start_time", SPAN_COLUMNS)
 }
 
 // Built in memory, as the host may have no directory for temporary files. The rows of a page
