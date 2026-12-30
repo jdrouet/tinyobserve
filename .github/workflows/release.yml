@@ -654,7 +654,7 @@ jobs:
           wait_journal 'api listening on 127.0.0.1:8080'
           # Every SQLite day is converted, so no line says that some are hidden
           sudo journalctl -b -u tinyobserve --after-cursor "$cursor" --no-pager | tee start.log > /dev/null
-          if grep -F 'not queried' start.log; then
+          if grep -E 'not queried|days failed: ' start.log; then
             exit 1
           fi
           test "$(systemctl is-active tinyobserve)" = active
