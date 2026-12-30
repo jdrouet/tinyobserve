@@ -20,7 +20,7 @@ use tinyobserve_telemetry::{
 use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
+use crate::{Conversion, ConvertError, Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
 use codec::{Record, Row, Series};
 use read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use segment::SegmentWriter;
@@ -231,6 +231,19 @@ impl ParquetStore<Metrics> {
     /// Stores a Batch. On `Ok` it is durable, and an exact retry is not stored again.
     pub fn append(&self, points: Vec<Point>) -> Result<(), Error> {
         self.append_batch(points)
+    }
+
+    /// Stores the day of index `day` from another store, which holds `rows` Points and yields
+    /// all of them in `batches`. A day is stored once. The caller appends nothing meanwhile.
+    pub fn convert_day<E: std::error::Error + 'static>(
+        &self,
+        day: u64,
+        rows: u64,
+        batches: impl IntoIterator<Item = Result<Vec<Point>, E>>,
+    ) -> Result<Conversion, ConvertError<E>> {
+        self.convert(day, rows, batches, |buffer, points| {
+            record(buffer, &points.iter().collect::<Vec<_>>())
+        })
     }
 
     /// `MetricStore::aggregate` on the calling thread. The port is on the handle.

@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::Write;
@@ -1927,4 +1929,401 @@ fn a_file_that_cannot_be_opened_fails_every_read() {
         Err(QueryError::ReadFailed(_))
     ));
     assert!(matches!(store.scan_metrics(0, 10), Err(Error::Io(_))));
+}
+
+/// `batches` split by UTC day, keeping their order.
+fn by_day(batches: &[Vec<Point>]) -> BTreeMap<u64, Vec<Vec<Point>>> {
+    let mut days: BTreeMap<u64, Vec<Vec<Point>>> = BTreeMap::new();
+    for batch in batches {
+        let mut parts: BTreeMap<u64, Vec<Point>> = BTreeMap::new();
+        for point in batch {
+            let day = point.time_unix_nano / NANOS_PER_DAY;
+            parts.entry(day).or_default().push(point.clone());
+        }
+        for (day, part) in parts {
+            days.entry(day).or_default().push(part);
+        }
+    }
+    days
+}
+
+type Converted = Result<Conversion, ConvertError<Infallible>>;
+
+fn convert(store: &ParquetMetricStore, day: u64, batches: &[Vec<Point>]) -> Converted {
+    let rows = batches.iter().map(Vec::len).sum::<usize>() as u64;
+    store.convert_day(day, rows, batches.iter().cloned().map(Ok))
+}
+
+/// Converts from a source that must not be read.
+fn convert_unread(store: &ParquetMetricStore, day: u64, rows: u64) -> Converted {
+    let unread = std::iter::from_fn(|| -> Option<Result<Vec<Point>, Infallible>> {
+        panic!("the day was read")
+    });
+    store.convert_day(day, rows, unread)
+}
+
+/// The name and bytes of every file of the store.
+fn contents(dir: &TempDir) -> Vec<(String, Vec<u8>)> {
+    let read = |name: String| {
+        let bytes = fs::read(dir.0.join("metrics").join(&name)).unwrap();
+        (name, bytes)
+    };
+    files(dir).into_iter().map(read).collect()
+}
+
+/// What a scan answers once `converted` and then `live` are stored.
+fn in_order(converted: &[Point], live: &[Point]) -> Vec<String> {
+    let mut points = [converted, live].concat();
+    points.sort_by_key(|point| point.time_unix_nano);
+    debug(&points)
+}
+
+#[test]
+fn a_converted_day_answers_like_the_same_points_appended() {
+    let batches = batches();
+    let appended_dir = temp_dir("convert_appended");
+    let appended = stored(&appended_dir, &batches, &[]);
+    let dir = temp_dir("convert_answers");
+    let store = open(&dir);
+    shrink(&store);
+    store.inner.lock().unwrap().flush_bytes = 4000;
+    *store.paused.lock().unwrap() = Some(|store| {
+        let dir = store.inner.lock().unwrap().dir.clone();
+        let temporary = fs::read_dir(dir).unwrap().filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_str().unwrap().ends_with(".seg.parquet.tmp")
+        });
+        assert!(temporary.count() >= 5, "too few temporary segments");
+    });
+    for (day, batches) in by_day(&batches) {
+        assert_eq!(
+            convert(&store, day, &batches).unwrap(),
+            Conversion::Converted
+        );
+    }
+    let sorted = |store| {
+        let mut points = scanned(store, 0, 3 * NANOS_PER_DAY);
+        points.sort();
+        points
+    };
+    assert_eq!(sorted(&store), sorted(&appended));
+    assert_eq!(answers(&store), answers(&appended));
+    assert_eq!(
+        files(&dir),
+        [
+            "1970-01-01.parquet",
+            "1970-01-02.parquet",
+            "1970-01-03.parquet"
+        ]
+    );
+    drop(store);
+    assert_eq!(answers(&open(&dir)), answers(&appended));
+}
+
+#[test]
+fn a_day_in_both_stores_keeps_each_point_once_and_the_converted_ones_first() {
+    let converted = [gauge(1, 10), gauge(2, 20), gauge(3, 30)];
+    let live = [gauge(1, 1), gauge(2, 1), gauge(3, 1)];
+    let expected_dir = temp_dir("convert_mixed_expected");
+    let expected = stored(&expected_dir, &[converted.to_vec(), live.to_vec()], &[]);
+    let sum = query("g", Aggregation::Sum, 0, 10);
+    let dir = temp_dir("convert_mixed");
+    let store = three_sources(&dir);
+    convert(&store, 0, &[converted.to_vec()]).unwrap();
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert_eq!(scanned(&store, 0, 10), in_order(&converted, &live));
+    assert_eq!(aggregate(&store, &sum), aggregate(&expected, &sum));
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 10), in_order(&converted, &live));
+}
+
+#[test]
+fn a_day_with_a_merged_segment_and_leftovers_is_converted_once() {
+    let converted = [gauge(1, -1), gauge(20_001, -1)];
+    let mut live = large_points(0..20_000);
+    live.extend([gauge(20_000, 1), gauge(20_001, 1)]);
+    for reopen in [false, true] {
+        let dir = temp_dir(&format!("convert_leftovers_{reopen}"));
+        let mut store = large_day(&dir);
+        let metrics = dir.0.join("metrics");
+        let old = metrics.join("1970-01-01.1.seg.parquet");
+        let bytes = fs::read(&old).unwrap();
+        assert_eq!(store.merge_segments(2).unwrap(), 1);
+        // A removal that may not be durable.
+        fs::write(&old, bytes).unwrap();
+        if reopen {
+            drop(store);
+            fs::write(metrics.join("1970-01-01.1.wal"), b"").unwrap();
+            store = open(&dir);
+        }
+        convert(&store, 0, &[converted.to_vec()]).unwrap();
+        assert_eq!(
+            scanned(&store, 0, 30_000),
+            in_order(&converted, &live),
+            "reopen: {reopen}"
+        );
+        drop(store);
+        let store = open(&dir);
+        assert_eq!(files(&dir), [DAY_FILE]);
+        assert_eq!(scanned(&store, 0, 30_000), in_order(&converted, &live));
+    }
+}
+
+#[test]
+fn equal_batches_of_a_converted_day_are_both_kept() {
+    let dir = temp_dir("convert_equal");
+    let store = open(&dir);
+    let batch = vec![gauge(1, 1)];
+    convert(&store, 0, &[batch.clone(), batch]).unwrap();
+    assert_eq!(scanned(&store, 0, 10).len(), 2);
+    drop(store);
+    assert_eq!(scanned(&open(&dir), 0, 10).len(), 2);
+}
+
+#[test]
+fn a_converted_day_is_not_converted_again() {
+    let dir = temp_dir("convert_again");
+    let points = large_points(0..20_000);
+    let again = |store: &ParquetMetricStore, stage: &str| {
+        let result = convert_unread(store, 0, 20_000).unwrap();
+        assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
+    };
+    let store = open(&dir);
+    assert_eq!(
+        convert(&store, 0, &[points]).unwrap(),
+        Conversion::Converted
+    );
+    again(&store, "at once");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "reopened");
+
+    segments(&store, 20_000..20_002);
+    let day_file = fs::read(dir.0.join("metrics").join(DAY_FILE)).unwrap();
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    let left = fs::read(dir.0.join("metrics").join(DAY_FILE)).unwrap();
+    assert!(left == day_file, "the day file was written again");
+    again(&store, "partly merged");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "partly merged and reopened");
+    store.compact().unwrap();
+    assert_eq!(files(&dir), [DAY_FILE]);
+    again(&store, "compacted");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "compacted and reopened");
+    assert_eq!(scanned(&store, 0, 30_000), large_day_points());
+}
+
+#[test]
+fn a_day_that_changed_after_its_conversion_is_left_alone() {
+    let dir = temp_dir("convert_changed");
+    let store = open(&dir);
+    convert(&store, 0, &[vec![gauge(1, 1), gauge(2, 1), gauge(3, 1)]]).unwrap();
+    store.append(vec![gauge(4, 1)]).unwrap();
+    let before = contents(&dir);
+    for rows in [4, 2] {
+        let result = convert_unread(&store, 0, rows);
+        assert!(
+            matches!(
+                result,
+                Err(ConvertError::Changed { found, recorded: 3 }) if found == rows
+            ),
+            "{result:?}"
+        );
+        assert!(contents(&dir) == before, "a file changed");
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("unreadable")]
+struct Unreadable;
+
+#[test]
+fn a_day_with_a_missing_point_is_not_marked_as_converted() {
+    let dir = temp_dir("convert_missing");
+    let store = three_sources(&dir);
+    store.inner.lock().unwrap().flush_bytes = 1;
+    let before = contents(&dir);
+    let batches = [vec![gauge(1, 10)], vec![gauge(2, 20)]];
+    let result = store.convert_day(0, 3, batches.iter().cloned().map(Ok::<_, Infallible>));
+    assert!(
+        matches!(
+            result,
+            Err(ConvertError::Mismatch {
+                rows: 3,
+                written: 2
+            })
+        ),
+        "{result:?}"
+    );
+    assert!(contents(&dir) == before, "a file changed or stayed");
+
+    let source = [Ok(batches[0].clone()), Err(Unreadable)];
+    let result = store.convert_day(0, 2, source);
+    assert!(
+        matches!(result, Err(ConvertError::Source(Unreadable))),
+        "{result:?}"
+    );
+    assert!(contents(&dir) == before, "a file changed or stayed");
+
+    assert_eq!(convert(&store, 0, &batches).unwrap(), Conversion::Converted);
+}
+
+#[test]
+fn a_merge_that_loses_a_row_is_not_committed() {
+    let other = temp_dir("convert_smaller");
+    let smaller = stored(&other, &[vec![gauge(9, 9)]], &[]);
+    smaller.compact().unwrap();
+    let dir = temp_dir("convert_lost_row");
+    let store = open(&dir);
+    segments(&store, 1..2);
+    store.compact().unwrap();
+    fs::copy(
+        other.0.join("metrics").join(DAY_FILE),
+        dir.0.join("smaller"),
+    )
+    .unwrap();
+    let before = contents(&dir);
+    *store.paused.lock().unwrap() = Some(|store| {
+        let dir = store.inner.lock().unwrap().dir.clone();
+        let tmp = dir.join("1970-01-01.parquet.tmp");
+        fs::copy(dir.join("../smaller"), tmp).unwrap();
+    });
+    let result = convert(&store, 0, &[vec![gauge(2, 1), gauge(3, 1)]]);
+    assert!(
+        matches!(
+            result,
+            Err(ConvertError::Mismatch {
+                rows: 2,
+                written: 0
+            })
+        ),
+        "{result:?}"
+    );
+    assert!(contents(&dir) == before, "a file changed or stayed");
+}
+
+#[test]
+fn a_conversion_that_fails_at_any_step_can_be_run_again() {
+    let batches = [vec![gauge(1, 10)], vec![gauge(2, 20)], vec![gauge(3, 30)]];
+    let converted = batches.concat();
+    // Three temporary segments, the merged file and its directory. A day with a live WAL also
+    // syncs the segment of its flush and the directory.
+    for (mixed, steps) in [(false, 5), (true, 7)] {
+        let live = if mixed {
+            vec![gauge(1, 1), gauge(2, 1), gauge(3, 1)]
+        } else {
+            Vec::new()
+        };
+        for after in 0.. {
+            let dir = temp_dir(&format!("convert_fault_{mixed}_{after}"));
+            let store = if mixed {
+                three_sources(&dir)
+            } else {
+                open(&dir)
+            };
+            store.inner.lock().unwrap().flush_bytes = 1;
+            fail_syncs(&store, after, 1);
+            let result = convert(&store, 0, &batches);
+            if result.is_ok() {
+                assert_eq!(after, steps, "mixed: {mixed}");
+                break;
+            }
+            assert!(
+                matches!(result, Err(ConvertError::Store(Error::Io(_)))),
+                "{result:?}"
+            );
+            let names = files(&dir);
+            assert!(
+                !names.iter().any(|name| name.contains(".tmp")),
+                "step {after} left {names:?}"
+            );
+            drop(store);
+            let store = open(&dir);
+            convert(&store, 0, &batches).unwrap();
+            assert_eq!(
+                scanned(&store, 0, 10),
+                in_order(&converted, &live),
+                "mixed: {mixed}, step {after}"
+            );
+        }
+    }
+}
+
+#[test]
+fn leftovers_of_a_killed_conversion_are_removed() {
+    let dir = temp_dir("convert_killed");
+    drop(open(&dir));
+    for name in ["1970-01-01.1.seg.parquet.tmp", "1970-01-01.parquet.tmp"] {
+        fs::write(dir.0.join("metrics").join(name), "partial").unwrap();
+    }
+    drop(open(&dir));
+    assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+}
+
+#[test]
+fn an_append_after_a_conversion_survives_a_restart() {
+    for torn in [false, true] {
+        let dir = temp_dir(&format!("convert_append_{torn}"));
+        if torn {
+            open(&dir).append(vec![gauge(9, 9)]).unwrap();
+            let wal = dir.0.join("metrics/1970-01-01.0.wal");
+            let file = OpenOptions::new().write(true).open(wal).unwrap();
+            file.set_len(5).unwrap();
+        }
+        let store = open(&dir);
+        convert(&store, 0, &[vec![gauge(1, 1)]]).unwrap();
+        store.append(vec![gauge(2, 1)]).unwrap();
+        drop(store);
+        let store = open(&dir);
+        assert_eq!(scanned(&store, 0, 10), gauges(1..3), "torn: {torn}");
+    }
+}
+
+#[test]
+fn an_empty_day_is_converted() {
+    let dir = temp_dir("convert_empty");
+    let store = open(&dir);
+    assert_eq!(convert(&store, 0, &[]).unwrap(), Conversion::Converted);
+    assert_eq!(files(&dir), [DAY_FILE]);
+    assert!(store.names(0, NANOS_PER_DAY, 10).unwrap().is_empty());
+    drop(store);
+    let store = open(&dir);
+    assert_eq!(
+        convert_unread(&store, 0, 0).unwrap(),
+        Conversion::AlreadyConverted
+    );
+}
+
+#[test]
+fn a_damaged_conversion_record_is_corrupt() {
+    let dir = temp_dir("convert_damaged");
+    let batch = vec![gauge(1, 1), gauge(2, 1), gauge(3, 1)];
+    convert(&open(&dir), 0, &[batch]).unwrap();
+    let path = dir.0.join("metrics").join(DAY_FILE);
+    let mut bytes = fs::read(&path).unwrap();
+    let key = b"tinyobserve.converted";
+    let at = bytes.windows(key.len()).rposition(|window| window == key);
+    // The field header and the length of the value come between the key and the value.
+    let value = at.unwrap() + key.len() + 2;
+    assert_eq!(bytes[value], b'3');
+    bytes[value] = b'x';
+    fs::write(&path, bytes).unwrap();
+    assert!(matches!(
+        ParquetMetricStore::open(&dir.0),
+        Err(Error::Corrupt(_, "footer metadata"))
+    ));
+}
+
+#[test]
+fn a_dropped_day_can_be_converted_again() {
+    let dir = temp_dir("convert_dropped");
+    let store = open(&dir);
+    let batches = [vec![gauge(1, 1)]];
+    convert(&store, 0, &batches).unwrap();
+    store.drop_day(0).unwrap();
+    assert_eq!(convert(&store, 0, &batches).unwrap(), Conversion::Converted);
+    assert_eq!(scanned(&store, 0, 10), gauges(1..2));
 }
