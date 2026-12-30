@@ -610,11 +610,10 @@ jobs:
           test "$(metric_values)" = '[42.5]'
           id="$(systemctl show -p InvocationID --value tinyobserve)"
           test -n "$id"
-          if timeout 60 sudo -u tinyobserve tinyobserve convert --config "$conf" 2> convert.err; then
-            echo "convert ran while the service was running" >&2
-            exit 1
-          fi
+          rc=0
+          timeout 60 sudo -u tinyobserve tinyobserve convert --config "$conf" 2> convert.err || rc=$?
           cat convert.err
+          test "$rc" -eq 1
           grep -qxF 'error: another tinyobserve process is using storage.data_dir /var/lib/tinyobserve' convert.err
           test "$(systemctl show -p InvocationID --value tinyobserve)" = "$id"
           test "$(systemctl is-active tinyobserve)" = active
