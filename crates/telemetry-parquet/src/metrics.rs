@@ -241,7 +241,7 @@ impl ParquetStore<Metrics> {
         rows: u64,
         batches: impl IntoIterator<Item = Result<Vec<Point>, E>>,
     ) -> Result<Conversion, ConvertError<E>> {
-        self.convert(day, rows, batches, |buffer, points| {
+        self.convert(day, rows, batches, |buffer, points: Vec<Point>| {
             record(buffer, &points.iter().collect::<Vec<_>>())
         })
     }

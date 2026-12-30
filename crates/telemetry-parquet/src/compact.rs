@@ -114,7 +114,8 @@ impl<K: Kind> ParquetStore<K> {
         let (merge, through, live) = self.write(|inner| {
             let next = inner.days.get(day).map_or(0, |day| day.next);
             let through = next.saturating_sub(1);
-            // Numbered, so that the commit removes them. They come first, to win equal times.
+            // Numbered, so that the commit removes them. Metrics keep the first of equal times,
+            // so they come first.
             let mut inputs: Vec<_> = temporary.iter().map(|p| (Some(0), p.clone())).collect();
             let mut live = 0;
             for (_, segment, path) in inner.parquet_files(day, day)? {
@@ -128,7 +129,7 @@ impl<K: Kind> ParquetStore<K> {
             Ok((merge, through, live))
         })?;
         let tmp = merge.path.with_extension("parquet.tmp");
-        // ponytail: one merge of every temporary segment, so its memory grows by about 0.5 MB per
+        // ponytail: metrics merge every temporary segment at once, about 0.5 MB more memory per
         // 16 MiB of buffered points. Merge them in groups if a day ever outgrows the host.
         caught(K::SIGNAL, || merge.write::<K>(&tmp))?;
         #[cfg(test)]
