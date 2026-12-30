@@ -2,9 +2,10 @@
 //! Batch keys among them, and what a merged file replaces.
 
 use std::fs::File;
+use std::path::Path;
 
 use parquet::file::metadata::{KeyValue, ParquetMetaData};
-use parquet::file::reader::ChunkReader;
+use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use prost::Message;
 use prost::bytes::Bytes;
@@ -19,14 +20,25 @@ pub(crate) const SEQUENCE_KEY: &str = "tinyobserve.seq";
 const THROUGH_KEY: &str = "tinyobserve.through";
 /// The lowest segment number a merged segment holds. The highest is its own.
 const FROM_KEY: &str = "tinyobserve.from";
+/// The rows of the converted `SQLite` day that a day file holds.
+const CONVERTED_KEY: &str = "tinyobserve.converted";
 
 /// The segments that a merged file replaces. Those still on disk are stale.
 #[derive(Clone, Copy)]
 pub enum Merged {
-    /// A day file, with its segments up to this number.
-    Through(u64),
+    /// A day file.
+    Through(Compacted),
     /// A segment, with those from this number to its own.
     From(u64),
+}
+
+/// What a day file says it holds.
+#[derive(Clone, Copy)]
+pub struct Compacted {
+    /// Its segments up to this number.
+    pub(crate) through: u64,
+    /// The rows of the converted `SQLite` day, if it was converted.
+    pub(crate) converted: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -52,11 +64,15 @@ pub(crate) fn finish<const N: usize>(
         file.append_key_value_metadata(KeyValue::new(name.to_string(), location));
     }
     if let Some(merged) = merged {
-        let (name, n) = match merged {
-            Merged::Through(n) => (THROUGH_KEY, n),
-            Merged::From(n) => (FROM_KEY, n),
+        let (name, n, converted) = match merged {
+            Merged::Through(day) => (THROUGH_KEY, day.through, day.converted),
+            Merged::From(n) => (FROM_KEY, n, None),
         };
         file.append_key_value_metadata(KeyValue::new(name.to_string(), n.to_string()));
+        if let Some(rows) = converted {
+            let entry = KeyValue::new(CONVERTED_KEY.to_string(), rows.to_string());
+            file.append_key_value_metadata(entry);
+        }
     }
     Ok(file.into_inner()?)
 }
@@ -117,7 +133,10 @@ pub(crate) fn keys_and_merged(
             .transpose()
     };
     let merged = match number(THROUGH_KEY)? {
-        Some(through) => Some(Merged::Through(through)),
+        Some(through) => Some(Merged::Through(Compacted {
+            through,
+            converted: number(CONVERTED_KEY)?,
+        })),
         None => number(FROM_KEY)?.map(Merged::From),
     };
     let keys = embedded::<Keys>(metadata, file, BATCH_KEYS_KEY, signal)?.keys;
@@ -133,4 +152,9 @@ pub(crate) fn sequence(
     let sequence = <[u8; 8]>::try_from(sequence.as_ref())
         .map_err(|_| Error::Corrupt(signal, "sequence number"))?;
     Ok(u64::from_le_bytes(sequence))
+}
+
+pub(crate) fn rows(path: &Path) -> Result<u64, Error> {
+    let reader = SerializedFileReader::new(File::open(path)?)?;
+    Ok(reader.metadata().file_metadata().num_rows().cast_unsigned())
 }

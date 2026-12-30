@@ -79,6 +79,8 @@ pub struct Day<K: Kind> {
     pub(crate) next: u64,
     /// The segments up to this number are in `D.parquet`; any still on disk is stale.
     pub(crate) through: Option<u64>,
+    /// The rows of the converted `SQLite` day, as `D.parquet` records them.
+    pub(crate) converted: Option<u64>,
     /// The segments that the last merged segment replaced: a failed merge leaves some on disk.
     pub(crate) replaced: Range<u64>,
     pub(crate) wal: Option<File>,

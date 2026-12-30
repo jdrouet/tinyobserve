@@ -587,6 +587,65 @@ jobs:
           test "$(logs_found)" -ge 1
           test "$(traces_found)" = 1
 
+          # A stored metric is converted to Parquet by the procedure of the install guide
+          # One gauge point of 42.5 under a name that nothing else writes
+          post_metric() {
+            python3 -I -c 'import struct, sys, time; field = lambda tag, body: tag + bytes([len(body)]) + body; point = b"\x19" + struct.pack("<Q", time.time_ns()) + b"\x21" + struct.pack("<d", 42.5); metric = field(b"\x0a", b"smoke.converted") + field(b"\x2a", field(b"\x0a", point)); sys.stdout.buffer.write(field(b"\x0a", field(b"\x12", field(b"\x12", metric))))' > metric.bin
+            curl --silent --show-error --fail --output /dev/null \
+              --retry 10 --retry-delay 1 --retry-connrefused --max-time 10 \
+              --header "Authorization: Bearer $ingest" \
+              --header 'Content-Type: application/x-protobuf' \
+              --data-binary @metric.bin \
+              http://127.0.0.1:4318/v1/metrics
+          }
+          metric_values() {
+            now="$(date +%s)"
+            curl --silent --show-error --fail --max-time 5 --request POST \
+              --header "Authorization: Bearer $api" \
+              --header 'Content-Type: application/json' \
+              --data "{\"name\": \"smoke.converted\", \"start_unix_nano\": \"$(( (now - 3600) * 1000000000 ))\", \"end_unix_nano\": \"$(( (now + 60) * 1000000000 ))\", \"step_nanos\": \"3660000000000\", \"aggregation\": \"max\"}" \
+              http://127.0.0.1:8080/api/metrics/query | jq -c '[.groups[].values[] | select(. != null)]'
+          }
+          post_metric
+          test "$(metric_values)" = '[42.5]'
+          id="$(systemctl show -p InvocationID --value tinyobserve)"
+          test -n "$id"
+          rc=0
+          timeout 60 sudo -u tinyobserve tinyobserve convert --config "$conf" 2> convert.err || rc=$?
+          cat convert.err
+          test "$rc" -eq 1
+          grep -qxF 'error: another tinyobserve process is using storage.data_dir /var/lib/tinyobserve' convert.err
+          test "$(systemctl show -p InvocationID --value tinyobserve)" = "$id"
+          test "$(systemctl is-active tinyobserve)" = active
+          sudo systemctl stop tinyobserve
+          sudo sed -i 's/^#metrics = "sqlite"$/metrics = "parquet"/' "$conf"
+          sudo grep -qx 'metrics = "parquet"' "$conf"
+          # The point is hidden until the conversion, so the answer after it comes from Parquet
+          sudo systemctl reset-failed tinyobserve
+          sudo systemctl start tinyobserve
+          wait_ready
+          test "$(metric_values)" = '[]'
+          sudo systemctl stop tinyobserve
+          timeout 60 sudo -u tinyobserve tinyobserve convert --config "$conf" | tee convert.log
+          grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}: [0-9]+ metric points converted$' convert.log
+          grep -qE '^metric days converted: [1-9][0-9]*, their SQLite files use [0-9]+ MB$' convert.log
+          others="$(sudo find /var/lib/tinyobserve ! -user tinyobserve)"
+          test -z "$others"
+          mark
+          sudo systemctl reset-failed tinyobserve
+          sudo systemctl start tinyobserve
+          wait_ready
+          test "$(metric_values)" = '[42.5]'
+          wait_journal 'metric days of the sqlite engine, which is not selected, kept until retention but not queried: '
+          wait_journal 'api listening on 127.0.0.1:8080'
+          test "$(systemctl is-active tinyobserve)" = active
+          sudo sed -i 's/^metrics = "parquet"$/#metrics = "sqlite"/' "$conf"
+          sudo grep -qx '#metrics = "sqlite"' "$conf"
+          sudo systemctl reset-failed tinyobserve
+          sudo systemctl restart tinyobserve
+          wait_ready
+          test "$(metric_values)" = '[42.5]'
+
           # Upgrade keeps the edited config and restarts the service
           echo '# local edit' | sudo tee -a "$conf" > /dev/null
           sum="$(sudo sha256sum "$conf")"

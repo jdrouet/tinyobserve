@@ -20,7 +20,7 @@ use tinyobserve_telemetry::{
 use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
+use crate::{Conversion, ConvertError, Error, NANOS_PER_DAY, ParquetStore, footer, query_error};
 use codec::{Record, Row, Series};
 use read::{Order, SegmentFile, SharedSeries, file_cursors, merge};
 use segment::SegmentWriter;
@@ -60,6 +60,37 @@ pub(crate) const fn corrupt(what: &'static str) -> Error {
     Error::Corrupt(Signal::Metrics, what)
 }
 
+/// The record of the Points of one day, without the Series that `buffer` already holds.
+fn record(buffer: &Buffer, points: &[&Point]) -> Record {
+    let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
+    let mut rows = Vec::with_capacity(points.len());
+    let mut new_series = Vec::new();
+    let mut added = HashSet::new();
+    for point in points {
+        let cached = match resource.take() {
+            Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
+            _ => (
+                &point.resource_attributes,
+                codec::encode_sorted(&point.resource_attributes),
+            ),
+        };
+        let (row, attributes) = codec::encode_point(point, &cached.1);
+        if !buffer.series.contains_key(&row.series) && added.insert(row.series) {
+            new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
+        }
+        rows.push(row);
+        resource = Some(cached);
+    }
+    let mut record = Record {
+        points: rows,
+        ..Record::default()
+    };
+    // Taken before the Series are added, so it depends on the Batch alone.
+    record.key = crate::hash(&record.encode_to_vec());
+    record.series = new_series;
+    record
+}
+
 impl Kind for Metrics {
     const SIGNAL: Signal = Signal::Metrics;
     const SEGMENT_PAGE_ROWS: usize = 1024;
@@ -95,35 +126,10 @@ impl Kind for Metrics {
         for (day, points) in by_day {
             let name = day_name(day);
             let state = inner.days.entry(name.clone()).or_default();
-            let mut resource: Option<(&Arc<[KeyValue]>, Vec<u8>)> = None;
-            let mut rows = Vec::with_capacity(points.len());
-            let mut new_series = Vec::new();
-            let mut added = HashSet::new();
-            for point in &points {
-                let cached = match resource.take() {
-                    Some(cached) if Arc::ptr_eq(cached.0, &point.resource_attributes) => cached,
-                    _ => (
-                        &point.resource_attributes,
-                        codec::encode_sorted(&point.resource_attributes),
-                    ),
-                };
-                let (row, attributes) = codec::encode_point(point, &cached.1);
-                if !state.buffer.series.contains_key(&row.series) && added.insert(row.series) {
-                    new_series.push(codec::new_series(point, row.series, &cached.1, attributes));
-                }
-                rows.push(row);
-                resource = Some(cached);
-            }
-            let mut record = Record {
-                points: rows,
-                ..Record::default()
-            };
-            // Taken before the Series are added, so it depends on the Batch alone.
-            record.key = crate::hash(&record.encode_to_vec());
+            let record = record(&state.buffer, &points);
             if state.state.contains(&record.key) {
                 continue;
             }
-            record.series = new_series;
             inner.log(&name, record)?;
         }
         Ok(())
@@ -225,6 +231,19 @@ impl ParquetStore<Metrics> {
     /// Stores a Batch. On `Ok` it is durable, and an exact retry is not stored again.
     pub fn append(&self, points: Vec<Point>) -> Result<(), Error> {
         self.append_batch(points)
+    }
+
+    /// Stores the day of index `day` from another store, which holds `rows` Points and yields
+    /// all of them in `batches`. A day is stored once. The caller appends nothing meanwhile.
+    pub fn convert_day<E: std::error::Error + 'static>(
+        &self,
+        day: u64,
+        rows: u64,
+        batches: impl IntoIterator<Item = Result<Vec<Point>, E>>,
+    ) -> Result<Conversion, ConvertError<E>> {
+        self.convert(day, rows, batches, |buffer, points| {
+            record(buffer, &points.iter().collect::<Vec<_>>())
+        })
     }
 
     /// `MetricStore::aggregate` on the calling thread. The port is on the handle.

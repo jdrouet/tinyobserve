@@ -21,7 +21,7 @@ Consequences:
 - A failed deletion stops the pass for that Signal in Retention, and the whole pass in the disk cap.
 - A forward clock jump can make real days eligible for deletion. For the disk cap this only happens while the disk is truly above the cap, and the newest stored day is kept when it is more than 1 day behind today.
 - The disk cap can delete the last days of a Signal when another Signal has a newer day, because it is the safety net for stale data that Retention refuses to delete. It never deletes the newest stored day of all Signals when that day is more than 1 day behind today, so in that case, with the disk above the cap, the gate stays closed until the operator frees space.
-- Run only one tinyobserve process per data directory. The lock lives in the process and nothing enforces this.
+- One tinyobserve process at a time uses a data directory, whatever the engine. It takes an exclusive lock on the `lock` file there and keeps it until it ends. A second process stops with `another tinyobserve process is using storage.data_dir <directory>`.
 
 ## Considered Options
 

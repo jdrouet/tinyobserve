@@ -1,19 +1,25 @@
 #![cfg(feature = "parquet")]
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc::Receiver;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use prost::Message;
 use serde_json::{Value, json};
-use tinyobserve_telemetry::day_name;
+use tinyobserve_telemetry::{Number, Point, PointValue, day_name};
 use tinyobserve_telemetry_otlp::{
     ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest, Gauge,
-    LogRecord, Metric, NumberDataPoint, Resource, ResourceLogs, ResourceMetrics, ResourceSpans,
-    ScopeLogs, ScopeMetrics, ScopeSpans, Span, metric, number_data_point,
+    Histogram, HistogramDataPoint, LogRecord, Metric, NumberDataPoint, Resource, ResourceLogs,
+    ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans, Span, Sum, Summary,
+    SummaryDataPoint, ValueAtQuantile, metric, number_data_point,
 };
 use tinyobserve_telemetry_parquet::ParquetMetricStore;
 
@@ -57,15 +63,7 @@ impl Server {
         disk_cap_percent: u8,
         extra: &str,
     ) -> Self {
-        let config = dir.join("config.toml");
-        fs::write(
-            &config,
-            format!(
-                "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nlogs = \"{logs}\"\nmetrics = \"{metrics}\"\ntraces = \"{traces}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
-                dir.join("data").display().to_string()
-            ),
-        )
-        .unwrap();
+        let config = write_config(&dir, [logs, metrics, traces], disk_cap_percent, extra);
         let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
         command.arg("--config").arg(&config);
         let (mut child, lines) = common::spawn(command);
@@ -166,6 +164,24 @@ impl Server {
         let line = lines.find(|line| line.starts_with(&start));
         line.map(String::as_str)
     }
+}
+
+fn write_config(
+    dir: &Path,
+    [logs, metrics, traces]: [&str; 3],
+    disk_cap_percent: u8,
+    extra: &str,
+) -> PathBuf {
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            "[ingest]\nlisten = \"127.0.0.1:0\"\ntokens = [\"secret\"]\n[api]\nlisten = \"127.0.0.1:0\"\ntokens = [\"reader\"]\n[storage]\ndata_dir = {:?}\nlogs = \"{logs}\"\nmetrics = \"{metrics}\"\ntraces = \"{traces}\"\n[telemetry]\ndisk_cap_percent = {disk_cap_percent}\n{extra}",
+            dir.join("data").display().to_string()
+        ),
+    )
+    .unwrap();
+    config
 }
 
 fn unselected_line(noun: &str, engine: &str, days: usize) -> String {
@@ -658,8 +674,8 @@ fn a_second_process_on_the_data_directory_is_refused() {
     command.arg("--config").arg(server.dir.join("config.toml"));
     let (mut second, lines) = common::spawn(command);
     let refused = format!(
-        "another process has the metric store in {} open",
-        server.metrics_dir().display()
+        "another tinyobserve process is using storage.data_dir {}",
+        server.dir.join("data").display()
     );
     common::wait_for(&lines, common::TIMEOUT, |line| {
         line.ends_with(&refused).then_some(())
@@ -671,6 +687,31 @@ fn a_second_process_on_the_data_directory_is_refused() {
     // A killed process leaves no lock behind.
     let server = Server::start(server.stop(), "parquet");
     assert_eq!(server.names(), ["temp"]);
+}
+
+#[test]
+fn a_start_on_parquet_refused_by_the_lock_creates_nothing() {
+    let dir = common::tmp("parquet_locked");
+    let data = dir.join("data");
+    fs::create_dir(&data).unwrap();
+    let lock = fs::File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let config = write_config(&dir, ["parquet", "parquet", "parquet"], 99, "");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(config);
+    let run = Running::spawn(command).finish(String::new());
+    let left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("another tinyobserve process is using"),
+        "{}",
+        run.stderr
+    );
 }
 
 #[test]
@@ -691,4 +732,887 @@ fn a_reload_keeps_the_engine() {
     let files = fs::read_dir(server.metrics_dir()).unwrap();
     let mut names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
     assert!(names.all(|name| !name.ends_with(".sqlite")));
+}
+
+/// The oldest `points` table: rows in the order they were appended.
+const ROWID: &str = "CREATE TABLE points(series INTEGER NOT NULL, time INTEGER NOT NULL, start_time INTEGER NOT NULL, flags INTEGER NOT NULL, value ANY) STRICT;";
+/// A later `points` table: rows by Series and time, the histogram bounds in each value.
+const INLINE: &str = "CREATE TABLE points(series INTEGER NOT NULL, time INTEGER NOT NULL, seq INTEGER NOT NULL, start_time INTEGER NOT NULL, flags INTEGER NOT NULL, value ANY, PRIMARY KEY(series, time, seq)) STRICT, WITHOUT ROWID;";
+
+fn today() -> u64 {
+    now_nanos() / DAY
+}
+
+fn number(time: u64, value: number_data_point::Value) -> NumberDataPoint {
+    NumberDataPoint {
+        time_unix_nano: time,
+        value: Some(value),
+        attributes: vec![attr("host", string("a"))],
+        ..Default::default()
+    }
+}
+
+/// Every kind of metric, with two gauge points of one Series at one time.
+fn every_kind(day: u64) -> Vec<Metric> {
+    use number_data_point::Value::{AsDouble, AsInt};
+    let at = |second: u64| day * DAY + second * SEC;
+    let named = |name: &str, data| Metric {
+        name: name.into(),
+        unit: "1".into(),
+        data: Some(data),
+    };
+    let sum = |temporality, values: [f64; 3]| {
+        metric::Data::Sum(Sum {
+            data_points: (1..)
+                .zip(values)
+                .map(|(n, value)| number(at(n * 3600), AsDouble(value)))
+                .collect(),
+            aggregation_temporality: temporality,
+            is_monotonic: true,
+        })
+    };
+    let histogram = |n: u64, counts: [u64; 3]| HistogramDataPoint {
+        time_unix_nano: at(n * 3600),
+        count: counts.iter().sum(),
+        sum: Some(1.5),
+        bucket_counts: counts.to_vec(),
+        explicit_bounds: vec![0.1, 1.0],
+        ..Default::default()
+    };
+    let summary = |n: u64, value: f64| SummaryDataPoint {
+        time_unix_nano: at(n * 3600),
+        count: 4 * n,
+        sum: 2.0,
+        quantile_values: vec![ValueAtQuantile {
+            quantile: 0.5,
+            value,
+        }],
+        ..Default::default()
+    };
+    vec![
+        named(
+            "g",
+            metric::Data::Gauge(Gauge {
+                data_points: vec![
+                    number(at(3600), AsInt(3)),
+                    number(at(7200), AsDouble(2.5)),
+                    number(at(10_800), AsInt(9)),
+                    number(at(10_800), AsInt(4)),
+                ],
+            }),
+        ),
+        named("cumulative", sum(2, [1.0, 5.0, 12.0])),
+        named("delta", sum(1, [4.0, 2.0, 8.0])),
+        named(
+            "h",
+            metric::Data::Histogram(Histogram {
+                data_points: vec![histogram(1, [1, 2, 0]), histogram(2, [2, 5, 3])],
+                aggregation_temporality: 2,
+            }),
+        ),
+        named(
+            "s",
+            metric::Data::Summary(Summary {
+                data_points: vec![summary(1, 0.3), summary(2, 0.7)],
+            }),
+        ),
+    ]
+}
+
+/// Stores `every_kind` in `SQLite` on each day, then stops the service.
+fn seed(dir: common::Tree, days: &[u64]) -> common::Tree {
+    let server = Server::start(dir, "sqlite");
+    for &day in days {
+        ingest_metrics(server.ingest, "svc", every_kind(day));
+    }
+    server.stop()
+}
+
+fn sqlite_file(dir: &Path, day: u64) -> PathBuf {
+    dir.join(format!("data/metrics/{}.sqlite", day_name(day)))
+}
+
+fn parquet_file(dir: &Path, day: u64) -> PathBuf {
+    dir.join(format!("data/metrics/{}.parquet", day_name(day)))
+}
+
+fn sql(dir: &Path, day: u64, statement: &str) {
+    let conn = rusqlite::Connection::open(sqlite_file(dir, day)).unwrap();
+    conn.execute_batch(statement).unwrap();
+}
+
+/// Adds `count` points of random values to a day that holds one gauge.
+fn grow(dir: &Path, day: u64, count: u32) {
+    sql(
+        dir,
+        day,
+        &format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})
+             INSERT INTO points(series, time, seq, start_time, flags, bounds, value)
+             SELECT series, time + i, 0, start_time, flags, bounds, random()
+             FROM (SELECT * FROM points LIMIT 1), n;"
+        ),
+    );
+}
+
+/// Three days of which the second is large, the other two holding `every_kind`.
+fn large_middle_day(
+    dir: common::Tree,
+    [first, second, third]: [u64; 3],
+    count: u32,
+) -> common::Tree {
+    let server = Server::start(dir, "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(first));
+    ingest_metrics(server.ingest, "svc", vec![gauge("big", second * DAY, 1)]);
+    ingest_metrics(server.ingest, "svc", every_kind(third));
+    let dir = server.stop();
+    grow(&dir, second, count);
+    dir
+}
+
+/// The bytes of every file under `dir` whose path holds `part`.
+fn files(dir: &Path, part: &str) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path, part));
+        } else if path.to_string_lossy().contains(part) {
+            found.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    found
+}
+
+struct Run {
+    status: ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+/// A process with both outputs read as they come.
+struct Running {
+    child: common::KillOnDrop,
+    lines: Receiver<String>,
+    stderr: JoinHandle<String>,
+}
+
+impl Running {
+    fn spawn(mut command: Command) -> Self {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = common::KillOnDrop(command.spawn().unwrap());
+        let (sender, lines) = mpsc::channel();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = sender.send(line);
+            }
+        });
+        let mut pipe = child.stderr.take().unwrap();
+        let stderr = thread::spawn(move || {
+            let mut text = String::new();
+            pipe.read_to_string(&mut text).unwrap();
+            text
+        });
+        Self {
+            child,
+            lines,
+            stderr,
+        }
+    }
+
+    /// Waits for the exit. `stdout` holds the lines already received.
+    fn finish(mut self, mut stdout: String) -> Run {
+        let end = Instant::now() + common::TIMEOUT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < end, "the process did not exit");
+            thread::sleep(Duration::from_millis(20));
+        };
+        while let Ok(line) = self.lines.recv_timeout(common::TIMEOUT) {
+            stdout += &line;
+            stdout += "\n";
+        }
+        Run {
+            status,
+            stdout,
+            stderr: self.stderr.join().unwrap(),
+        }
+    }
+}
+
+fn convert_command(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command
+        .args(["convert", "--config"])
+        .arg(dir.join("config.toml"));
+    command
+}
+
+/// Converts with every signal on `SQLite` but the metrics.
+fn convert(dir: &Path) -> Run {
+    write_config(dir, ["sqlite", "parquet", "sqlite"], 99, "");
+    Running::spawn(convert_command(dir)).finish(String::new())
+}
+
+const OTHERS: &str = "logs: not converted, storage.logs is \"sqlite\"
+traces: not converted, storage.traces is \"sqlite\"
+";
+
+/// What the output ends with once `days` are in Parquet.
+fn summary(dir: &Path, days: &[u64]) -> String {
+    let mut bytes = 0;
+    let mut removals = String::new();
+    for &day in days {
+        let main = sqlite_file(dir, day);
+        let mut names = Vec::new();
+        for suffix in ["", "-wal", "-shm"] {
+            let path = PathBuf::from(format!("{}{suffix}", main.display()));
+            if let Ok(file) = fs::metadata(&path) {
+                bytes += file.len();
+                names.push(path.display().to_string());
+            }
+        }
+        writeln!(removals, "rm -- {}", names.join(" ")).unwrap();
+    }
+    let mut text = format!(
+        "metric days converted: {}, their SQLite files use {} MB\n",
+        days.len(),
+        bytes.div_ceil(1_000_000)
+    );
+    if !days.is_empty() {
+        text += "Once your dashboards show these days, delete their SQLite files with:\n";
+        text += &removals;
+    }
+    text
+}
+
+/// Every metric answer over the days from `first` up to `end`, none of them empty.
+fn answers(server: &Server, first: u64, end: u64) -> Vec<Value> {
+    let range = json!({
+        "start_unix_nano": (first * DAY).to_string(),
+        "end_unix_nano": (end * DAY).to_string(),
+    });
+    let names = server.post("/api/metrics/names", &range);
+    assert_eq!(names["metrics"].as_array().unwrap().len(), 5, "{names}");
+    let mut answers = vec![names];
+    for (name, aggregations) in [
+        ("g", &["last", "sum", "max", "min", "avg"][..]),
+        ("cumulative", &["rate", "last"]),
+        ("delta", &["sum", "rate"]),
+        ("h", &["p50", "p95"]),
+        ("s", &["p50", "rate"]),
+    ] {
+        let mut query = range.clone();
+        query["name"] = name.into();
+        let tags = server.post("/api/metrics/tags", &query);
+        assert_eq!(tags["series"], 1, "{name}: {tags}");
+        answers.push(tags);
+        query["step_nanos"] = (DAY / 4).to_string().into();
+        for aggregation in aggregations {
+            query["aggregation"] = (*aggregation).into();
+            let result = server.post("/api/metrics/query", &query);
+            let values = result["groups"][0]["values"].as_array();
+            assert!(
+                values.is_some_and(|values| values.iter().any(|value| !value.is_null())),
+                "{name} {aggregation}: {result}"
+            );
+            answers.push(result);
+        }
+    }
+    answers
+}
+
+#[test]
+fn a_converted_history_answers_like_sqlite_did() {
+    let now = today();
+    let days = [now - 3, now - 2, now - 1];
+    let dir = common::tmp("convert_history");
+    let metrics = dir.join("data/metrics");
+    fs::create_dir_all(&metrics).unwrap();
+    sql(&dir, days[0], ROWID);
+    sql(&dir, days[1], INLINE);
+    let dir = seed(dir, &days);
+    let server = Server::start(dir, "sqlite");
+    let expected = answers(&server, days[0], now);
+    let dir = server.stop();
+    for (day, columns) in [(days[0], 5), (days[1], 6), (days[2], 7)] {
+        let conn = rusqlite::Connection::open(sqlite_file(&dir, day)).unwrap();
+        let found: u32 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('points')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, columns, "the layout of {}", day_name(day));
+    }
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let lines: String = days
+        .iter()
+        .map(|&day| format!("{}: 14 metric points converted\n", day_name(day)))
+        .collect();
+    let printed = format!("{OTHERS}{lines}{}", summary(&dir, &days));
+
+    let server = Server::start(dir, "parquet");
+    assert_eq!(answers(&server, days[0], now), expected);
+    assert_eq!(run.stdout, printed);
+    assert_eq!(run.stderr, "");
+}
+
+#[test]
+fn converting_changes_no_sqlite_file() {
+    let days = [today() - 2, today() - 1];
+    let dir = seed(common::tmp("convert_unchanged"), &days[..1]);
+    let server = Server::start(dir, "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(days[1]));
+    let dir = server.kill();
+    let wal = fs::metadata(format!("{}-wal", sqlite_file(&dir, days[1]).display()));
+    assert!(wal.is_ok_and(|wal| wal.len() > 0), "no live WAL to read");
+    let before = files(&dir.join("data"), ".sqlite");
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let from_wal = format!("{}: 14 metric points converted\n", day_name(days[1]));
+    assert!(run.stdout.contains(&from_wal), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("metric days converted: 2"),
+        "{}",
+        run.stdout
+    );
+    let after = files(&dir.join("data"), ".sqlite");
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(after == before, "a SQLite file changed");
+}
+
+/// Runs the `rm` lines of `stdout` from the directory `from`.
+fn remove_as_printed(stdout: &str, from: &Path) {
+    let commands: String = stdout
+        .lines()
+        .filter(|line| line.starts_with("rm "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let shell = Command::new("sh")
+        .args(["-ec", &commands])
+        .current_dir(from)
+        .status()
+        .unwrap();
+    assert!(shell.success(), "{commands}");
+}
+
+/// `tree` without the `SQLite` files of `day`.
+fn without_sqlite_day(
+    mut tree: BTreeMap<PathBuf, Vec<u8>>,
+    dir: &Path,
+    day: u64,
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    let main = sqlite_file(dir, day);
+    assert!(tree.remove(&main).is_some(), "{}", main.display());
+    for suffix in ["-wal", "-shm"] {
+        tree.remove(Path::new(&format!("{}{suffix}", main.display())));
+    }
+    tree
+}
+
+#[test]
+fn the_printed_commands_delete_the_converted_files_and_nothing_else() {
+    let [kept, day] = [today() - 2, today() - 1];
+    let dir = seed(common::tmp("convert it's removal"), &[kept]);
+    sql(&dir, kept, "DELETE FROM series WHERE name = 'delta';");
+    let server = Server::start(dir, "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(day));
+    let dir = server.kill();
+    let backup = PathBuf::from(format!("{}.backup", sqlite_file(&dir, day).display()));
+    fs::write(backup, b"mine").unwrap();
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    let before = files(&dir.join("data"), "");
+    remove_as_printed(&run.stdout, &dir);
+    let after = files(&dir.join("data"), "");
+    let expected = without_sqlite_day(before, &dir, day);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>()
+    );
+    assert!(after == expected, "a file that was kept changed");
+}
+
+#[test]
+fn the_printed_commands_of_a_relative_data_dir_work_from_any_directory() {
+    let day = today() - 1;
+    let dir = seed(common::tmp("convert_relative"), &[day]);
+    let config = write_config(&dir, ["sqlite", "parquet", "sqlite"], 99, "");
+    let text = fs::read_to_string(&config).unwrap();
+    let relative = text.replace(&format!("{:?}", dir.join("data")), "\"data\"");
+    assert_ne!(relative, text);
+    fs::write(config, relative).unwrap();
+    let elsewhere = dir.join("elsewhere");
+    let decoy = sqlite_file(&elsewhere, day);
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(&decoy, b"another installation").unwrap();
+
+    let mut command = convert_command(&dir);
+    command.current_dir(&*dir);
+    let run = Running::spawn(command).finish(String::new());
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let before = files(&dir, "");
+    remove_as_printed(&run.stdout, &elsewhere);
+    assert!(decoy.exists(), "{}", run.stdout);
+    let after = files(&dir, "");
+    let expected = without_sqlite_day(before, &dir, day);
+    assert!(after == expected, "{:?}", after.keys());
+}
+
+#[test]
+fn the_summary_lists_the_shm_that_reading_a_wal_created() {
+    let day = today() - 1;
+    let server = Server::start(common::tmp("convert_no_shm"), "sqlite");
+    ingest_metrics(server.ingest, "svc", every_kind(day));
+    let dir = server.kill();
+    let main = sqlite_file(&dir, day);
+    let [wal, shm] =
+        ["-wal", "-shm"].map(|suffix| PathBuf::from(format!("{}{suffix}", main.display())));
+    fs::remove_file(&shm).unwrap();
+    let before = [&main, &wal].map(|file| fs::read(file).unwrap());
+    assert!(!before[1].is_empty(), "no live WAL to read");
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let from_wal = format!("{}: 14 metric points converted\n", day_name(day));
+    assert!(run.stdout.contains(&from_wal), "{}", run.stdout);
+    assert_eq!(stored_points(&dir, day).len(), 14);
+    let removal = format!(
+        "rm -- {} {} {}\n",
+        main.display(),
+        wal.display(),
+        shm.display()
+    );
+    assert!(shm.exists(), "a file that does not exist: {}", run.stdout);
+    assert!(run.stdout.ends_with(&removal), "{}", run.stdout);
+    let after = [&main, &wal].map(|file| fs::read(file).unwrap());
+    assert!(after == before, "the main file or the WAL changed");
+}
+
+/// The Points of `day` as the Parquet store holds them.
+fn stored_points(dir: &Path, day: u64) -> Vec<Point> {
+    let store = ParquetMetricStore::open(&dir.join("data")).unwrap();
+    store.scan_metrics(day * DAY, (day + 1) * DAY).unwrap()
+}
+
+fn times_and_values(dir: &Path, day: u64) -> Vec<(u64, PointValue)> {
+    let points = stored_points(dir, day).into_iter();
+    points
+        .map(|point| (point.time_unix_nano, point.value))
+        .collect()
+}
+
+#[test]
+fn the_day_of_the_switch_holds_both_parts_once() {
+    let day = today();
+    let dir = common::tmp("convert_switch");
+    let server = Server::start(dir, "sqlite");
+    ingest_metrics(
+        server.ingest,
+        "svc",
+        vec![gauge("temp", day * DAY + SEC, 1)],
+    );
+    let server = Server::start(server.stop(), "parquet");
+    ingest_metrics(
+        server.ingest,
+        "svc",
+        vec![gauge("temp", day * DAY + 2 * SEC, 2)],
+    );
+    let dir = server.stop();
+    let both = [
+        (day * DAY + SEC, PointValue::Gauge(Number::Int(1))),
+        (day * DAY + 2 * SEC, PointValue::Gauge(Number::Int(2))),
+    ];
+    let query = json!({
+        "name": "temp",
+        "start_unix_nano": (day * DAY).to_string(),
+        "end_unix_nano": ((day + 1) * DAY).to_string(),
+        "step_nanos": DAY.to_string(),
+        "aggregation": "sum",
+    });
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    assert_eq!(times_and_values(&dir, day), both);
+    let server = Server::start(dir, "parquet");
+    let result = server.post("/api/metrics/query", &query);
+    assert_eq!(result["groups"][0]["values"], json!([3.0]), "{result}");
+    let dir = server.stop();
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains(&format!("{}: already converted\n", day_name(day))),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(times_and_values(&dir, day), both);
+    let server = Server::start(dir, "parquet");
+    let result = server.post("/api/metrics/query", &query);
+    assert_eq!(result["groups"][0]["values"], json!([3.0]), "{result}");
+}
+
+#[test]
+fn a_day_that_gained_points_is_named_and_the_others_are_converted() {
+    let [first, second, third] = [today() - 3, today() - 2, today() - 1];
+    let dir = seed(common::tmp("convert_gained"), &[first, second]);
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let converted = fs::read(parquet_file(&dir, second)).unwrap();
+    let server = Server::start(dir, "sqlite");
+    ingest_metrics(server.ingest, "svc", vec![gauge("g", second * DAY, 1)]);
+    ingest_metrics(server.ingest, "svc", every_kind(third));
+    let dir = server.stop();
+
+    let run = convert(&dir);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "{}: not converted: SQLite has 15 rows and had 14 when the day was converted\nerror: metric days not converted: 1\n",
+            day_name(second)
+        )
+    );
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}{}: already converted\n{}: 14 metric points converted\n{}",
+            day_name(first),
+            day_name(third),
+            summary(&dir, &[first, third])
+        )
+    );
+    assert!(fs::read(parquet_file(&dir, second)).unwrap() == converted);
+}
+
+#[test]
+fn a_day_whose_counts_differ_is_reported_and_not_converted() {
+    let days = [today() - 3, today() - 2, today() - 1];
+    let dir = seed(common::tmp("convert_counts"), &days);
+    sql(&dir, days[1], "DELETE FROM series WHERE name = 'delta';");
+
+    let run = convert(&dir);
+    assert!(!parquet_file(&dir, days[1]).exists(), "{}", run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "{}: not converted: expected 14 rows and 11 were written\nerror: metric days not converted: 1\n",
+            day_name(days[1])
+        )
+    );
+    assert!(parquet_file(&dir, days[2]).exists());
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}{}: 14 metric points converted\n{}: 14 metric points converted\n{}",
+            day_name(days[0]),
+            day_name(days[2]),
+            summary(&dir, &[days[0], days[2]])
+        )
+    );
+}
+
+#[test]
+fn a_day_that_cannot_be_read_does_not_stop_the_others() {
+    let days = [today() - 4, today() - 3, today() - 2, today() - 1];
+    let dir = seed(common::tmp("convert_unreadable"), &days);
+    let garbage = sqlite_file(&dir, days[1]);
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", garbage.display()));
+    }
+    fs::write(&garbage, [b'x'; 4096]).unwrap();
+    sql(&dir, days[2], "UPDATE series SET attributes = x'ff';");
+
+    let run = convert(&dir);
+    assert!(parquet_file(&dir, days[3]).exists(), "{}", run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    let lines: Vec<_> = run.stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", run.stderr);
+    let start = format!("{}: not converted: ", day_name(days[1]));
+    assert_eq!(lines[0], format!("{start}file is not a database"));
+    let start = format!("{}: not converted: ", day_name(days[2]));
+    assert!(
+        lines[1].starts_with(&format!("{start}failed to decode Protobuf message")),
+        "{}",
+        lines[1]
+    );
+    assert_eq!(lines[2], "error: metric days not converted: 2");
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}{}: 14 metric points converted\n{}: 14 metric points converted\n{}",
+            day_name(days[0]),
+            day_name(days[3]),
+            summary(&dir, &[days[0], days[3]])
+        )
+    );
+}
+
+/// `convert` under a file size limit of 512 kB, which only the large day passes.
+fn limited(dir: &Path, before: &str) -> Run {
+    write_config(dir, ["sqlite", "parquet", "sqlite"], 99, "");
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", &format!("{before}ulimit -f 1000; exec \"$0\" \"$@\"")])
+        .arg(env!("CARGO_BIN_EXE_tinyobserve"))
+        .args(["convert", "--config"])
+        .arg(dir.join("config.toml"))
+        // A coverage profile is larger than the limit, and its write error would reach stderr.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    Running::spawn(command).finish(String::new())
+}
+
+/// The next run converts what a stopped one left, the second day holding `large` added points.
+fn finishes(dir: &Path, [first, second, third]: [u64; 3], large: usize) {
+    let run = convert(dir);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}{}: already converted\n{}: {} metric points converted\n{}: 14 metric points converted\n{}",
+            day_name(first),
+            day_name(second),
+            large + 1,
+            day_name(third),
+            summary(dir, &[first, second, third])
+        )
+    );
+    let counts = [first, second, third].map(|day| stored_points(dir, day).len());
+    assert_eq!(counts, [14, large + 1, 14]);
+}
+
+/// Nothing was written for `day`.
+fn untouched(dir: &Path, day: u64) {
+    let found = files(&dir.join("data/metrics"), &day_name(day));
+    assert!(
+        found
+            .keys()
+            .all(|path| path.to_string_lossy().contains(".sqlite")),
+        "{:?}",
+        found.keys()
+    );
+}
+
+#[test]
+fn a_killed_conversion_keeps_the_finished_days() {
+    let days = [today() - 3, today() - 2, today() - 1];
+    let dir = large_middle_day(common::tmp("convert_killed"), days, 200_000);
+
+    let run = limited(&dir, "");
+    untouched(&dir, days[2]);
+    // SIGXFSZ
+    assert_eq!(run.status.signal(), Some(25), "{}", run.stderr);
+    assert!(parquet_file(&dir, days[0]).exists());
+    let second = files(&dir.join("data/metrics"), &day_name(days[1]));
+    assert!(
+        second.keys().all(|path| {
+            let path = path.to_string_lossy();
+            path.contains(".sqlite") || path.ends_with(".tmp")
+        }),
+        "{:?}",
+        second.keys()
+    );
+    finishes(&dir, days, 200_000);
+}
+
+#[test]
+fn a_full_disk_stops_the_conversion() {
+    let days = [today() - 3, today() - 2, today() - 1];
+    let dir = large_middle_day(common::tmp("convert_full"), days, 200_000);
+
+    // With the signal ignored, a write past the limit returns EFBIG.
+    let run = limited(&dir, "trap '' XFSZ; ");
+    assert!(!parquet_file(&dir, days[2]).exists(), "{}", run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    let stopped = format!("error: stopped at {}: ", day_name(days[1]));
+    assert!(run.stderr.starts_with(&stopped), "{}", run.stderr);
+    assert!(
+        run.stderr.ends_with(
+            "File too large (os error 27). Run the command again to convert the days left\n"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(files(&dir.join("data/metrics"), ".tmp").len(), 0);
+    assert!(!parquet_file(&dir, days[1]).exists());
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}{}: 14 metric points converted\n{}",
+            day_name(days[0]),
+            summary(&dir, &days[..1])
+        )
+    );
+    finishes(&dir, days, 200_000);
+}
+
+fn send(running: &Running, option: &str) {
+    let pid = running.child.id().to_string();
+    let sent = Command::new("kill").args([option, &pid]).status().unwrap();
+    assert!(sent.success());
+}
+
+#[test]
+fn a_signal_during_the_config_read_stops_the_conversion() {
+    let dir = common::tmp("convert_signal_config");
+    let config = dir.join("config.toml");
+    let made = Command::new("mkfifo").arg(&config).status().unwrap();
+    assert!(made.success());
+    let running = Running::spawn(convert_command(&dir));
+    // Opening for writing returns once the command has opened the FIFO to read it.
+    let (send_writer, opened) = mpsc::channel();
+    thread::spawn(move || send_writer.send(fs::File::options().write(true).open(config)));
+    let writer = opened
+        .recv_timeout(common::TIMEOUT)
+        .expect("the config was not opened")
+        .unwrap();
+    send(&running, "-TERM");
+
+    let run = running.finish(String::new());
+    drop(writer);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "error: stopped by SIGTERM. Run the command again to convert the days left\n"
+    );
+    assert_eq!(run.stdout, "");
+}
+
+#[test]
+fn a_signal_stops_the_conversion() {
+    let days = [today() - 3, today() - 2, today() - 1];
+    for (option, name) in [("-TERM", "SIGTERM"), ("-INT", "SIGINT")] {
+        let dir = large_middle_day(common::tmp(&format!("convert_{name}")), days, 500_000);
+        write_config(&dir, ["sqlite", "parquet", "sqlite"], 99, "");
+        let running = Running::spawn(convert_command(&dir));
+        let first = format!("{}: 14 metric points converted", day_name(days[0]));
+        let mut stdout = String::new();
+        common::wait_for(&running.lines, common::TIMEOUT, |line| {
+            stdout += line;
+            stdout += "\n";
+            (line == first).then_some(())
+        })
+        .expect("the first day was not converted");
+        send(&running, option);
+
+        let run = running.finish(stdout);
+        untouched(&dir, days[2]);
+        assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+        assert_eq!(
+            run.stderr,
+            format!("error: stopped by {name}. Run the command again to convert the days left\n")
+        );
+        assert_eq!(
+            run.stdout,
+            format!("{OTHERS}{first}\n{}", summary(&dir, &days[..1]))
+        );
+        assert!(!parquet_file(&dir, days[1]).exists());
+        finishes(&dir, days, 500_000);
+    }
+}
+
+/// The name and size of every file under `dir`.
+fn listing(dir: &Path) -> Vec<(PathBuf, usize)> {
+    let files = files(dir, "").into_iter();
+    files.map(|(path, bytes)| (path, bytes.len())).collect()
+}
+
+#[test]
+fn converting_while_the_service_runs_is_refused() {
+    for engine in ["sqlite", "parquet"] {
+        let dir = seed(
+            common::tmp(&format!("convert_running_{engine}")),
+            &[today() - 1],
+        );
+        let server = Server::start(dir, engine);
+        let data = server.dir.join("data");
+        // The running service may rewrite a -shm file at any time.
+        let contents = || {
+            let mut found = files(&data, "");
+            found.retain(|path, _| !path.to_string_lossy().ends_with("-shm"));
+            found
+        };
+        let before = (listing(&data), contents());
+
+        let run = convert(&server.dir);
+        assert_eq!(listing(&data), before.0, "{engine}");
+        assert!(contents() == before.1, "{engine}: a file changed");
+        assert_eq!(run.status.code(), Some(1), "{engine}: {}", run.stdout);
+        assert_eq!(run.stdout, "", "{engine}");
+        assert_eq!(
+            run.stderr,
+            format!(
+                "error: another tinyobserve process is using storage.data_dir {}\n",
+                data.display()
+            )
+        );
+    }
+}
+
+#[test]
+fn signals_that_are_not_converted_are_named() {
+    let dir = seed(common::tmp("convert_signals"), &[today() - 1]);
+    write_config(&dir, ["parquet", "sqlite", "sqlite"], 99, "");
+    let before = files(&dir.join("data/metrics"), "");
+    let run = Running::spawn(convert_command(&dir)).finish(String::new());
+    let after = files(&dir.join("data/metrics"), "");
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(after == before, "a metrics file changed");
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "logs: not converted, this version converts only metrics
+traces: not converted, storage.traces is \"sqlite\"
+metrics: not converted, storage.metrics is \"sqlite\"
+"
+    );
+}
+
+#[test]
+fn a_conversion_with_nothing_to_convert_opens_no_store() {
+    let dir = common::tmp("convert_nothing");
+    fs::create_dir(dir.join("data")).unwrap();
+
+    let run = convert(&dir);
+    assert!(!dir.join("data/metrics").exists(), "{}", run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!(
+            "{OTHERS}metrics: no SQLite days to convert\n{}",
+            summary(&dir, &[])
+        )
+    );
+}
+
+#[test]
+fn converting_a_missing_data_directory_creates_nothing() {
+    let dir = common::tmp("convert_no_data");
+
+    let run = convert(&dir);
+    assert!(!dir.join("data").exists(), "{}", run.stdout);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    assert_eq!(run.stdout, "");
+    let start = format!(
+        "error: cannot use storage.data_dir {}: ",
+        dir.join("data").display()
+    );
+    assert!(run.stderr.starts_with(&start), "{}", run.stderr);
 }

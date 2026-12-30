@@ -650,6 +650,71 @@ fn check_rejects_what_a_reload_rejects() {
     assert_eq!(out.code, Some(2));
 }
 
+/// The service on `SQLite`, started and listening.
+fn running(config: &Path) -> (common::KillOnDrop, mpsc::Receiver<String>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(config);
+    let (child, lines) = common::spawn(command);
+    next_line_containing(&lines, "listening on");
+    (child, lines)
+}
+
+#[test]
+fn a_second_process_on_a_sqlite_data_directory_is_refused() {
+    let dir = tmp("config_second_process");
+    let data = dir.join("data");
+    let config = write_config(&dir, "127.0.0.1:0", &data, "");
+    let first = running(&config);
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(&config);
+    let (mut second, lines) = common::spawn(command);
+    next_line_containing(
+        &lines,
+        &format!(
+            "another tinyobserve process is using storage.data_dir {}",
+            data.display()
+        ),
+    );
+    assert_eq!(common::wait_for_exit(&mut second), 1);
+
+    // A killed process leaves no lock behind.
+    drop(first);
+    running(&config);
+}
+
+#[test]
+fn a_start_refused_by_the_lock_creates_nothing() {
+    let dir = tmp("config_locked");
+    let data = dir.join("data");
+    fs::create_dir(&data).unwrap();
+    let lock = fs::File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+
+    let out = run(&write_config(&dir, "127.0.0.1:0", &data, ""));
+    let left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("another tinyobserve process is using"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn check_works_while_the_service_runs() {
+    let dir = tmp("config_check_running");
+    let config = write_config(&dir, "127.0.0.1:0", &dir.join("data"), "");
+    let _service = running(&config);
+
+    let out = exec(&["--check".as_ref(), "--config".as_ref(), config.as_os_str()]);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+}
+
 #[test]
 fn version_prints_the_package_version() {
     let output = Command::new(env!("CARGO_BIN_EXE_tinyobserve"))
@@ -670,7 +735,9 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
     use std::os::unix::ffi::OsStringExt;
 
     let bad_utf8 = OsString::from_vec(vec![0xff, 0xfe]);
-    let cases: [Vec<&OsStr>; 4] = [
+    let dir = tmp("config_usage");
+    let config = write_config(&dir, "127.0.0.1:0", &dir.join("data"), "");
+    let cases: [Vec<&OsStr>; 9] = [
         vec!["--config".as_ref(), bad_utf8.as_os_str()],
         vec![
             "--check".as_ref(),
@@ -679,15 +746,47 @@ fn bad_config_arguments_print_the_usage_and_exit_2() {
         ],
         vec!["--config".as_ref(), "--check".as_ref()],
         vec!["--check".as_ref(), "--config".as_ref(), "--check".as_ref()],
+        vec!["convert".as_ref()],
+        vec!["convert".as_ref(), "--check".as_ref()],
+        vec!["--check".as_ref(), "convert".as_ref()],
+        vec![
+            "convert".as_ref(),
+            "--check".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ],
+        vec![
+            "--check".as_ref(),
+            "convert".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+        ],
     ];
     for args in &cases {
         let out = exec(args);
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
         assert!(
-            out.stderr
-                .contains("usage: tinyobserve [--check] --config <path> | --version"),
+            out.stderr.contains(
+                "usage: tinyobserve [--check] --config <path> | convert --config <path> | --version"
+            ),
             "{args:?}: {}",
             out.stderr
         );
     }
+}
+
+#[cfg(not(feature = "parquet"))]
+#[test]
+fn convert_needs_the_parquet_feature() {
+    // The file does not exist: the refusal comes before the config is read.
+    let out = exec(&[
+        "convert".as_ref(),
+        "--config".as_ref(),
+        "/nonexistent.toml".as_ref(),
+    ]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert_eq!(
+        out.stderr,
+        "error: convert needs a tinyobserve built with the parquet feature\n"
+    );
 }

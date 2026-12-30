@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::footer::Merged;
-use crate::kind::Kind;
-use crate::{Error, Fault, ParquetStore, caught, sync_dir};
+use crate::footer::{self, Compacted, Merged};
+use crate::kind::{Inner, Kind};
+use crate::{ConvertError, Error, Fault, ParquetStore, caught, sync_dir};
 
 /// What the merge of one day needs, copied from the store so that it runs unlocked.
 struct Merge {
@@ -86,7 +86,8 @@ impl<K: Kind> ParquetStore<K> {
             let (path, replaces) = match older {
                 None => {
                     let path = inner.dir.join(format!("{day}.parquet"));
-                    (path, Merged::Through(through))
+                    let converted = inner.days.get(&day).and_then(|day| day.converted);
+                    (path, Merged::Through(Compacted { through, converted }))
                 }
                 Some(older) => {
                     let through = || inner.days.get(&day)?.through;
@@ -96,18 +97,60 @@ impl<K: Kind> ParquetStore<K> {
                     )
                 }
             };
-            merges.push(Merge {
-                day,
-                inputs,
-                path,
-                merged: replaces,
-                page_rows: inner.compact_page_rows,
-                group_rows: inner.group_rows,
-                group_bytes: inner.group_bytes,
-                fault: inner.fault(),
-            });
+            merges.push(Merge::new(&inner, day, inputs, path, replaces));
         }
         Ok(merges)
+    }
+
+    /// Puts the `temporary` segments of a converted day, then its live files, into `D.parquet`,
+    /// which records the day's `rows`. The caller holds `merging`.
+    pub(crate) fn merge_converted<E: std::error::Error + 'static>(
+        &self,
+        day: &str,
+        temporary: &[PathBuf],
+        rows: u64,
+    ) -> Result<(), ConvertError<E>> {
+        self.write(|inner| inner.flush_day(day))?;
+        let (merge, through, live) = self.write(|inner| {
+            let next = inner.days.get(day).map_or(0, |day| day.next);
+            let through = next.saturating_sub(1);
+            // Numbered, so that the commit removes them. They come first, to win equal times.
+            let mut inputs: Vec<_> = temporary.iter().map(|p| (Some(0), p.clone())).collect();
+            let mut live = 0;
+            for (_, segment, path) in inner.parquet_files(day, day)? {
+                live += footer::rows(&path)?;
+                inputs.push((segment, path));
+            }
+            let path = inner.dir.join(format!("{day}.parquet"));
+            let converted = Some(rows);
+            let merged = Merged::Through(Compacted { through, converted });
+            let merge = Merge::new(inner, day.to_string(), inputs, path, merged);
+            Ok((merge, through, live))
+        })?;
+        let tmp = merge.path.with_extension("parquet.tmp");
+        // ponytail: one merge of every temporary segment, so its memory grows by about 0.5 MB per
+        // 16 MiB of buffered points. Merge them in groups if a day ever outgrows the host.
+        caught(K::SIGNAL, || merge.write::<K>(&tmp))?;
+        #[cfg(test)]
+        self.pause();
+        let total = footer::rows(&tmp)?;
+        if total != rows + live {
+            return Err(ConvertError::Mismatch {
+                rows: rows + live,
+                written: total,
+            });
+        }
+        self.commit(&merge, &tmp)?;
+        // Later appends go above `through`, or `open` would take their WAL for a merged one.
+        self.write(|inner| {
+            let day = inner.days.entry(merge.day.clone()).or_default();
+            // As a reopen would, so a Batch equal to a converted one is a retry now too.
+            K::load(&mut day.state, &merge.path)?;
+            day.next = through + 1;
+            day.wal = None;
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Puts the written file in place of its inputs.
@@ -121,7 +164,10 @@ impl<K: Kind> ParquetStore<K> {
         inner.failed = true;
         let day = inner.days.entry(merge.day.clone()).or_default();
         match (merge.merged, merge.inputs.last()) {
-            (Merged::Through(through), _) => day.through = Some(through),
+            (Merged::Through(compacted), _) => {
+                day.through = Some(compacted.through);
+                day.converted = compacted.converted;
+            }
             (Merged::From(from), Some((Some(n), _))) => day.replaced = from..*n,
             (Merged::From(_), _) => {}
         }
@@ -148,6 +194,25 @@ impl<K: Kind> ParquetStore<K> {
 }
 
 impl Merge {
+    fn new<K: Kind>(
+        inner: &Inner<K>,
+        day: String,
+        inputs: Vec<(Option<u64>, PathBuf)>,
+        path: PathBuf,
+        merged: Merged,
+    ) -> Self {
+        Self {
+            day,
+            inputs,
+            path,
+            merged,
+            page_rows: inner.compact_page_rows,
+            group_rows: inner.group_rows,
+            group_bytes: inner.group_bytes,
+            fault: inner.fault(),
+        }
+    }
+
     fn write<K: Kind>(&self, tmp: &Path) -> Result<(), Error> {
         // Of the inputs only: with those of the whole day, a merged segment could be too large
         // for the next segments to ever reach its size.

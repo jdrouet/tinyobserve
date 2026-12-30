@@ -1,4 +1,12 @@
 mod config;
+#[cfg(feature = "parquet")]
+mod convert;
+#[cfg(not(feature = "parquet"))]
+mod convert {
+    pub fn run(_: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("convert needs a tinyobserve built with the parquet feature")
+    }
+}
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -76,7 +84,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let check = args.get(1).is_some_and(|arg| arg == "--check");
-    if check {
+    let convert = args.get(1).is_some_and(|arg| arg == "convert");
+    if check || convert {
         args.remove(1);
     }
     let Some(path) = parse_config_path(args) else {
@@ -90,6 +99,8 @@ fn main() -> ExitCode {
                 config.dashboards.len()
             );
         })
+    } else if convert {
+        convert::run(Path::new(&path))
     } else {
         Config::load(Path::new(&path)).and_then(|config| run(&path, config))
     };
@@ -145,6 +156,8 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     });
 
     let data_dir = &config.storage.data_dir;
+    std::fs::create_dir_all(data_dir).map_err(|err| store::unusable(data_dir, &err))?;
+    store::lock(data_dir)?;
     let store = Store::start(&config.storage)?;
     let cap_percent = config.telemetry.disk_cap_percent;
     let retention = Retention::new(store.clone(), config.telemetry.clone());
@@ -414,7 +427,7 @@ fn assets() -> Option<tinyobserve_telemetry_api::Assets> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: tinyobserve [--check] --config <path> | --version");
+    eprintln!("usage: tinyobserve [--check] --config <path> | convert --config <path> | --version");
     ExitCode::from(2)
 }
 

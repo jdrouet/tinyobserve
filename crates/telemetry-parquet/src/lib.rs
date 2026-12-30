@@ -3,6 +3,7 @@
 //! segments numbered up to its `through`. A merged segment holds those from its `from`.
 
 mod compact;
+mod convert;
 mod footer;
 mod kind;
 mod logs;
@@ -29,6 +30,7 @@ use tinyobserve_telemetry::{QueryError, Signal, StoredDay, day_name};
 use footer::Merged;
 use kind::{Day, Inner, Kind};
 
+pub use convert::{Conversion, ConvertError};
 pub use logs::{ParquetLogHandle, ParquetLogStore};
 pub use metrics::{ParquetMetricHandle, ParquetMetricStore};
 pub use traces::{ParquetTraceHandle, ParquetTraceStore};
@@ -212,7 +214,10 @@ impl<K: Kind> ParquetStore<K> {
                 let merged = K::load(&mut state.state, &path).inspect_err(unreadable(&path))?;
                 // It says which segments to delete.
                 let through = match (segment, merged) {
-                    (None, Some(Merged::Through(through))) => Some(through),
+                    (None, Some(Merged::Through(compacted))) => {
+                        state.converted = compacted.converted;
+                        Some(compacted.through)
+                    }
                     (Some(_), None) => None,
                     (Some(n), Some(Merged::From(from))) => {
                         replaced.push((day.to_string(), from..n));

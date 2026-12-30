@@ -1,6 +1,7 @@
 //! The one store of the binary: disk usage in `SQLite`, each signal in the engine of its
 //! `storage` key.
 
+use std::fs::{File, TryLockError};
 use std::path::Path;
 #[cfg(feature = "parquet")]
 use std::sync::Arc;
@@ -49,12 +50,35 @@ fn noun(signal: Signal) -> &'static str {
     }
 }
 
+pub fn unusable(data_dir: &Path, err: &dyn std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("cannot use storage.data_dir {}: {err}", data_dir.display())
+}
+
+/// Takes the lock of the one process that may use `data_dir`. The file is never closed, so the
+/// kernel releases it only when the process ends, after the last write of its storage threads.
+pub fn lock(data_dir: &Path) -> anyhow::Result<()> {
+    let file = File::options()
+        .append(true)
+        .create(true)
+        .open(data_dir.join("lock"))
+        .map_err(|err| unusable(data_dir, &err))?;
+    match file.try_lock() {
+        Ok(()) => {
+            std::mem::forget(file);
+            Ok(())
+        }
+        Err(TryLockError::WouldBlock) => Err(anyhow::anyhow!(
+            "another tinyobserve process is using storage.data_dir {}",
+            data_dir.display()
+        )),
+        Err(TryLockError::Error(err)) => Err(unusable(data_dir, &err)),
+    }
+}
+
 impl Store {
     pub fn start(storage: &config::Storage) -> anyhow::Result<Self> {
         let data_dir: &Path = &storage.data_dir;
-        let at = |err: &dyn std::fmt::Display| {
-            anyhow::anyhow!("cannot use storage.data_dir {}: {err}", data_dir.display())
-        };
+        let at = |err: &dyn std::fmt::Display| unusable(data_dir, err);
         let sqlite = SqliteLogStore::start(data_dir).map_err(|err| at(&err))?;
         #[cfg(feature = "parquet")]
         let parquet = Parquet {
