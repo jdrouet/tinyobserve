@@ -19,8 +19,8 @@ use tinyobserve_telemetry_otlp::{
     AnyValue, ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest,
     Gauge, Histogram, HistogramDataPoint, LogRecord, Metric, NumberDataPoint, Resource,
     ResourceLogs, ResourceMetrics, ResourceSpans, ScopeLogs, ScopeMetrics, ScopeSpans, Span,
-    SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value, metric,
-    number_data_point,
+    SpanEvent, SpanLink, SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value,
+    metric, number_data_point,
 };
 use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetMetricStore};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
@@ -2077,14 +2077,20 @@ fn converted_traces_answer_like_sqlite_did() {
     }
     // One trace over the midnight between the first two days.
     let midnight = days[1] * DAY;
-    ingest_service_spans(
-        &server,
-        "api",
-        vec![
-            span(100, 1, None, "midnight", midnight - 10 * SEC),
-            span(100, 2, Some(1), "after midnight", midnight + SEC),
-        ],
-    );
+    let mut root = span(100, 1, None, "midnight", midnight - 10 * SEC);
+    root.kind = 2;
+    root.events = vec![SpanEvent {
+        time_unix_nano: midnight - 9 * SEC,
+        name: "retried".into(),
+        attributes: vec![attr("attempt", string("2"))],
+    }];
+    root.links = vec![SpanLink {
+        trace_id: vec![101; 16],
+        span_id: vec![3; 8],
+        ..Default::default()
+    }];
+    let child = span(100, 2, Some(1), "after midnight", midnight + SEC);
+    ingest_service_spans(&server, "api", vec![root, child]);
     let expected = trace_answers(&server, days[0], now);
     let dir = server.stop();
     // As a day file of a version from before the index.
@@ -2110,6 +2116,11 @@ metrics: not converted, storage.metrics is \"sqlite\"
     );
 
     let server = Server::start_traces(dir, "parquet");
+    let id = json!({"trace_id": "64".repeat(16)});
+    let root = &server.post("/api/traces/get", &id)["spans"][0];
+    assert_eq!(root["kind"], 2, "{root}");
+    assert_eq!(root["events"][0]["attributes"]["attempt"], "2", "{root}");
+    assert_eq!(root["links"][0]["span_id"], "03".repeat(8), "{root}");
     assert_eq!(trace_answers(&server, days[0], now), expected);
     assert_eq!(run.stdout, printed);
     assert_eq!(run.stderr, "");
@@ -2196,12 +2207,16 @@ fn a_trace_day_that_is_not_converted_stops_no_other() {
     ingest_traces(&server, spans(good));
     let dir = server.stop();
     fs::write(day_file_of(&dir, "traces", garbage), [b'x'; 4096]).unwrap();
+    // A failure of the metrics, which come first.
+    fs::create_dir_all(dir.join("data/metrics")).unwrap();
+    fs::write(sqlite_file(&dir, garbage), [b'x'; 4096]).unwrap();
 
     let run = convert_with(&dir, ["parquet", "parquet", "parquet"]);
     assert_eq!(
         run.stderr,
         format!(
-            "{}: traces not converted: SQLite has 3 rows and had 2 when the day was converted\n{}: traces not converted: file is not a database\nerror: trace days not converted: 2\n",
+            "{}: not converted: file is not a database\n{}: traces not converted: SQLite has 3 rows and had 2 when the day was converted\n{}: traces not converted: file is not a database\nerror: metric days not converted: 1, trace days not converted: 2\n",
+            day_name(garbage),
             day_name(gained),
             day_name(garbage)
         )
@@ -2210,7 +2225,7 @@ fn a_trace_day_that_is_not_converted_stops_no_other() {
     assert_eq!(
         run.stdout,
         format!(
-            "metrics: no SQLite days to convert\nlogs: no SQLite days to convert\n{}: 2 spans converted\n{}{}{}",
+            "logs: no SQLite days to convert\n{}: 2 spans converted\n{}{}{}",
             day_name(good),
             summary(&dir, &[]),
             log_summary(&dir, &[]),
