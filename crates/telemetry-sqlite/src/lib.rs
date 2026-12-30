@@ -85,12 +85,15 @@ pub const DEFAULT_BUDGET: Budget = Budget {
 
 mod codec;
 mod days;
+mod export;
 mod files;
 mod read;
 mod schema;
 // Stored blobs use the OTLP wire layout, so the tags here must never change.
 mod wire;
 mod write;
+
+pub use export::{MetricDay, MetricDayFile, metric_day_files};
 
 #[cfg(any(test, all(feature = "fault-injection", debug_assertions)))]
 pub const PANIC_WRITER: &str = "tinyobserve-fault-panic-writer";

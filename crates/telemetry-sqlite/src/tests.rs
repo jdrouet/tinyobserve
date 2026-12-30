@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::task::{Context, Waker};
 use tinyobserve_telemetry::{FilterCounts, ServiceCounts, Severity, SeverityCounts, StoredDay};
@@ -5835,4 +5836,330 @@ fn a_stored_span_creates_its_traces_day_file_through_the_shared_setup() {
     assert_eq!(tables, ["batches", "spans"]);
     let reader = SqliteStore::open(&dir).unwrap();
     assert!(reader.trace(&[1; 16], || false).unwrap().is_some());
+}
+
+/// Every kind of value, then over a page of points of one Series at one time, in append order.
+fn exported_points() -> Vec<Point> {
+    let resource = attrs("svc");
+    let histogram = |time, bounds: &[f64]| {
+        metric(
+            "h",
+            time,
+            &resource,
+            PointValue::Histogram {
+                histogram: telemetry::Histogram {
+                    count: 3,
+                    sum: Some(1.5),
+                    min: Some(0.1),
+                    max: None,
+                    buckets: telemetry::Buckets::new(
+                        "h",
+                        if bounds.is_empty() {
+                            vec![]
+                        } else {
+                            vec![1; bounds.len() + 1]
+                        },
+                        bounds.to_vec(),
+                    )
+                    .unwrap(),
+                },
+                temporality: Temporality::Delta,
+            },
+        )
+    };
+    let mut points = vec![
+        histogram(30, &[0.5, 1.5]),
+        histogram(20, &[1.0]),
+        histogram(40, &[0.5, 1.5]),
+        histogram(50, &[]),
+        metric(
+            "g",
+            10,
+            &resource,
+            PointValue::Gauge(Number::Double(f64::NAN)),
+        ),
+        metric("g", 5, &resource, PointValue::Gauge(Number::Double(2.5))),
+        sum_point("s", 10, 7, true, 1),
+        summary_point(10, 4),
+    ];
+    points.extend((0..5000).map(|value| int_gauge("tie", 100, value)));
+    points
+}
+
+/// The order a clustered day file keeps: by Series, then time, then append order.
+fn clustered(mut points: Vec<Point>) -> Vec<Point> {
+    points.sort_by_key(|point| {
+        let resource = encode_sorted(&point.resource_attributes);
+        let attributes = encode_sorted(&point.attributes);
+        (
+            series_id(point, &resource, &attributes),
+            point.time_unix_nano,
+        )
+    });
+    points
+}
+
+fn exported(dir: &Path) -> (u64, Vec<Point>) {
+    let day = MetricDay::open(dir, 0).unwrap();
+    let rows = day.rows().unwrap();
+    (rows, day.flat_map(Result::unwrap).collect())
+}
+
+// Compared as text, so that NaN equals itself.
+fn assert_points(found: &[Point], expected: &[Point]) {
+    assert_eq!(found.len(), expected.len());
+    for (found, expected) in found.iter().zip(expected) {
+        assert_eq!(format!("{found:?}"), format!("{expected:?}"));
+    }
+}
+
+fn append_day(dir: &Path, points: &[Point]) {
+    SqliteStore::open(dir)
+        .unwrap()
+        .append_metrics(points)
+        .unwrap();
+}
+
+fn run_sql(dir: &Path, sql: &str) {
+    Connection::open(metrics_file(dir, 0))
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+#[test]
+fn an_exported_day_has_every_point_of_each_layout_in_stored_order() {
+    for layout in [
+        read::Layout::Rowid,
+        read::Layout::Inline,
+        read::Layout::Bounds,
+    ] {
+        let dir = temp_dir(&format!("export-{layout:?}"));
+        match layout {
+            read::Layout::Rowid => rowid_day(&dir, 0),
+            read::Layout::Inline => inline_day(&dir, 0),
+            read::Layout::Bounds => {}
+        }
+        let points = exported_points();
+        append_day(&dir, &points);
+        assert_eq!(day_layout(&dir, 0), layout);
+        let expected = if layout == read::Layout::Rowid {
+            points
+        } else {
+            clustered(points)
+        };
+
+        let (rows, found) = exported(&dir);
+        assert_eq!(rows, expected.len() as u64);
+        assert_points(&found, &expected);
+    }
+}
+
+#[test]
+fn an_older_day_file_is_exported_without_its_indexes_or_bounds_table() {
+    let points = exported_points();
+
+    let dir = temp_dir("export-oldest");
+    rowid_day(&dir, 0);
+    append_day(&dir, &points);
+    run_sql(
+        &dir,
+        "DROP INDEX series_name; DROP INDEX series_names_list; DROP INDEX points_series_time;
+         DROP TABLE bounds;",
+    );
+    assert_points(&exported(&dir).1, &points);
+
+    let dir = temp_dir("export-extra-index");
+    append_day(&dir, &points);
+    run_sql(
+        &dir,
+        "CREATE INDEX points_series_time ON points(series, time)",
+    );
+    assert_points(&exported(&dir).1, &clustered(points));
+}
+
+/// Names and contents of the metrics directory.
+fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(dir.join("metrics"))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            (name, fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+/// A day as a killed process leaves it: every row still in the `-wal`.
+fn killed_day(dir: &Path, points: &[Point]) {
+    let source = temp_dir(&format!("source-of-{}", dir.file_name().unwrap().display()));
+    let mut store = SqliteStore::open(&source).unwrap();
+    store.append_metrics(points).unwrap();
+    fs::create_dir_all(dir.join("metrics")).unwrap();
+    for name in snapshot(&source).keys() {
+        let path = Path::new("metrics").join(name);
+        fs::copy(source.join(&path), dir.join(&path)).unwrap();
+    }
+    assert!(snapshot(dir)["1970-01-01.sqlite-wal"].len() > 1);
+}
+
+#[test]
+fn exporting_a_day_changes_none_of_its_files() {
+    let points = vec![int_gauge("m", 1, 1), int_gauge("m", 2, 2)];
+    let sidecar = |dir: &Path, ext| metrics_file(dir, 0).with_extension(ext);
+    for case in [
+        "no wal",
+        "empty wal",
+        "stale shm",
+        "live wal",
+        "read-only main",
+    ] {
+        let dir = temp_dir(&format!("export-unchanged-{}", case.replace(' ', "-")));
+        if case == "live wal" {
+            killed_day(&dir, &points);
+        } else {
+            append_day(&dir, &points);
+            assert_eq!(names(&dir.join("metrics")), ["1970-01-01.sqlite"]);
+        }
+        match case {
+            "empty wal" => fs::write(sidecar(&dir, "sqlite-wal"), []).unwrap(),
+            "stale shm" => fs::write(sidecar(&dir, "sqlite-shm"), vec![7; 32768]).unwrap(),
+            "read-only main" => {
+                let mut permissions = fs::metadata(metrics_file(&dir, 0)).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(metrics_file(&dir, 0), permissions).unwrap();
+            }
+            _ => {}
+        }
+        let before = snapshot(&dir);
+
+        assert_points(&exported(&dir).1, &points);
+        let after = snapshot(&dir);
+        assert_eq!(
+            after.keys().collect::<Vec<_>>(),
+            before.keys().collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert!(after == before, "{case}: a file changed");
+    }
+}
+
+#[test]
+fn an_export_reads_what_only_the_wal_holds() {
+    let points = vec![int_gauge("m", 1, 1), int_gauge("m", 2, 2)];
+    for shm in [true, false] {
+        let dir = temp_dir(&format!("export wal ?#%25 {shm}"));
+        killed_day(&dir, &points);
+        if !shm {
+            fs::remove_file(metrics_file(&dir, 0).with_extension("sqlite-shm")).unwrap();
+        }
+        let mut before = snapshot(&dir);
+
+        let (rows, found) = exported(&dir);
+        assert_eq!(rows, 2, "shm: {shm}");
+        assert_points(&found, &points);
+
+        // Without a `-shm`, SQLite has to create one to read the `-wal`.
+        let mut after = snapshot(&dir);
+        if !shm {
+            after.remove("1970-01-01.sqlite-shm");
+            before.remove("1970-01-01.sqlite-shm");
+        }
+        assert!(after == before, "shm: {shm}: a file changed");
+    }
+}
+
+#[test]
+fn a_page_of_large_series_stops_at_the_byte_bound() {
+    let dir = temp_dir("export-large-series");
+    let text = AnyValue::String("x".repeat(64 << 10));
+    let points: Vec<Point> = (0..200)
+        .map(|value| Point {
+            attributes: vec![kv("large", Some(text.clone()))],
+            ..int_gauge("m", value, value.cast_signed())
+        })
+        .collect();
+    append_day(&dir, &points);
+    let row_bytes = encode_attributes(&points[0].attributes).len()
+        + encode_attributes(&points[0].resource_attributes).len();
+
+    let pages: Vec<Vec<Point>> = MetricDay::open(&dir, 0)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for page in &pages {
+        assert!(
+            (page.len() - 1) * row_bytes < export::PAGE_BYTES,
+            "a page of {} rows of {row_bytes} bytes",
+            page.len()
+        );
+    }
+    assert_points(&pages.concat(), &points);
+}
+
+#[test]
+fn a_point_without_its_series_makes_the_counts_differ() {
+    let dir = temp_dir("export-orphan");
+    append_day(&dir, &[int_gauge("kept", 1, 1), int_gauge("orphan", 2, 2)]);
+    run_sql(&dir, "DELETE FROM series WHERE name = 'orphan'");
+
+    let (rows, found) = exported(&dir);
+    assert_eq!(rows, 2);
+    assert_points(&found, &[int_gauge("kept", 1, 1)]);
+}
+
+#[test]
+fn a_half_built_day_file_has_no_points() {
+    let dir = temp_dir("export-half-built");
+    drop(SqliteStore::open(&dir).unwrap());
+    fs::write(metrics_file(&dir, 0), []).unwrap();
+
+    assert_eq!(exported(&dir), (0, Vec::new()));
+}
+
+#[test]
+fn a_populated_file_with_an_unusable_layout_still_counts_its_rows() {
+    let dir = temp_dir("export-unusable");
+    append_day(&dir, &[int_gauge("m", 1, 1), int_gauge("m", 2, 2)]);
+    run_sql(&dir, "DROP TABLE series");
+
+    assert_eq!(exported(&dir), (2, Vec::new()));
+}
+
+#[test]
+fn metric_day_files_lists_each_day_with_its_files_main_first() {
+    let dir = temp_dir("export-day-files");
+    assert!(metric_day_files(&dir).unwrap().is_empty());
+    assert!(!dir.exists());
+
+    let metrics = dir.join("metrics");
+    fs::create_dir_all(&metrics).unwrap();
+    put_bytes(&metrics, "1970-01-02.sqlite", 5);
+    put_bytes(&metrics, "1970-01-01.sqlite-shm", 3);
+    put_bytes(&metrics, "1970-01-01.sqlite-wal", 2);
+    put_bytes(&metrics, "1970-01-01.sqlite", 1);
+    put_bytes(&metrics, "1970-01-01.sqlite.backup", 7);
+    put_bytes(&metrics, "1970-01-03.sqlite-wal", 7);
+
+    let days: Vec<(u64, Vec<PathBuf>, u64)> = metric_day_files(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|day| (day.day, day.files, day.bytes))
+        .collect();
+    let files = |names: &[&str]| names.iter().map(|name| metrics.join(name)).collect();
+    assert_eq!(
+        days,
+        [
+            (
+                0,
+                files(&[
+                    "1970-01-01.sqlite",
+                    "1970-01-01.sqlite-wal",
+                    "1970-01-01.sqlite-shm"
+                ]),
+                6
+            ),
+            (1, files(&["1970-01-02.sqlite"]), 5),
+        ]
+    );
 }

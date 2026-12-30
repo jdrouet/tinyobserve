@@ -101,7 +101,7 @@ pub(crate) fn layout(conn: &Connection) -> Result<Option<Layout>, Error> {
     )
 }
 
-fn has_table(conn: &Connection, table: &str) -> Result<bool, Error> {
+pub(crate) fn has_table(conn: &Connection, table: &str) -> Result<bool, Error> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
         params![table],
