@@ -543,7 +543,7 @@ None blocking. Choices recorded for the PO to revisit:
 
 ## #471: the histogram strip
 
-A panel between the toolbar and the filters and rows shows one bar per Step with the count of matching logs, the error and fatal part stacked on top in the error colour. Its first line is a summary such as "2,199 logs · 37 errors". Pointing at a bar, or moving to it with the keyboard, shows its time span and counts in a tooltip: see Cursor and tooltip (#720). Dragging is not supported (#551). It reuses the #549 counts request and its lifecycle; this section adds only what the strip needs.
+A panel between the toolbar and the filters and rows shows one bar per Step with the count of matching logs, the error and fatal part stacked on top in the error colour. Its first line is a summary such as "2,199 logs · 37 errors". Pointing at a bar, or moving to it with the keyboard, shows its time span and counts in a tooltip: see Cursor and tooltip (#720). Dragging over bars selects a time range: see Drag to zoom (#551). It reuses the #549 counts request and its lifecycle; this section adds only what the strip needs.
 
 Job: when something breaks, I want to see when matching logs and errors rose before I read a line, so I can find when the incident started.
 
@@ -627,7 +627,7 @@ The read goes newest first and stops at the search budget (ADR 0039: 50,000 logs
 - "Counting…" differs from #549's empty count spans on purpose: an empty summary over an empty area would look like a strip with no logs. It is not a live region and is not announced.
 - No layout jump: the bar area keeps `--histogram-h` in every state and the summary always holds text. The strip grows only when the partial sentence wraps on a narrow screen.
 - A failed counts request shows no error panel, moves no focus and leaves the status line alone.
-- The bars have hover and focus states (#720), and no disabled state: with no bars, the bar area is not a control.
+- The bars have hover and focus states (#720) and a selected state (#551), and no disabled state: with no bars, the bar area is not a control.
 
 ### Layout
 
@@ -749,7 +749,7 @@ With no bars ("Counting…", "Counts are not available."), nothing shows and Tab
 
 #### Budget
 
-The limits are 155 KiB (158,720 B) for the first load and 305 KiB (312,320 B) in total. Before this story the bundle was 153,374 B and 306,565 B. This story used 2,750 B of the first load and 2,760 B of the total, which leaves 2,596 B and 2,995 B. #551 needs part of both.
+The limits are 155 KiB (158,720 B) for the first load and 305 KiB (312,320 B) in total. Before this story the bundle was 153,374 B and 306,565 B. This story used 2,750 B of the first load and 2,760 B of the total, which leaves 2,596 B and 2,995 B for #551.
 
 - No new token, no new shared component, no icon, no new live region, no position arithmetic in script.
 - Reused: `show` and `word` for the counts, `rowTime` for the times.
@@ -836,13 +836,13 @@ The column gets a 1 px frame over its full 64 px height: `outline: var(--border-
 #### Pointer and touch
 
 - `mouseenter` on a column shows its tooltip. `mouseleave` on the bar area hides it. The tooltip belongs to its column, and nothing separates the two, so the pointer can move onto it and it stays (WCAG 1.4.13, hoverable), though crossing another column on the way shows that column's tooltip. It stays until one of the events under Hiding (persistent).
-- A press on a column shows its tooltip, also after Escape hid it.
+- A press of the main button on a column shows its tooltip, also after Escape hid it. It can start a drag (#551).
 - While the chart has keyboard focus (`:focus-visible`), the tooltip ignores the pointer (`pointer-events: none`), so a pointer at rest above the bars does not take the tooltip from the keys.
 - Touch: a tap sends the same mouse events, so it shows the tooltip of the tapped column. A tap elsewhere hides it. A scroll that starts on the chart sends no mouse events and shows nothing. Use mouse events, not pointer events: `pointerleave` fires when the finger lifts and would hide the tooltip at once.
-- A click changes nothing else. It gives the chart focus, as a click on any focusable element does, with no focus ring.
+- A click with no drag changes nothing else. It gives the chart focus, as a click on any focusable element does, with no focus ring.
 - The chart is one 64 px tall target that selects by position, so the target size rule applies to the chart and not to a column.
 
-Hiding, for both the frame and the tooltip:
+Hiding, for both the frame and the tooltip, when no selection is open (#551 says what happens during one):
 
 | Event | Result |
 |---|---|
@@ -861,6 +861,7 @@ After Escape, the tooltip returns when the pointer enters another column, on a p
 | Left, Right | One bar older, one bar newer. Stops at the first and last bar |
 | Home, End | First (oldest) bar, last (newest) bar |
 | Escape | Hides the tooltip and the frame, keeps focus and the position |
+| Shift with Left, Right, Home or End; Enter | Selects bars and zooms: see Drag to zoom (#551) |
 
 - Focus shows the tooltip at once: on the bar that already shows it (a click), else on the bar where the keyboard was last, else on the last bar. The last bar is the newest, as the first row is, and a partial read always counts it.
 - An arrow starts from the bar that shows the tooltip, else from the last keyboard position.
@@ -871,7 +872,7 @@ After Escape, the tooltip returns when the pointer enters another column, on a p
 
 #### Screen reader
 
-- The chart is `role="slider"` with the name "Logs over time". `aria-valuenow` is the bar's position from 0, `aria-valuemax` the last position, and `aria-valuemin` keeps its default 0. `aria-valuetext` is the tooltip text.
+- The chart is `role="slider"` with the name "Logs over time". `aria-valuenow` is the bar's position from 0, `aria-valuemax` the last position, and `aria-valuemin` keeps its default 0. `aria-valuetext` is the tooltip text of the bar at that position. A keyboard selection has its own text (#551).
 - On focus a reader says the name, the role and the text. On each move NVDA, JAWS and VoiceOver read the new `aria-valuetext`, because they announce value changes of the focused slider.
 - The three `aria-value*` attributes follow the keyboard position and never the hovered bar, so moving the pointer announces nothing, even when the chart has focus.
 - The children of a slider are not exposed, and the tooltip is `aria-hidden="true"` as well, so its text is not read twice. The bars stay out of the accessibility tree.
@@ -896,7 +897,7 @@ All reused. In `+page.svelte`:
 
 Hints for the architect: `routes/+page.svelte` (strip markup and CSS, `run` clears the state where it clears `counts`, `count` keeps the range it sent), `lib/logs.js` (a function that gives a bar's span), a Svelte `{@attach}` on the tooltip for the `below` check. The API does not change. ADR 0039 states the Step list that the page now uses too.
 
-Two states are needed: the bar shown (pointer or keyboard, or none) and the keyboard position.
+Two states are needed: the bar shown (pointer or keyboard, or none) and the keyboard position. #551 adds two.
 
 #### e2e
 
@@ -925,11 +926,212 @@ At 1280 x 800 unless stated.
 4. The frame is visible on a full, short, empty, uncounted and red bar, in light and dark, and with forced colours.
 5. Leaving the chart, Escape, losing focus and a new search each hide both. The pointer can move onto the tooltip without hiding it.
 6. The chart is one Tab stop with a visible ring. The keys behave as in the table, and the page does not scroll on the four handled keys.
-7. The slider's value text equals the tooltip on every keyboard move and does not follow the pointer. The page has exactly one `role="status"`.
+7. With no selection, the slider's value text equals the tooltip on every keyboard move. It never follows the pointer. The page has exactly one `role="status"`.
 8. A tap shows the tooltip; scrolling from the chart does not.
 9. While "Counting…" and after a failure there is no slider and no Tab stop, and focus that was on the chart is not lost.
 10. `cargo test -p tinyobserve-telemetry-ui` passes with the 155 KiB and 305 KiB limits, and the PR states the bytes this story added.
 11. By hand, with NVDA or another available screen reader: each arrow press reads the tooltip text once.
+
+### Drag to zoom (#551)
+
+Dragging over the bars, or pressing Shift with the arrow keys, selects a run of bars. Releasing the button, or Enter, searches that time range as a Custom range. The browser's Back button returns to the previous range. This section adds to "Cursor and tooltip (#720)": what it does not mention works as there.
+
+Job: when I see a burst on the chart, I want to select it, so I can read its logs without typing times.
+
+#### Flow
+
+1. Press on a bar and drag, or focus the chart and press Shift with an arrow key.
+2. A line under the bars marks the selection. The tooltip shows its time span, logs and errors.
+3. Release, or press Enter. The selection and the tooltip go, Time range becomes Custom with From and To filled in, and the chart and rows reload.
+4. Back returns to the previous range and its filters. Forward zooms in again.
+
+Exits: Escape drops the selection. A click with no drag changes no range. The selection table below lists the rest.
+
+#### Budget
+
+A prototype with nearly all the behaviour measured +1,326 B on the first load and +1,325 B in total. The room is 2,596 B and 2,995 B. The target is at most 1,700 B on each, which covers the line, the reading and the fixes to the prototype, and leaves at least 896 B and 1,295 B. The limits do not change. No new token, component, icon, button or live region.
+
+#### Selection
+
+A selection has a fixed end, where it started, and a moving end. It covers every bar from one to the other, both included, in either direction. The tooltip and the 1 px frame are on the moving end.
+
+A selection is either a pointer selection, while the main button is down, or a keyboard selection. The page must keep "the button is down" apart from the fixed end. Without that, a mouse move with no button drops a keyboard selection.
+
+Pointer:
+
+- A press of the main button starts a selection at the bar under the pointer. While the button is down, the moving end is the bar under the pointer.
+- Only the horizontal position counts, for the press and for each move: `floor((x - left) / width * n)`, limited to the first and last bar, with the bar area's box read at each event. So a drag above, below or beside the chart keeps working and stops at the chart's edge. The tooltip is a child of its column, so a press on it must also use the position. Otherwise the selection would start at the tooltip's bar and jump at the first move.
+- A release zooms when the selection has two bars or more, with the moving end at the release's own position, not the last move's. On one bar it is a click: no zoom, and the tooltip stays only when the pointer is over the chart or its tooltip.
+- `user-select: none` on `.bars` stops text selection. Do not use `preventDefault` on the press, because a click must still focus the chart. A press on the tooltip is the exception: it replaces the tooltip, so the page prevents the default and focuses the chart itself.
+- `cursor: crosshair` on the columns is the only hint that dragging works.
+- Touch does not select. A tap shows the tooltip.
+
+Keyboard, with focus on the chart:
+
+| Key | No selection | Selection open |
+|---|---|---|
+| Shift with Left, Right, Home or End | Starts at the bar an arrow would start from (#720), then moves the other end as the key does | Moves the moving end, which grows or shrinks the selection |
+| Left, Right, Home, End | As #720 | Drops the selection and moves one bar, or to the end, from the moving end |
+| Enter | Nothing | Zooms, one bar included |
+| Escape | As #720 | Drops the selection and hides the tooltip. Focus and the position (the moving end) stay |
+
+- A selection shrunk back to one bar is still a selection. Shift+Right on the last bar, or Shift+Left on the first, selects that bar alone.
+- With Ctrl, Alt or Meta held, the chart handles no key, Enter included.
+
+#### While a selection is open
+
+"Dropped" means that the selection ends, the time range does not change, and a later release does nothing.
+
+| Event | Pointer selection | Keyboard selection |
+|---|---|---|
+| Window scroll | Stays. The tooltip checks its room again (above or below) | Same |
+| Window resize | Stays on the same bars, and the next move uses the new width. The tooltip checks its room again | Stays on the same bars. The tooltip checks its room again |
+| A new search starts | Dropped with the bars, tooltip hidden | Same |
+| The chart loses focus | Dropped, tooltip hidden | Same |
+| The window loses focus | Dropped, tooltip hidden, because the chart loses focus. When the window is back, the focused chart shows the tooltip of one bar | Same |
+| The pointer leaves the chart | Stays and follows the horizontal position | Stays, and so does its tooltip |
+| The pointer leaves the window | Same, for as long as the browser reports moves | Stays |
+| Button released outside the chart or window | Two bars or more: zooms. One bar: no zoom, tooltip hidden | Nothing |
+| A release that never arrives | Stays until the next mouse move with the main button up, which drops it and hides the tooltip. The tooltip returns when the pointer enters another column. A new press starts again | Does not apply |
+| Another mouse button | Ignored, both press and release. If its menu takes the main release, the row above applies | Ignored |
+| Hover over a bar | Is the drag | Ignored: the selection and tooltip do not move |
+| Main button pressed on the chart | Does not happen, except after a lost release: starts again | Dropped, and a pointer selection starts. With no drag, the pressed bar's tooltip shows |
+| Main button pressed elsewhere | As above | Dropped, because the chart loses focus |
+| A counts reply arrives | Changes nothing. New counts follow a new search, which has already dropped the selection. A late reply to an older search is ignored | Same |
+| Back or Forward | Dropped when the page loads the other URL. Leaving the page ends it too | Same |
+| Escape, wherever focus is | Dropped, tooltip hidden. The release does nothing. Until then the pointer only shows tooltips, as in a hover | Dropped, tooltip hidden |
+| Arrows, Home, End, Enter, with or without Shift | Ignored by the chart | See the keyboard table |
+| Tab | Dropped, because the chart loses focus | Same |
+| Load older logs settles, in success or failure | Stays. A failure does not move focus to "Try again" | Same |
+
+A press while the chart has no bars starts nothing, even if the counts arrive before the release.
+
+#### Zoom
+
+- From is the start of the first selected bar, floored to the second. To is the end of the last one, ceiled to the second. The range only widens, so no log of the selected bars is lost, except in the limits below.
+- The other filters are those of the search the chart counts, which are the URL's. After a search that failed while its counts came back, the URL still has the older filters: use those of the counts. Typed but unsubmitted edits are dropped, as with Back.
+- The zoom adds one history entry and keeps focus and scroll: `goto(url, { reset: false })`. The page then loads that URL as it loads any URL, so From and To show the new range.
+- A zoom to the Custom range already shown does nothing: no request and no history entry. The pointer selection ends as after a click. The keyboard selection stays open.
+- Selecting every bar of a relative range such as Last 1 hour does zoom: the range becomes Custom and stops following the clock. Back to a relative range searches it again up to now.
+- From Enter or the release until the counts return, the chart is "Counting…" and not a slider, as for any search. Focus stays on it. Then no tooltip shows until a key, and the position is the last bar again. As in #720, the browser may show the tooltip of a bar that appears under a resting pointer.
+
+Example: Last 1 hour searched at 15:03:45.250 starts at 14:03:45.250. Bars 10 to 12 cover 14:13:45.250 to 14:16:45.250. The zoom asks for 14:13:45 to 14:16:46.
+
+Accepted limits:
+
+- From and To are local times with no offset, so a time in the repeated hour of a clock change reads as its first pass. From can then start up to an hour early. To moves on until it reads back at or after the real end, up to an hour late. Both only widen.
+- The server refuses more than 31 days. When widening a whole 31-day range would pass that, From moves up to keep 31 days. This drops less than one second at the oldest edge, or up to an hour if either end is in the repeated hour.
+
+#### Marking
+
+Each selected column gets a 2 px line directly under the bar area:
+
+`.sel { border-block-end: var(--chart-line) solid var(--color-text); margin-block-end: calc(-1 * var(--chart-line)); }`
+
+- The columns touch, so the lines join into one. The negative margin keeps the 64 px for the bar, so no bar moves and the panel keeps its height.
+- The line never touches a bar, so it is the same under a full, short, empty, uncounted or red bar. Contrast with the panel is 15.66 light and 13.45 dark.
+- It differs from the frame of #720 by place and shape: a line under each selected bar, against a box around one bar. The moving end has both.
+- Forced colours keep borders, so the line stays with no extra rule.
+- With keyboard focus, the focus ring runs directly under the line (3.61 light and 3.47 dark between them). With forced colours the two can have the same colour, and the selected part then shows as a thicker edge.
+- A pointer selection of one bar has no line, because releasing would not zoom. A keyboard selection of one bar has it, because Enter would. So the line always means "this will zoom".
+- No transition.
+
+Rejected: a `--color-surface-strong` background has 1.19 contrast with the panel in light and 1.26 in dark, and looks like an uncounted bar. A frame on every selected bar looks like the one-bar frame and is heavy on bars 2.7 px wide. An inset shadow is lost with forced colours.
+
+#### Tooltip placement
+
+The tooltip is a child of the moving end's column, and the three alignments, the narrow rule and the `below` check of #720 apply to that column. The width limit does not depend on the number of selected bars, so a selection needs no rule of its own. The tooltip can change side as the moving end crosses a third of the chart.
+
+- Below the chart, the tooltip of a selection starts under the line (`top: calc(100% + var(--chart-line))`), so the line stays visible. Without a selection it starts at the bar area, with no gap that would hide it when the pointer moves onto it. `z-index: var(--z-sticky)` on `.tip` keeps the columns after it from painting over its shadow.
+- The longest text is `12-28 23:59:30–12-29 00:00:30 · ≥ 50,000 logs · ≥ 50,000 errors`, one character longer than the longest of #720. It should need no more lines at 320 px and 200 % text (about 204 px for text). The e2e test must confirm that it fits.
+
+#### Text
+
+The form is that of one bar: `{span} · {logs} · {errors}`.
+
+- Span: from the start of the first selected bar to the end of the last. The date rules are those of #720. Seconds show on both ends when the Step or the selection is under one minute, so they do not disappear as the selection grows. For one bar this is the rule of #720.
+- Counts: the sums over the selected bars the read reached, with `show` and `word`. On a partial reply both numbers start with "≥ ", also when some selected bars were not counted: the sum is still a minimum. When none was counted, "not counted" replaces both.
+
+| Case | Text |
+|---|---|
+| Normal | `12-29 00:10–02:46 · 442 logs · 5 errors` |
+| No logs | `12-29 00:10–02:46 · 0 logs · 0 errors` |
+| Totals of exactly one | `12-29 00:10–02:46 · 1 log · 1 error` |
+| Partial, all or some bars counted | `12-29 00:10–02:46 · ≥ 442 logs · ≥ 5 errors` |
+| Partial, no bar counted | `12-29 00:10–02:46 · not counted` |
+| Across midnight | `12-28 23:10–12-29 02:46 · 442 logs · 5 errors` |
+| Under one minute | `12-29 14:03:10–14:03:40 · 442 logs · 5 errors` |
+| 30-second Steps, over one minute | `12-29 14:03:30–14:05:00 · 442 logs · 5 errors` |
+
+#### Screen reader
+
+- `aria-valuenow` stays the keyboard position, which is the moving end of a keyboard selection.
+- `aria-valuetext` of a keyboard selection is "Selected " and the tooltip text. With no selection it is the text of the bar at the keyboard position, as in #720.
+- A drag changes neither attribute after the press, so moving the pointer still announces nothing.
+- "Selected" tells a selection of one bar, which Enter zooms, from no selection. The line shows the same to a sighted user.
+
+Readers announce a changed value of the focused slider. With the 31 one-hour Steps of #720, where bar `i` (from 0) has `i + 1` logs and 1 error, and focus on the last bar:
+
+| Action | Key | Value text |
+|---|---|---|
+| Starts | Shift+Left | `Selected 12-29 01:10–02:46 · 61 logs · 2 errors` |
+| Grows | Shift+Left | `Selected 12-29 00:10–02:46 · 90 logs · 3 errors` |
+| Shrinks | Shift+Right | `Selected 12-29 01:10–02:46 · 61 logs · 2 errors` |
+| Shrinks to one bar | Shift+Right | `Selected 12-29 02:10–02:46 · 31 logs · 1 error` |
+| Is dropped | Escape | `12-29 02:10–02:46 · 31 logs · 1 error` |
+
+After Enter, the status line announces the new search as for any search. There is no new live region.
+
+#### Tokens
+
+All reused: `--chart-line` and `--color-text` for the line, `--z-sticky` for the tooltip. `.bars` gets `user-select: none`, and its columns `cursor: crosshair`.
+
+#### Affected surfaces
+
+Hints for the architect: `routes/+page.svelte` (pointer and key handlers, the selection state, `.sel`), `lib/logs.js` (the times of a run of bars, and the search string of a zoom). Two states join those of #720: the fixed end, and whether the main button is down. Moves and releases need window listeners. The API does not change.
+
+#### e2e
+
+In `e2e/tests/logs-page.spec.js`, with the slider, tooltip text and fixtures of #720. Time range, From and To are found by label. The line is read as the frame is: `evaluate` on the slider, then the computed bottom border of its children.
+
+1. Drag right, drag left, and drag past each edge of the chart, released outside: Time range is Custom, From and To are the edges of the selection, and the counts request has that range and the same service, severity, text and attributes.
+2. While dragging: the lines are under the selected bars only, and the tooltip has each text of the table above.
+3. A click, a drag out and back to the same bar, and a press released outside on the same bar: no request, the range is unchanged, no line. The tooltip shows after the first two and not after the last.
+4. Escape during a drag, then the release: no request and an unchanged range.
+5. Two zooms, then Back twice and Forward: the range and filters of each step return. A typed but unsubmitted text is gone after a zoom.
+6. Whole seconds: with a clock at 15:03:45.250 and Last 1 hour, the zoom has the From and To of the example.
+7. Clock change, timezone Europe/Paris on 2026-10-25: a selection in the second 02:00 hour gives a range that covers it. In UTC, all of a Last 31 days range with a clock on a half second gives a range that the page accepts, of exactly 31 days.
+8. Keyboard: Shift with each of the four keys, shrinking to one bar, a plain arrow, Enter with and without a selection, Escape. A one-bar selection zooms with Enter. Ctrl+Enter does nothing. Focus stays on the chart after the zoom, and no tooltip shows until a key (mouse away from the chart).
+9. Screen reader: each value text of the table above. During a drag the value text does not change. The page has one `role="status"`.
+10. Keyboard selection with the mouse: a hover, leaving the chart and a right click do not change it. A click drops it and shows the clicked bar.
+11. Pointer selection: a right button press and release changes nothing. A mouse move with no button (dispatched, for the lost release) drops it. So do focus loss and a new search, and the later release does nothing.
+12. A zoom to the Custom range already shown: no request, and Back goes to the entry before it.
+13. Placement: the placement test of #720 with a selection of the longest text, moving end first, middle and last, at 1280 x 800 and at 320 x 640 with 100 % and 200 % text. Scroll and resize during a selection keep the selection, and the tooltip in the window.
+14. A press on the tooltip away from its bar, then a move of 1 px: no selection of two bars.
+15. After a failed search whose counts came back, a zoom keeps the filters of the failed search.
+16. On a touch screen, a tap shows the tooltip and does not change the range.
+
+#### UI acceptance criteria
+
+At 1280 x 800 unless stated.
+
+1. A drag in either direction over two bars or more, released anywhere, sets the Custom range from the start of the first bar to the end of the last, and reloads the chart and the rows with the same other filters.
+2. During the drag, the selected bars have the line and the tooltip shows their span and totals, with the texts of the table.
+3. A click, and a drag that ends on its first bar, change no range.
+4. Each event of the selection table has the listed result.
+5. Each zoom adds one history entry. Back and Forward step through the ranges with their filters.
+6. From and To are whole seconds and cover the selected bars, within the accepted limits.
+7. The keys behave as in the keyboard table, and focus stays on the chart after a zoom.
+8. The value text is that of the screen reader table. It does not follow the pointer.
+9. The line shows under full, short, empty, uncounted and red bars, in light, dark and forced colours, and no bar moves when it appears.
+10. With a selection, the tooltip is inside the window and covers no bar, at 1280 px and at 320 px with 100 % and 200 % text, the longest text included.
+11. Dragging selects no text on the page.
+12. `cargo test -p tinyobserve-telemetry-ui` passes with the unchanged limits, and the PR states the bytes this story added.
+13. By hand, with NVDA or another available screen reader: each Shift+arrow reads the selection once, and Escape reads the single bar.
+
+#### Open questions
+
+None blocking.
 
 ## What the API gives us
 
@@ -1137,7 +1339,7 @@ The page checks these before sending, shows a field error, moves focus to the fi
 
 ### URL state
 
-After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their key reading. An unquoted exponent value in an older URL, such as `tiny=1e-7`, now reads as a Double; quote it, `tiny="1e-7"`, to search the text. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
+After each successful search the page writes the filters to the query string with `history.replaceState`, so reload and bookmarks keep them. A zoom on the chart adds a history entry instead (#551). Parameters: `range` (`15m`, `1h`, `6h`, `24h`, `7d`, `31d` or `custom`), `from` and `to` (local `datetime-local` values, only for custom), `service`, `severity`, `text`, and one `attr` per attribute line, or `qattr` when the line starts with a double quote. `attr` is always read with the plain rule (text before the first `=`), so older saved URLs keep their key reading. An unquoted exponent value in an older URL, such as `tiny=1e-7`, now reads as a Double; quote it, `tiny="1e-7"`, to search the text. The token and cursors never go in the URL. Unknown or invalid parameters fall back to the defaults without an error.
 
 ### Result rows
 

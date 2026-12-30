@@ -1826,6 +1826,20 @@ const showsNothing = async (page) => {
   await expect(chart(page)).toHaveText("");
   await expect.poll(() => framed(page)).toEqual([]);
 };
+// The bars with the selection line under them.
+const marked = (page) =>
+  chart(page).evaluate((el) => [...el.children].flatMap((column, i) => (getComputedStyle(column).borderBottomStyle === "solid" ? [i] : [])));
+const nanos = (instant) => `${Date.parse(instant)}000000`;
+// The bodies of the searches and counts asked from now on.
+const asked = (page) => {
+  const sent = { search: [], counts: [] };
+  page.on("request", (request) => {
+    const kind = request.method() === "POST" && /\/api\/logs\/(search|counts)$/.exec(request.url())?.[1];
+    if (kind) sent[kind].push(request.postDataJSON());
+  });
+  return sent;
+};
+const forget = (sent) => [sent.search, sent.counts].forEach((list) => list.splice(0));
 const prevented = (page, init) =>
   chart(page).evaluate((el, init) => !el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })), init);
 
@@ -2099,7 +2113,11 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
 
     test("a tap shows a bar's tooltip and a tap elsewhere hides it", async ({ page }) => {
       await withSteps(page, distinct(31));
+      const sent = asked(page);
       await signIn(page, R31);
+      await summarised(page);
+      const [first] = sent.counts;
+      forget(sent);
       const box = await boxOf(page);
       for (const [i, text] of [
         [5, "12-28 01:10–02:10 · 6 logs · 1 error"],
@@ -2107,10 +2125,18 @@ test.describe("the chart tooltip, in UTC at 2026-12-29 15:03:45", () => {
       ]) {
         await page.touchscreen.tap(box.x + ((i + 0.5) / 31) * box.width, box.y + 4);
         await showsBar(page, i, text);
+        expect(await marked(page)).toEqual([]);
       }
+      await expect(field(page, "From")).toHaveValue("2026-12-27T20:10");
       const summary = await strip(page).getByRole("paragraph").boundingBox();
       await page.touchscreen.tap(summary.x + 5, summary.y + summary.height / 2);
       await showsNothing(page);
+      // A search on purpose: a request from a tap would show before it.
+      await frames(page);
+      expect(sent).toEqual({ search: [], counts: [] });
+      await search(page).click();
+      await expect.poll(() => sent.counts.length, { timeout: 5000 }).toBe(1);
+      expect(sent).toEqual({ search: [first], counts: [first] });
     });
   });
 });
@@ -2263,5 +2289,850 @@ test.describe("the bar spans, against the server's Steps", () => {
       ["01-16T00:00:01", 30, "01-16 00:00:00–00:00:01"],
       ["01-31T00:00:01", 30, "01-31 00:00:00–00:00:01"],
     ]);
+  });
+});
+
+test.describe("drag to zoom", () => {
+  test.use({ timezoneId: "UTC" });
+  test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-12-29T15:03:45Z")));
+
+  // Moves to bar i of n without leaving the chart first, so a held button keeps dragging.
+  const over = async (page, i, n) => {
+    const box = await boxOf(page);
+    await page.mouse.move(box.x + ((i + 0.5) / n) * box.width, box.y + 4);
+  };
+  const drag = async (page, i, j, n = 31) => {
+    await point(page, i, n);
+    await page.mouse.down();
+    await over(page, j, n);
+  };
+  const zoom = async (page, i, j, n = 31) => {
+    await drag(page, i, j, n);
+    await page.mouse.up();
+  };
+  const drop = async (page) => {
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+  };
+  const run = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const fills = (page) =>
+    chart(page).evaluate((el) =>
+      [...el.children].map((column) =>
+        [column.firstElementChild, column.firstElementChild.firstElementChild].map((part) => part.getBoundingClientRect().toJSON()),
+      ),
+    );
+  const between = (body, start, end) => ({ ...body, start_unix_nano: nanos(start), end_unix_nano: nanos(end) });
+  // A datetime-local field drops zero seconds.
+  const inField = (time) => new RegExp(`^${time.length > 16 ? time.replace(/:00$/, "") : time}(:00)?$`);
+  const ranged = async (page, from, to) => {
+    await expect(field(page, "Time range")).toHaveValue("custom");
+    await expect(field(page, "From")).toHaveValue(inField(from));
+    await expect(field(page, "To")).toHaveValue(inField(to));
+  };
+  // The summary ends with the span of the range the counts on screen were asked for.
+  const counted = (page, span) => expect(strip(page)).toHaveAccessibleName(new RegExp(` · ${span}$`));
+  // The fields, then the chart over the range, then every request asked, in order.
+  const zoomedTo = async (page, sent, first, [from, to], span, earlier = []) => {
+    await ranged(page, from, to);
+    await counted(page, span);
+    const all = [...earlier, between(first, `${from}Z`, `${to}Z`)];
+    expect(sent).toEqual({ search: all, counts: all });
+  };
+  const state = async (page, sent) => ({
+    range: await field(page, "Time range").inputValue(),
+    url: page.url(),
+    entries: await page.evaluate(() => history.length),
+    searches: sent.search.length,
+    counts: sent.counts.length,
+  });
+  const unchanged = async (page, sent, before) => {
+    await frames(page);
+    expect(await state(page, sent)).toEqual(before);
+  };
+  // Signs in and waits for the first counts, whose body it returns. `sent` then starts empty.
+  const open = async (page, path = R31) => {
+    const sent = asked(page);
+    await signIn(page, path);
+    await summarised(page);
+    const [first] = sent.counts;
+    forget(sent);
+    return { sent, first };
+  };
+  const BARS_4_TO_6 = [["2026-12-28T00:10", "2026-12-28T03:10"], "12-28 00:10–12-28 03:10"];
+
+  test("a drag either way, and past each edge, zooms to the selected bars with the same filters", async ({ page }) => {
+    const logs = [
+      ["2026-12-27T20:40Z", "older than the selection"],
+      ["2026-12-28T01:00Z", "first inside"],
+      ["2026-12-28T02:30Z", "second inside"],
+      ["2026-12-28T05:00Z", "newer than the selection"],
+    ];
+    const inside = ({ start_unix_nano, end_unix_nano }) =>
+      logs.filter(([at]) => BigInt(nanos(at)) >= BigInt(start_unix_nano) && BigInt(nanos(at)) < BigInt(end_unix_nano)).reverse();
+    await page.route("**/api/logs/search", (route) => {
+      const found = inside(route.request().postDataJSON()).map(([at, body]) => ({
+        time_unix_nano: nanos(at), severity_number: 13, body, attributes: {}, resource_attributes: {},
+      }));
+      return route.fulfill({ json: { logs: found, next_cursor: null } });
+    });
+    await page.route("**/api/logs/counts", (route) =>
+      route.fulfill({ json: histogramReply(filled(31, { 0: [inside(route.request().postDataJSON()).length, 0] })) }),
+    );
+    const path = `${R31}&service=checkout&severity=warn&text=order&attr=http.status_code%3D500`;
+    const { sent, first } = await open(page, path);
+    expect(first).toMatchObject({ service: "checkout", min_severity: "warn", text: "order", attributes: { "http.status_code": 500 } });
+    const items = list(page).getByRole("listitem");
+
+    const above = (box) => [1279, box.y - 30];
+    const below = (box) => [5, box.y + box.height + 50];
+    const legs = [
+      [4, 6, ...BARS_4_TO_6, [/second inside/, /first inside/]],
+      [6, 4, ...BARS_4_TO_6, [/second inside/, /first inside/]],
+      [28, above, ["2026-12-29T00:10", "2026-12-29T02:46"], "00:10–02:46", []],
+      [2, below, ["2026-12-27T20:10", "2026-12-27T23:10"], "12-27 20:10–12-27 23:10", [/older than the selection/]],
+    ];
+    for (const [leg, [from, to, times, span, rows]] of legs.entries()) {
+      if (leg > 0) await page.goto(path);
+      await counted(page, "12-27 20:10–12-29 02:46");
+      await expect(items).toHaveCount(4);
+      forget(sent);
+      await point(page, from, 31);
+      await page.mouse.down();
+      if (leg === 1) {
+        const oldest = await items.last().boundingBox();
+        await page.mouse.move(oldest.x + oldest.width / 2, oldest.y + oldest.height / 2, { steps: 5 });
+        expect(await page.evaluate(() => getSelection().toString())).toBe("");
+      }
+      if (typeof to === "function") await page.mouse.move(...to(await boxOf(page)));
+      else await over(page, to, 31);
+      await page.mouse.up();
+      await zoomedTo(page, sent, first, times, span);
+      await expect(items).toHaveText(rows);
+      await expect(strip(page)).toHaveAccessibleName(`${rows.length} ${rows.length === 1 ? "log" : "logs"} · 0 errors · ${span}`);
+    }
+  });
+
+  test("while dragging, the line is under the selected bars and the tooltip totals them", async ({ page }) => {
+    const three = (i, a, b, c) => ({ [i]: a, [i + 1]: b, [i + 2]: c });
+    const some = three(28, [200, 1], [212, 3], [30, 1]);
+    const unread = (at) => Array.from({ length: 31 }, (_, i) => (i < 29 ? null : (at[i] ?? [0, 0])));
+    const R = ["2026-12-27T20:10", "2026-12-29T02:46"];
+    const cases = [
+      [R, filled(31, some), false, 28, 30, "12-29 00:10–02:46 · 442 logs · 5 errors"],
+      [R, filled(31), false, 28, 30, "12-29 00:10–02:46 · 0 logs · 0 errors"],
+      [R, filled(31, { 29: [1, 1] }), false, 28, 30, "12-29 00:10–02:46 · 1 log · 1 error"],
+      [R, filled(31, some), true, 28, 30, "12-29 00:10–02:46 · ≥ 442 logs · ≥ 5 errors"],
+      [R, unread({ 29: [412, 4], 30: [30, 1] }), true, 30, 28, "12-29 00:10–02:46 · ≥ 442 logs · ≥ 5 errors"],
+      [R, unread({}), true, 28, 29, "12-29 00:10–02:10 · ≥ 0 logs · ≥ 0 errors"],
+      [R, unread({}), true, 26, 28, "12-28 22:10–12-29 01:10 · not counted"],
+      [R, filled(31, some), false, 27, 30, "12-28 23:10–12-29 02:46 · 442 logs · 5 errors"],
+      [["2026-12-29T14:00", "2026-12-29T14:10"], filled(60, three(19, [200, 1], [212, 3], [30, 1])), false, 19, 21, "12-29 14:03:10–14:03:40 · 442 logs · 5 errors"],
+      [["2026-12-29T14:00", "2026-12-29T14:20"], filled(40, three(7, [200, 1], [212, 3], [30, 1])), false, 7, 9, "12-29 14:03:30–14:05:00 · 442 logs · 5 errors"],
+      [["2026-12-29T14:00", "2026-12-29T14:59:30"], filled(60, { 58: [200, 1], 59: [242, 4] }), false, 58, 59, "12-29 14:58–14:59 · 442 logs · 5 errors"],
+    ];
+    let reply;
+    await page.route("**/api/logs/counts", (route) => route.fulfill({ json: reply }));
+    for (const [at, [[from, to], steps, partial, i, j, text]] of cases.entries()) {
+      reply = histogramReply(steps, partial);
+      if (at === 0) await signIn(page, custom(from, to));
+      else await page.goto(custom(from, to));
+      const n = steps.length;
+      await expect(chart(page)).toHaveAttribute("aria-valuemax", String(n - 1));
+      await point(page, i, n);
+      const before = await fills(page);
+      await page.mouse.down();
+      await over(page, j, n);
+      expect(await marked(page), text).toEqual(run(Math.min(i, j), Math.max(i, j)));
+      await showsBar(page, j, text);
+      expect(await fills(page), text).toEqual(before);
+      expect(await chart(page).evaluate((el) => getComputedStyle(el.firstElementChild).cursor)).toBe("crosshair");
+      await drop(page);
+    }
+  });
+
+  test("a click, a drag back to its bar and a release below that bar change no range", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const before = await state(page, sent);
+    const bar5 = "12-28 01:10–02:10 · 6 logs · 1 error";
+
+    await drag(page, 5, 8);
+    expect(await marked(page)).toEqual(run(5, 8));
+    await over(page, 5, 31);
+    expect(await marked(page)).toEqual([]);
+    await page.mouse.up();
+    await showsBar(page, 5, bar5);
+
+    await point(page, 5, 31);
+    await page.mouse.down();
+    await page.mouse.up();
+    await showsBar(page, 5, bar5);
+    expect(await marked(page)).toEqual([]);
+
+    await page.mouse.down();
+    const box = await boxOf(page);
+    await page.mouse.move(box.x + (5.5 / 31) * box.width, box.y + 124);
+    await page.mouse.up();
+    await showsNothing(page);
+    expect(await marked(page)).toEqual([]);
+    await unchanged(page, sent, before);
+
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+  });
+
+  // A release at bar i of 31 that no move came before, as when the browser merges or skips the last one.
+  const releaseAt = async (page, i, y) => {
+    const box = await boxOf(page);
+    await chart(page).dispatchEvent("mouseup", { button: 0, clientX: box.x + ((i + 0.5) / 31) * box.width, clientY: y ?? box.y + 4 });
+  };
+
+  test("a release away from the last move zooms to the bar under the release", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+
+    await drag(page, 4, 5);
+    await releaseAt(page, 6);
+    await page.mouse.up();
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+  });
+
+  test("a release on the pressed bar after a move to another changes no range", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent } = await open(page);
+    const before = await state(page, sent);
+
+    await drag(page, 4, 6);
+    await releaseAt(page, 4);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+  });
+
+  test("a release outside the window on the pressed bar hides the tooltip", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent } = await open(page);
+    const before = await state(page, sent);
+
+    await point(page, 5, 31);
+    await page.mouse.down();
+    await releaseAt(page, 5, -10);
+    await showsNothing(page);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+  });
+
+  test("Escape during a drag drops the selection, and the release does nothing", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const before = await state(page, sent);
+
+    await drag(page, 5, 8);
+    expect(await marked(page)).toEqual(run(5, 8));
+    await page.keyboard.press("Escape");
+    await showsNothing(page);
+    expect(await marked(page)).toEqual([]);
+    await expect(chart(page)).toBeFocused();
+    await over(page, 9, 31);
+    await showsBar(page, 9, "12-28 05:10–06:10 · 10 logs · 1 error");
+    expect(await marked(page)).toEqual([]);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+  });
+
+  test("zooms add history entries that Back and Forward walk with their filters", async ({ page }) => {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    await page.clock.setFixedTime(new Date(now));
+    await parkNextText(page, "/api/logs/search");
+    const { sent, first } = await open(page, "/?range=1h&text=order&severity=info");
+    // The last hour has 60 one-minute bars, 31 minutes of it have 31, and 16 minutes have 32 of 30 seconds.
+    const minute = (i) => now - 3600e3 + i * 60e3;
+    const written = (ms) => new Date(ms).toISOString().slice(0, 19);
+    const hm = (ms) => new Date(ms).toISOString().slice(11, 16);
+    const zoom1 = [minute(10), minute(41)];
+    const zoom2 = [minute(15), minute(31)];
+    const hour = [now - 3600e3, now];
+    const body = ([start, end]) => between(first, new Date(start).toISOString(), new Date(end).toISOString());
+    const searches = [];
+    const counts = [];
+    const shows = async (times) => {
+      if (times === hour) await expect(field(page, "Time range")).toHaveValue("1h");
+      else await ranged(page, written(times[0]), written(times[1]));
+      await counted(page, `(\\d\\d-\\d\\d )?${hm(times[0])}–(\\d\\d-\\d\\d )?${hm(times[1])}`);
+      searches.push(body(times));
+      counts.push(body(times));
+      expect(sent).toEqual({ search: searches, counts });
+      await expect(field(page, "Message contains")).toHaveValue("order");
+      await expect(level(page, "info")).toBeChecked();
+    };
+    const entries = () => page.evaluate(() => history.length);
+    const start = await entries();
+
+    await field(page, "Message contains").fill("zzz");
+    await zoom(page, 10, 40, 60);
+    await shows(zoom1);
+    await zoom(page, 5, 20);
+    await shows(zoom2);
+    expect(await entries()).toBe(start + 2);
+
+    await page.goBack();
+    await shows(zoom1);
+    await page.goBack();
+    await shows(hour);
+    await page.goForward();
+    await shows(zoom1);
+    await page.goForward();
+    await shows(zoom2);
+    expect(await entries()).toBe(start + 2);
+
+    // Back with a selection open: the release does nothing.
+    await drag(page, 2, 6, 32);
+    expect(await marked(page)).toEqual(run(2, 6));
+    await page.goBack();
+    await shows(zoom1);
+    expect(await marked(page)).toEqual([]);
+    const before = await state(page, sent);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+
+    // Back while the zoom's search is held: its late reply changes nothing.
+    await page.evaluate(() => window.arm());
+    try {
+      await zoom(page, 3, 5);
+      await waitFor(page, () => window.parked.length === 1);
+      searches.push(body([minute(13), minute(16)]));
+      await page.goBack();
+      await shows(zoom1);
+    } finally {
+      await release(page);
+    }
+    await frames(page);
+    await ranged(page, written(zoom1[0]), written(zoom1[1]));
+    await counted(page, `(\\d\\d-\\d\\d )?${hm(zoom1[0])}–(\\d\\d-\\d\\d )?${hm(zoom1[1])}`);
+    expect(sent).toEqual({ search: searches, counts });
+
+    await zoom(page, 5, 20);
+    await shows(zoom2);
+  });
+
+  test("a zoom asks for whole seconds that cover the bars", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-29T15:03:45.250Z"));
+    const { sent, first } = await open(page, "/?range=1h");
+    await zoom(page, 10, 12, 60);
+    await zoomedTo(page, sent, first, ["2026-12-29T14:13:45", "2026-12-29T14:16:46"], "14:13–14:16");
+  });
+
+  test("all of the last 31 days becomes a range of exactly 31 days", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-12-29T15:03:45.500Z"));
+    const { sent, first } = await open(page, "/?range=31d");
+    await zoom(page, 0, 30);
+    await zoomedTo(page, sent, first, ["2026-11-28T15:03:46", "2026-12-29T15:03:46"], "11-28 15:03–12-29 15:03");
+    const [body] = sent.counts;
+    expect(BigInt(body.end_unix_nano) - BigInt(body.start_unix_nano)).toBe(2_678_400_000_000_000n);
+    await expect(page.getByText(/^Error: /)).toHaveCount(0);
+  });
+
+  test("every bar of a relative range zooms to a Custom range", async ({ page }) => {
+    const { sent, first } = await open(page, "/?range=1h");
+    await zoom(page, 0, 59, 60);
+    await zoomedTo(page, sent, first, ["2026-12-29T14:03:45", "2026-12-29T15:03:45"], "14:03–15:03");
+  });
+
+  test.describe("over the end of summer time", () => {
+    test.use({ timezoneId: "Europe/Paris" });
+
+    const zoomsTo = async (page, sent, first, [from, to], [start, end]) => {
+      await ranged(page, from, to);
+      await expect.poll(() => sent.counts.length, { timeout: 5000 }).toBe(1);
+      await summarised(page);
+      const body = between(first, start, end);
+      expect(sent).toEqual({ search: [body], counts: [body] });
+    };
+
+    test("a zoom in the repeated hour covers it", async ({ page }) => {
+      const { sent, first } = await open(page, custom("2026-10-25T00:00", "2026-10-25T06:00"));
+      await zoom(page, 13, 14, 28);
+      await zoomsTo(page, sent, first, ["2026-10-25T02:15", "2026-10-25T03:00"], ["2026-10-25T00:15Z", "2026-10-25T02:00Z"]);
+    });
+
+    test("a zoom to all of 31 days that ends in the repeated hour stays within 31 days", async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2026-10-25T01:30:00.500Z"));
+      const { sent, first } = await open(page, "/?range=31d");
+      await zoom(page, 0, 30);
+      await zoomsTo(page, sent, first, ["2026-09-24T04:00", "2026-10-25T03:00"], ["2026-09-24T02:00Z", "2026-10-25T02:00Z"]);
+      const [body] = sent.counts;
+      expect(BigInt(body.end_unix_nano) - BigInt(body.start_unix_nano)).toBe(2_678_400_000_000_000n);
+      await expect(page.getByText(/^Error: /)).toHaveCount(0);
+    });
+  });
+
+  test("Shift with the arrow keys selects bars, and Enter zooms to them", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const before = await state(page, sent);
+    await page.mouse.move(0, 0);
+    await chart(page).focus();
+    const press = async (key, bars, moving) => {
+      await page.keyboard.press(key);
+      expect(await marked(page), key).toEqual(bars);
+      await expect.poll(() => framed(page), key).toEqual(moving === undefined ? [] : [moving]);
+    };
+
+    await press("Shift+ArrowLeft", [29, 30], 29);
+    await press("Shift+Home", run(0, 30), 0);
+    await press("Shift+End", [30], 30);
+    await press("Shift+ArrowRight", [30], 30);
+    await press("Shift+ArrowLeft", [29, 30], 29);
+    await press("Shift+ArrowLeft", run(28, 30), 28);
+    await press("ArrowLeft", [], 27);
+    await press("Enter", [], 27);
+    await press("Shift+ArrowLeft", [26, 27], 26);
+    await press("Control+Enter", [26, 27], 26);
+    await press("Escape", [], undefined);
+    await expect(chart(page)).toBeFocused();
+    await press("ArrowRight", [], 27);
+    await press("Shift+ArrowLeft", [26, 27], 26);
+    await press("Shift+ArrowRight", [27], 27);
+    await unchanged(page, sent, before);
+
+    await page.keyboard.press("Enter");
+    await zoomedTo(page, sent, first, ["2026-12-28T23:10", "2026-12-29T00:10"], "12-28 23:10–12-29 00:10");
+    await expect(chart(page)).toBeFocused();
+    await showsNothing(page);
+    await expect(chart(page)).toHaveAttribute("aria-valuenow", "30");
+  });
+
+  test("a screen reader hears a keyboard selection and nothing from a drag", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    await chart(page).focus();
+    const reads = async (text, now) => {
+      await expect(chart(page)).toHaveAttribute("aria-valuetext", text);
+      await expect(chart(page)).toHaveAttribute("aria-valuenow", now);
+    };
+    for (const [key, text, now] of [
+      ["Shift+ArrowLeft", "Selected 12-29 01:10–02:46 · 61 logs · 2 errors", "29"],
+      ["Shift+ArrowLeft", "Selected 12-29 00:10–02:46 · 90 logs · 3 errors", "28"],
+      ["Shift+ArrowRight", "Selected 12-29 01:10–02:46 · 61 logs · 2 errors", "29"],
+      ["Shift+ArrowRight", "Selected 12-29 02:10–02:46 · 31 logs · 1 error", "30"],
+      ["Escape", "12-29 02:10–02:46 · 31 logs · 1 error", "30"],
+    ]) {
+      await page.keyboard.press(key);
+      await reads(text, now);
+    }
+
+    await point(page, 5, 31);
+    await page.mouse.down();
+    const value = await chart(page).getAttribute("aria-valuetext");
+    const now = await chart(page).getAttribute("aria-valuenow");
+    await over(page, 10, 31);
+    expect(await marked(page)).toEqual(run(5, 10));
+    await reads(value, now);
+    await expect(status(page)).toHaveCount(1);
+    await drop(page);
+  });
+
+  test("the pointer leaves a keyboard selection alone until a click", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    await signIn(page, R31);
+    await page.mouse.move(0, 0);
+    await chart(page).focus();
+    await page.keyboard.press("Shift+ArrowLeft");
+    await page.keyboard.press("Shift+ArrowLeft");
+    const text = "12-29 00:10–02:46 · 90 logs · 3 errors";
+    const stays = async () => {
+      expect(await marked(page)).toEqual(run(28, 30));
+      await showsBar(page, 28, text);
+    };
+    await stays();
+    await over(page, 20, 31);
+    await stays();
+    await page.mouse.move(0, 0);
+    await stays();
+    await over(page, 20, 31);
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+    await stays();
+
+    await page.mouse.down();
+    await page.mouse.up();
+    expect(await marked(page)).toEqual([]);
+    await showsBar(page, 20, "12-28 16:10–17:10 · 21 logs · 1 error");
+  });
+
+  test("a drag survives other buttons and keys, and a lost button, focus or chart drops it", async ({ page }) => {
+    await parkNextText(page, "/api/logs/counts");
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const selecting = async () => {
+      await drag(page, 3, 6);
+      expect(await marked(page)).toEqual(run(3, 6));
+    };
+    const dropped = async () => {
+      expect(await marked(page)).toEqual([]);
+      const before = await state(page, sent);
+      await page.mouse.up();
+      await unchanged(page, sent, before);
+    };
+
+    await selecting();
+    await page.mouse.down({ button: "right" });
+    await page.mouse.up({ button: "right" });
+    expect(await marked(page)).toEqual(run(3, 6));
+    await over(page, 8, 31);
+    expect(await marked(page)).toEqual(run(3, 8));
+    for (const key of ["ArrowLeft", "Shift+ArrowLeft", "Home", "Enter"]) {
+      await page.keyboard.press(key);
+      expect(await marked(page), key).toEqual(run(3, 8));
+      expect(await framed(page), key).toEqual([8]);
+    }
+    await drop(page);
+
+    await selecting();
+    await chart(page).dispatchEvent("mousemove", { buttons: 0 });
+    await dropped();
+
+    await selecting();
+    await field(page, "Message contains").focus();
+    await dropped();
+
+    await selecting();
+    await page.keyboard.press("Tab");
+    await dropped();
+
+    // A release the page never hears: the next press starts again.
+    await selecting();
+    await page.evaluate(() => addEventListener("mouseup", (e) => e.stopPropagation(), { capture: true, once: true }));
+    await page.mouse.up();
+    expect(await marked(page)).toEqual(run(3, 6));
+    await page.mouse.down();
+    expect(await marked(page)).toEqual([]);
+    await expect.poll(() => framed(page)).toEqual([6]);
+    await over(page, 9, 31);
+    expect(await marked(page)).toEqual(run(6, 9));
+    await drop(page);
+
+    // A new search drops the selection, and a press while there are no bars starts nothing.
+    for (const [held, pressed] of [[1, false], [2, true]]) {
+      if (!pressed) await selecting();
+      const box = await boxOf(page);
+      await page.evaluate(() => window.arm());
+      try {
+        await search(page).dispatchEvent("click");
+        await page.waitForFunction((n) => window.parked.length === n, held, { timeout: 5000, polling: 50 });
+        await expect(chart(page)).toHaveCount(0);
+        if (pressed) {
+          await page.mouse.move(box.x + (3.5 / 31) * box.width, box.y + 4);
+          await page.mouse.down();
+        }
+      } finally {
+        await release(page);
+      }
+      await summarised(page);
+      await over(page, 9, 31);
+      expect(await marked(page)).toEqual([]);
+      const before = await state(page, sent);
+      await page.mouse.up();
+      await unchanged(page, sent, before);
+    }
+
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6, [first, first]);
+  });
+
+  test("a zoom to the Custom range already shown does nothing", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const before = await state(page, sent);
+
+    await drag(page, 0, 30);
+    expect(await marked(page)).toEqual(run(0, 30));
+    await page.mouse.up();
+    expect(await marked(page)).toEqual([]);
+    await showsBar(page, 30, "12-29 02:10–02:46 · 31 logs · 1 error");
+    await unchanged(page, sent, before);
+
+    await page.keyboard.press("Shift+Home");
+    await page.keyboard.press("Enter");
+    expect(await marked(page)).toEqual(run(0, 30));
+    await unchanged(page, sent, before);
+    await page.keyboard.press("Escape");
+
+    await page.unroute("**/api/logs/counts");
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+    const zoomed = await state(page, sent);
+    await zoom(page, 0, 35, 36);
+    await unchanged(page, sent, zoomed);
+    await page.goBack();
+    await ranged(page, "2026-12-27T20:10", "2026-12-29T02:46");
+  });
+
+  test("the longest selection text fits above the chart", async ({ page }) => {
+    await withSteps(page, filled(40).map(() => [25000, 25000]), true);
+    const text = "12-28 23:59:30–12-29 00:00:30 · ≥ 50,000 logs · ≥ 50,000 errors";
+    let signedIn = false;
+    for (const [from, to, i, j] of [
+      ["2026-12-28T23:59:30", "2026-12-29T00:19:30", 1, 0],
+      ["2026-12-28T23:50", "2026-12-29T00:10", 19, 20],
+      ["2026-12-28T23:40:30", "2026-12-29T00:00:30", 38, 39],
+    ]) {
+      for (const [width, height, size] of [
+        [1280, 800, "100%"],
+        [320, 640, "100%"],
+        [320, 640, "200%"],
+      ]) {
+        const label = `bars ${i} to ${j} at ${width} px and ${size}`;
+        await page.setViewportSize({ width, height });
+        await (signedIn ? page.goto(custom(from, to)) : signIn(page, custom(from, to)));
+        signedIn = true;
+        await expect(chart(page)).toHaveAttribute("aria-valuemax", "39");
+        await page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
+        await chart(page).evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await point(page, i, 40);
+        const before = await fills(page);
+        await page.mouse.down();
+        await over(page, j, 40);
+        await expect(chart(page), label).toHaveText(text);
+        expect(await tipPlace(page), label).toEqual({ inside: true, side: "above" });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), label).toBe(true);
+        expect(await fills(page), label).toEqual(before);
+        await drop(page);
+      }
+    }
+  });
+
+  test("a tooltip below the chart starts under the selection line", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 240 });
+    await withSteps(page, filled(31));
+    await signIn(page, R31);
+    const tip = () => chart(page).getByText(/ · /).boundingBox();
+    // Bar 3 is in both selections, so its bottom edge is the bottom of the line.
+    const clear = async (label) => {
+      const line = await chart(page).evaluate((el) => el.children[3].getBoundingClientRect().bottom);
+      expect((await tip()).y, label).toBeGreaterThanOrEqual(line - 0.5);
+      const box = await chart(page).boundingBox();
+      const at = [box.x + (3.5 / 31) * box.width, line - 1];
+      expect(await chart(page).getByText(/ · /).evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), at), label).toBe(false);
+      expect(await tipPlace(page), label).toEqual({ inside: true, side: "below" });
+    };
+    for (const size of ["100%", "200%"]) {
+      await page.evaluate((size) => (document.documentElement.style.fontSize = size), size);
+      await chart(page).evaluate((el) => el.scrollIntoView());
+
+      await drag(page, 6, 0);
+      expect(await marked(page)).toEqual(run(0, 6));
+      await clear(`pointer at ${size}`);
+      await drop(page);
+
+      await page.keyboard.press("End");
+      await page.keyboard.press("Shift+Home");
+      expect(await marked(page)).toEqual(run(0, 30));
+      await clear(`keyboard at ${size}`);
+      await page.keyboard.press("Escape");
+
+      await point(page, 3, 31);
+      const box = await boxOf(page);
+      near((await tip()).y, box.y + box.height);
+    }
+  });
+
+  test("a selection stays through a scroll and a resize", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await withSteps(page, distinct(31));
+    await signIn(page, `/?${absolute()}`);
+    await expect(rowButton(page)).toBeVisible();
+    await search(page).focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+ArrowLeft");
+    const stays = async () => {
+      expect(await marked(page)).toEqual([29, 30]);
+      await expect.poll(async () => (await tipPlace(page)).inside).toBe(true);
+    };
+    await stays();
+    const start = await page.evaluate(() => window.scrollY);
+    await chart(page).evaluate((el) => el.scrollIntoView());
+    await stays();
+    await page.evaluate((y) => window.scrollTo(0, y), start);
+    await stays();
+    await page.setViewportSize({ width: 400, height: 640 });
+    await stays();
+
+    await page.keyboard.press("Escape");
+    await point(page, 5, 31);
+    await page.mouse.down();
+    await page.setViewportSize({ width: 1000, height: 640 });
+    await over(page, 9, 31);
+    expect(await marked(page)).toEqual(run(5, 9));
+    await drop(page);
+  });
+
+  test("a press on the tooltip starts at the bar under the pointer", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page);
+    const before = await state(page, sent);
+    await field(page, "Message contains").focus();
+    await point(page, 0, 31);
+    const box = await boxOf(page);
+    const tip = await chart(page).getByText("12-27 20:10–21:10 · 1 log · 1 error", { exact: true }).boundingBox();
+    const x = box.x + (5.5 / 31) * box.width;
+    const y = tip.y + tip.height / 2;
+    expect(x).toBeGreaterThan(tip.x);
+    expect(x).toBeLessThan(tip.x + tip.width);
+    expect(y).toBeLessThan(box.y);
+    await page.mouse.move(box.x + (0.5 / 31) * box.width, y, { steps: 5 });
+    await page.mouse.move(x, y, { steps: 5 });
+    await expect.poll(() => framed(page)).toEqual([0]);
+
+    await page.mouse.down();
+    await expect.poll(() => framed(page)).toEqual([5]);
+    await expect(chart(page)).toBeFocused();
+    await page.mouse.move(x + 1, y);
+    expect(await marked(page)).toEqual([]);
+    await page.mouse.up();
+    await unchanged(page, sent, before);
+    await page.keyboard.press("Shift+ArrowRight");
+    expect(await marked(page)).toEqual([5, 6]);
+
+    await page.keyboard.press("Enter");
+    await zoomedTo(page, sent, first, ["2026-12-28T01:10", "2026-12-28T03:10"], "12-28 01:10–12-28 03:10");
+  });
+
+  test("a zoom after a failed search keeps the filters the chart counted", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const path = `${R31}&text=order`;
+    const { sent, first } = await open(page, path);
+    const fail = () =>
+      page.route("**/api/logs/search", (route) => route.fulfill({ status: 500, json: { error: "boom" } }), { times: 1 });
+    const text = () => new URL(page.url()).searchParams.get("text");
+
+    await field(page, "Message contains").fill("payment");
+    await fail();
+    await search(page).click();
+    await expect(failed(page)).toBeVisible();
+    await summarised(page);
+    forget(sent);
+    await zoom(page, 4, 6);
+    const payment = { ...first, text: "payment" };
+    await zoomedTo(page, sent, payment, ...BARS_4_TO_6);
+    await expect.poll(text).toBe("payment");
+
+    forget(sent);
+    await page.goBack();
+    await expect(field(page, "Message contains")).toHaveValue("order");
+    await counted(page, "12-27 20:10–12-29 02:46");
+    expect(sent).toEqual({ search: [first], counts: [first] });
+
+    forget(sent);
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+    await field(page, "From").fill("2026-12-27T20:10");
+    await field(page, "To").fill("2026-12-29T02:46");
+    await fail();
+    await search(page).click();
+    await expect(failed(page)).toBeVisible();
+    await counted(page, "12-27 20:10–12-29 02:46");
+    forget(sent);
+    await zoom(page, 4, 6);
+    await zoomedTo(page, sent, first, ...BARS_4_TO_6);
+    await expect(failed(page)).toHaveCount(0);
+  });
+
+  test("a zoom keeps focus and scroll, and so does Back", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { sent } = await open(page, `/?${absolute()}&text=order`);
+    await expect(rowButton(page)).toBeVisible();
+    await chart(page).focus();
+    await page.evaluate(() => window.scrollTo(0, 60));
+    const start = await page.evaluate(() => window.scrollY);
+    expect(start).toBeGreaterThan(0);
+    const kept = async (n) => {
+      await expect.poll(() => sent.counts.length, { timeout: 5000 }).toBe(n);
+      await summarised(page);
+      await frames(page);
+      await expect(chart(page)).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY)).toBe(start);
+    };
+
+    await page.keyboard.press("Shift+Home");
+    await page.keyboard.press("Shift+ArrowRight");
+    const last = Number(await chart(page).getAttribute("aria-valuemax"));
+    expect(await marked(page)).toEqual(run(1, last));
+    await page.keyboard.press("Enter");
+    await kept(1);
+    await page.goBack();
+    await kept(2);
+  });
+
+  test("a zoom that ends the session resumes after sign-in, and Back leaves it", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page, `${R31}&text=order`);
+    let answer;
+    const held = new Promise((done) => (answer = done));
+    await page.route(
+      "**/api/logs/search",
+      async (route) => {
+        await held;
+        await route.fulfill({ status: 401 });
+      },
+      { times: 1 },
+    );
+    await zoom(page, 4, 6);
+    await ranged(page, ...BARS_4_TO_6[0]);
+    await expect.poll(() => sent.search.length, { timeout: 5000 }).toBe(1);
+    await field(page, "Message contains").fill("card expired");
+    answer();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+
+    forget(sent);
+    await submitSignIn(page);
+    await zoomedTo(page, sent, { ...first, text: "card expired" }, ...BARS_4_TO_6);
+    await expect(field(page, "Message contains")).toHaveValue("card expired");
+
+    forget(sent);
+    await page.goBack();
+    await ranged(page, "2026-12-27T20:10", "2026-12-29T02:46");
+    await expect(field(page, "Message contains")).toHaveValue("order");
+    await counted(page, "12-27 20:10–12-29 02:46");
+    expect(sent).toEqual({ search: [first], counts: [first] });
+  });
+
+  test("Load older, failed or not, leaves a zoom selection and the focus alone", async ({ page }) => {
+    await withSteps(page, distinct(31));
+    const { sent, first } = await open(page, `/?${absolute()}&text=order`);
+    await expect(status(page)).toContainText("Showing 100 logs");
+    let answer;
+    const held = new Promise((done) => (answer = done));
+    await page.route(
+      "**/api/logs/search",
+      async (route) => {
+        await held;
+        await route.fulfill({ status: 500, json: { error: "boom" } });
+      },
+      { times: 1 },
+    );
+
+    await drag(page, 3, 6);
+    expect(await marked(page)).toEqual(run(3, 6));
+    const text = await chart(page).textContent();
+    const stays = async () => {
+      await frames(page);
+      expect(await marked(page)).toEqual(run(3, 6));
+      await showsBar(page, 6, text);
+      await expect(chart(page)).toBeFocused();
+    };
+    await older(page).dispatchEvent("click");
+    answer();
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await stays();
+    await retry.dispatchEvent("click");
+    await expect(status(page)).toContainText("Showing 150 logs");
+    await stays();
+    expect(sent.counts).toEqual([]);
+    expect(sent.search.map(({ cursor, ...body }) => [Boolean(cursor), body])).toEqual([[true, first], [true, first]]);
+    await drop(page);
   });
 });

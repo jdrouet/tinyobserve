@@ -209,7 +209,7 @@ The spacing scale is a 4 px grid.
 | `--rows-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr)` | Desktop columns of the Logs row table: time, level, service, message. Used on an element whose font is `--font-mono` `--text-sm`, so `23ch` is 23 mono characters (#462) |
 | `--panes-min-h` | `20rem` (320) | Minimum height of the Logs page on desktop, so a short window scrolls the document instead of crushing the panels (#462) |
 | `--chart-height` | `15rem` (240); `20rem` (320) from `60rem` up | Plot height of a chart (#463) |
-| `--chart-line` | `2px` | Chart line width, and the top border of a legend sample (#463) |
+| `--chart-line` | `2px` | Chart line width, the top border of a legend sample (#463), and the line under selected histogram bars (#551) |
 | `--chart-sample-w` | `1.5rem` (24) | Width of a legend line sample (#463) |
 | `--traces-columns` | `23ch 5rem clamp(6rem, 20%, 12rem) minmax(0, 1fr) 8ch 9ch` | Desktop columns of the Traces results rows: time, status, service, root span, duration, spans. Used on an element whose font is `--font-mono` `--text-sm`, as `--rows-columns` (#464) |
 | `--bar-height` | `0.5rem` (8) | Waterfall bar and bar track height (#464) |
@@ -492,7 +492,8 @@ The histogram strip (#471) goes between the toolbar and `.panes`. It needs no fl
 - Cursor (#720): pointing at a column, tapping it or moving to it with the keyboard frames the column in 1 px `--color-text` and shows a tooltip, for example "12-29 02:10–02:46 · 412 logs · 3 errors". `logs-page.md`, "Cursor and tooltip (#720)", has the full spec.
 - Tooltip: `--color-panel`, 1 px `--color-border`, `--radius`, `--shadow-overlay`, `--text-sm` `--color-text`. It sits directly above the bar area, or below when there is no room above, so it covers no bar. It is at most two thirds of the bar area wide, or its full width when the bar area is at most `10rem` wide, and a class aligns it to the column's start, centre or end. It has no animation.
 - Keyboard: the bar area is one Tab stop, `role="slider"` named "Logs over time", with the tooltip text as `aria-valuetext`. Left, Right, Home and End move from bar to bar. Escape hides the tooltip. With no bars it is not a control and not a Tab stop. It adds no live region, and pointer moves are not announced.
-- The strip is the only place with this tooltip. Dragging to select a range is not supported (#551).
+- Selection (#551): dragging over bars, or Shift with the arrow keys, selects a run of bars. A `--chart-line` line in `--color-text` directly under the bar area marks them, and the tooltip shows their span and totals. Releasing or Enter searches that range, Escape drops the selection, and the browser's Back button undoes a zoom. `logs-page.md`, "Drag to zoom (#551)", has the full spec.
+- The strip is the only place with this tooltip and this selection.
 
 ### Row table (built in #462)
 
