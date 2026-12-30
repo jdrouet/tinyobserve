@@ -173,7 +173,7 @@ TIME='/usr/bin/time -o rusage -f "%e %U %S %M"'
 
 # Runs a command in the run directory and records the CPU counters around it and the size of a directory each second.
 # The sampler also ends with the run, in case a teardown misses its pid.
-MEASURE='d=$1; shift; du -sb "$d" >disk; while sleep 1 && [ -e open ]; do du -sb "$d"; done >>disk 2>/dev/null & l=$!; head -n 1 /proc/stat >cpu; "$@" & p=$!; echo "$l $p" >>pids; wait "$p"; s=$?; head -n 1 /proc/stat >>cpu; kill "$l" 2>/dev/null; exit "$s"'
+MEASURE='d=$1; shift; du -sb "$d" >disk || exit 1; while sleep 1 && [ -e open ]; do du -sb "$d"; done >>disk 2>/dev/null & l=$!; head -n 1 /proc/stat >cpu; "$@" & p=$!; echo "$l $p" >>pids; wait "$p"; s=$?; head -n 1 /proc/stat >>cpu; kill "$l" 2>/dev/null; exit "$s"'
 
 PERF='sudo -n perf record -e cpu-clock -F 99 --call-graph dwarf --no-buildid-cache -q'
 
@@ -304,7 +304,9 @@ bench_line_ok() {
 }
 load_line() { x jq -c --arg c "$1" --argjson s "${3:-null}" --argjson h "${4:-null}" --argjson k "${5:-null}" '{command: $c, summary: ., server: $s, k6: $k, k6_host: $h}' "$2"; }
 # Parses the last line of a GNU time -f "%e %U %S %M" file.
-rusage_json() { x tail -n 1 "$1" | x jq -Rc 'split(" ") | map(tonumber + 0) | {wall_s: .[0], user_s: .[1], sys_s: .[2], max_rss_kib: .[3]}'; }
+rusage_json() { x tail -n 1 "$1" | x jq -Rec 'split(" ") | map(tonumber + 0)
+  | if length == 4 and all(.[]; . >= 0 and (isnan | not) and (isinfinite | not))
+    then {wall_s: .[0], user_s: .[1], sys_s: .[2], max_rss_kib: .[3]} else error("not a resource use line") end'; }
 # Turns find -printf "%s %P\n" lines into [{path, bytes}], sorted by path.
 files_json() { x jq -Rsc 'split("\n") | map(select(length > 0) | capture("^(?<b>[0-9]+) (?<p>.+)$") | {path: .p, bytes: (.b | tonumber)}) | sort_by(.path)' "$1"; }
 # Takes two PROC samples of the server (one key=value per line) and returns its CPU seconds and peak RSS.
@@ -607,14 +609,21 @@ run_check() {
     remote() {
       case $1 in
         *find*)
-          printf '%s\n' "10 $store/2026-12-10.sqlite" "20 $store/2026-12-10.sqlite-wal" "1 $store/2026-12-10.sqlite-shm"
+          local db=10 shm="1 $store/2026-12-10.sqlite-shm" pq="7 $store/2026-12-10.parquet"
+          [ ! -e "$work/locks" ] || case $fault in
+            resized) db=11 ;;
+            gone) shm='' ;;
+            empty) pq="0 $store/2026-12-10.parquet" ;;
+            otherday) pq="7 $store/2026-12-11.parquet" ;;
+          esac
+          printf '%s\n' "$db $store/2026-12-10.sqlite" "20 $store/2026-12-10.sqlite-wal" "$shm"
           [ ! -e "$work/locks" ] || printf '0 lock\n0 %s/lock\n' "$store"
-          [ ! -e "$work/parquet" ] || echo "7 $store/2026-12-10.parquet"
+          [ ! -e "$work/parquet" ] || echo "$pq"
           [ "$fault" != tmp ] || [ ! -e "$work/locks" ] || echo "5 $store/2026-12-10.parquet.tmp" ;;
         *rusage) if [ -e "$work/fake-rusage" ]; then cat "$work/fake-rusage"; else echo "1 1 1 1"; fi ;;
         *"cat cpu disk")
           printf '%s\n' "cpu  100 0 0 0 0 0 0 0 0 0" "cpu  250 0 50 100 0 0 0 100 0 0"
-          printf '%s\tdb/run-1\n' 100 250 120 ;;
+          [ "$fault" = nosize ] || printf '%s\tdb/run-1\n' 100 250 120 ;;
       esac
     }
     # shellcheck disable=SC2329
@@ -699,13 +708,26 @@ $warm"
   fault_case second 'did not find the day converted'
   fault_case noparquet 'run 1 left unexpected files'
   fault_case tmp 'run 1 left unexpected files'
+  fault_case resized 'run 1 left unexpected files'
+  fault_case gone 'run 1 left unexpected files'
+  fault_case empty 'run 1 left unexpected files'
+  fault_case otherday 'run 1 left unexpected files'
+  fault_case nosize 'cannot compute the disk growth of run 1'
+  printf 'cpu\ncpu\n' >"$t/nosize"
+  expect "disk growth without a size line" "$(disk_growth "$t/nosize" || echo failed)" failed
+  printf 'cpu\ncpu\n100\tdb\ndu:\tdb\n' >"$t/badsize"
+  expect "disk growth with a bad size line" "$(disk_growth "$t/badsize" || echo failed)" failed
   # MEASURE for real. The command keeps its bytes until the sampler saw them, for at most 10 s, so a slow host cannot miss them.
   mkdir -p "$t/m/db"
-  touch "$t/m/open" "$t/m/pids"
+  # The file exists before the first sample, for a du that counts the size of directories.
+  touch "$t/m/open" "$t/m/pids" "$t/m/db/f"
   a=0
   (cd "$t/m" && sh -c "$MEASURE" measure db sh -c 'head -c 5000000 /dev/zero >db/f; sleep 1.5; i=0; while ! awk "\$1 >= 5000000 { f = 1 } END { exit !f }" disk && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; rm db/f; exit 3') || a=$?
   cat "$t/m/cpu" "$t/m/disk" >"$t/m/out"
   expect "measure" "$a $(grep -c '^cpu ' "$t/m/cpu") $(disk_growth "$t/m/out") $(wc -w <"$t/m/pids")" "3 2 5000000 2"
+  a=0
+  (cd "$t/m" && sh -c "$MEASURE" measure none touch ran) 2>/dev/null || a=$?
+  expect "measure without the directory" "$a $([ -e "$t/m/ran" ] && echo ran || echo "not run")" "1 not run"
   : >"$t/m/pids"
   (cd "$t/m" && exec sh -c "$MEASURE" measure db sleep 6) 2>/dev/null &
   sg=$!
@@ -767,6 +789,9 @@ bench;main;<impl X for Y>::run;[unknown] 1'
   expect "profile flag with load" "$a $(grep -c '^usage:' "$t/pl.out")" "2 1"
   printf '12.34 10.00 1.50 204800\n' >"$t/ru.txt"
   expect "rusage" "$(rusage_json "$t/ru.txt")" '{"wall_s":12.34,"user_s":10,"sys_s":1.5,"max_rss_kib":204800}'
+  printf '1.23 1.00 0.12\n' >"$t/ru3.txt"
+  expect "rusage of a truncated line" "$(rusage_json "$t/ru3.txt" >/dev/null 2>&1 && echo yes || echo no)" no
+  expect "rusage of an empty file" "$(rusage_json /dev/null >/dev/null 2>&1 && echo yes || echo no)" no
   printf 'Command exited with non-zero status 1\n12.34 10.00 1.50 204800\n' >"$t/ru2.txt"
   expect "rusage after a status line" "$(rusage_json "$t/ru2.txt")" '{"wall_s":12.34,"user_s":10,"sys_s":1.5,"max_rss_kib":204800}'
   bu() { printf '%s' "$1" | jq -c "${JQ_LIB}bench_usage | [[.cpu_percent.median, .cpu_percent.min, .cpu_percent.max], [.max_rss_kib.median, .max_rss_kib.min, .max_rss_kib.max]] | map(map(if type == \"number\" then . + 0 else . end))"; }
@@ -1080,7 +1105,10 @@ read_rusage() {
 }
 
 # Takes the two cpu lines and the du lines of MEASURE: the largest size minus the first one.
-disk_growth() { x awk 'NR == 3 { b = m = $1 } NR > 3 && $1 > m { m = $1 } END { print m - b }' "$1"; }
+disk_growth() {
+  x awk 'NR > 2 && $1 !~ /^[0-9]+$/ { bad = 1 } NR == 3 { b = m = $1 } NR > 3 && $1 > m { m = $1 }
+    END { if (bad || NR < 3) exit 1; print m - b }' "$1"
+}
 
 # Converts the day, converts it again while it is converted, and removes the Parquet file for the next run.
 convert_one() {
