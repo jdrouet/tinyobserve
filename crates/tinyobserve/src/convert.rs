@@ -136,9 +136,7 @@ fn summary(days: Option<&[MetricDayFile]>) {
     if days.is_empty() {
         return;
     }
-    println!(
-        "Delete their SQLite files with tinyobserve stopped, or after checking that your dashboards show these days:"
-    );
+    println!("Once your dashboards show these days, delete their SQLite files with:");
     for day in days {
         let files: Vec<_> = day.files.iter().map(|file| quoted(file)).collect();
         println!("rm -- {}", files.join(" "));

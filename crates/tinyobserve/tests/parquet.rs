@@ -982,7 +982,7 @@ fn summary(dir: &Path, days: &[u64]) -> String {
         bytes.div_ceil(1_000_000)
     );
     if !days.is_empty() {
-        text += "Delete their SQLite files with tinyobserve stopped, or after checking that your dashboards show these days:\n";
+        text += "Once your dashboards show these days, delete their SQLite files with:\n";
         text += &removals;
     }
     text
