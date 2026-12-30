@@ -665,7 +665,7 @@ Install a release that has the `convert` command first (sections 8 and 10). An e
 
 Until you delete the SQLite files, both copies are on the disk. The command also writes temporary files, one day at a time, and removes them when the day is done. So the peak is the SQLite files, plus the Parquet files, plus the temporary files of the largest day.
 
-As an indication, on one generated day of 10.5 million metric points on an 8-core x86_64 host with an SSD, the SQLite files used 793 MB and the Parquet day file 64 MB. During the run, the data directory grew by at most 131 MB. So plan for free space of about a tenth of your SQLite metrics files, plus a tenth of the largest day. The command took a bit more than 3 minutes and about 120 MB of memory for that day. It converts one day after another, so 30 such days would keep tinyobserve stopped for about an hour and a half. A smaller host is slower.
+As an example, on one generated day of 10.5 million metric points with no Parquet data before, on an 8-core x86_64 host with an SSD, the SQLite files used 793 MB and the Parquet day file 64 MB. During the run, the data directory grew by at most 131 MB. So plan for free space of about a tenth of your SQLite metrics files, plus a tenth of the largest day. The ratio depends on your data. For days that the `parquet` engine already holds, add free space for a second copy of the Parquet files of the largest such day, because the day file is written again before the old files go. The command took a bit more than 3 minutes and about 120 MB of memory for that day. It converts one day after another, so 30 such days would keep tinyobserve stopped for about an hour and a half. A smaller host is slower.
 
 During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both before you convert many days.
 
@@ -711,7 +711,7 @@ Run these in the directory of `compose.yaml`.
    docker compose stop tinyobserve
    ```
 
-2. In `config.toml`, add `metrics = "parquet"` under `[storage]`.
+2. In `config.toml`, set `metrics = "parquet"` under `[storage]`, and add the line if your config does not have it.
 
 3. Convert, in a new container of the same service, which has the same config, data volume and user:
 
@@ -745,9 +745,9 @@ The first lines name the signals that are not converted. Then there is one line 
 | `2026-12-10: not converted: expected 100 rows and 99 were written` | The check of the number of points failed. The day is not marked as converted. | Keep the SQLite file, run the command again, and report the day if it fails again. |
 | `2026-12-10: not converted: <reason>` | The SQLite day could not be read. | Fix the cause that the line names, then run the command again. |
 
-A day that is not converted does not stop the others, and the command then ends with `error: metric days not converted: <n>` and exit status 1. A failure of the `parquet` store, such as a full disk, stops the run with `error: stopped at <day>: <reason>. Run the command again to convert the days left`. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT` or `SIGTERM`. In both cases, the finished days stay converted, and the next run continues with the days left.
+A day that is not converted does not stop the others, and the command then ends with `error: metric days not converted: <n>` and exit status 1. A failure of the `parquet` store, such as a full disk, stops the run with `error: stopped at <day>: <reason>. Run the command again to convert the days left`. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT. Run the command again to convert the days left`, with `SIGTERM` in place of `SIGINT` for `docker stop`. In both cases, the finished days stay converted, and the next run continues with the days left.
 
-The output ends with the number of converted days, the disk space their SQLite files use, and one `rm` line per day:
+The output ends with the number of days converted by this run and by earlier ones, the disk space their SQLite files use, and one `rm` line for each of these days:
 
 ```
 metric days converted: 2, their SQLite files use 1400 MB
@@ -758,7 +758,7 @@ rm -- /var/lib/tinyobserve/metrics/2026-12-11.sqlite
 
 ##### Delete the SQLite files
 
-The command deletes nothing. Once your dashboards show the converted days, run the `rm` lines that it printed. Run the command again to print them again, with tinyobserve stopped.
+The command deletes nothing. Once your dashboards show the converted days, run the `rm` lines that it printed. Run the command again to print them again, with tinyobserve stopped. The lines are good only as long as tinyobserve has not run with `storage.metrics = "sqlite"` since the run that printed them. If it has, stop tinyobserve, set `metrics = "parquet"`, run `convert` again and use only the lines of that run.
 
 With systemd, open a shell as the service user, paste the lines, and leave the shell:
 
@@ -772,7 +772,7 @@ With the container, whose image has no shell, mount the data volume in another i
 docker run --rm -it --user 10001:10001 -v tinyobserve_data:/var/lib/tinyobserve busybox sh
 ```
 
-Do not delete the file of a day that was not converted.
+Keep the SQLite files of a day reported as not converted, even if your dashboards show part of it.
 
 ##### Limits
 
