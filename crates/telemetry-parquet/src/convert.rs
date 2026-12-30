@@ -35,12 +35,12 @@ pub enum ConvertError<E: std::error::Error + 'static> {
 impl<K: Kind> ParquetStore<K> {
     /// Stores the day of index `day`, which `batches` yields in full with its `rows` rows,
     /// unless it was converted before. The caller appends nothing meanwhile.
-    pub(crate) fn convert<E: std::error::Error + 'static>(
+    pub(crate) fn convert<B, E: std::error::Error + 'static>(
         &self,
         day: u64,
         rows: u64,
-        batches: impl IntoIterator<Item = Result<K::Batch, E>>,
-        record: impl Fn(&K::Buffer, &K::Batch) -> K::Record,
+        batches: impl IntoIterator<Item = Result<B, E>>,
+        mut record: impl FnMut(&K::Buffer, B) -> K::Record,
     ) -> Result<Conversion, ConvertError<E>> {
         let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         let name = day_name(day);
@@ -77,7 +77,7 @@ impl<K: Kind> ParquetStore<K> {
             for batch in batches.into_iter().map(Some).chain([None]) {
                 let last = batch.is_none();
                 if let Some(batch) = batch {
-                    let record = record(&buffer, &batch.map_err(ConvertError::Source)?);
+                    let record = record(&buffer, batch.map_err(ConvertError::Source)?);
                     bytes += K::buffer(&mut K::State::default(), &mut buffer, record);
                 }
                 if bytes >= flush_bytes || last && !K::is_empty(&buffer) {

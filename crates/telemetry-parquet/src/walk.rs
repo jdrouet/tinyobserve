@@ -5,10 +5,9 @@ use std::fs::File;
 
 use parquet::data_type::Int64Type;
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use parquet::file::statistics::Statistics;
 use tinyobserve_telemetry::Cursor;
 
-use crate::rows::{CHUNK_ROWS, Rows, SEQUENCE, TIME, required};
+use crate::rows::{CHUNK_ROWS, Rows, SEQUENCE, TIME, range, required};
 use crate::{Check, Error, NANOS_PER_DAY};
 
 /// `(time, sequence)`.
@@ -275,28 +274,20 @@ fn next_group<R: Rows>(source: &mut Lazy<R::Row>, start: u64) -> Result<(), Erro
     while source.groups > 0 {
         source.groups -= 1;
         let group = reader.metadata().row_group(source.groups);
-        let range = |column| match group.column(column).statistics() {
-            Some(Statistics::Int64(values)) => values.min_opt().zip(values.max_opt()),
-            _ => None,
-        };
-        let (Some((&min, &max)), Some((&first, _))) = (range(TIME), range(SEQUENCE)) else {
-            return Err(Error::Corrupt(R::SIGNAL, "time or sequence statistics"));
-        };
+        let (min, max) = range(R::SIGNAL, group, TIME)?;
+        let (first, _) = range(R::SIGNAL, group, SEQUENCE)?;
         // Rows of one time are in sequence order, and a page can end among many of them.
-        let oldest = (
-            min.cast_unsigned(),
-            if min == max { first.cast_unsigned() } else { 0 },
-        );
+        let oldest = (min, if min == max { first } else { 0 });
         if oldest > bound {
             continue;
         }
-        if max.cast_unsigned() < start {
+        if max < start {
             break;
         }
         let rows = usize::try_from(group.num_rows())
             .map_err(|_| Error::Corrupt(R::SIGNAL, "row number"))?;
         source.group = Some((source.groups, rows));
-        source.bound = Some(bound.min((max.cast_unsigned(), u64::MAX)));
+        source.bound = Some(bound.min((max, u64::MAX)));
         return Ok(());
     }
     source.bound = None;

@@ -1,21 +1,47 @@
-//! `tinyobserve convert`: puts the stored metrics days in the Parquet engine.
+//! `tinyobserve convert`: puts the stored metrics and logs days in the Parquet engine.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tinyobserve_telemetry::{Signal, day_name};
-use tinyobserve_telemetry_parquet::{Conversion, ConvertError, ParquetMetricStore};
-use tinyobserve_telemetry_sqlite::{MetricDay, MetricDayFile, metric_day_file, metric_day_files};
+use tinyobserve_telemetry_parquet::{
+    Conversion, ConvertError, ParquetLogStore, ParquetMetricStore,
+};
+use tinyobserve_telemetry_sqlite::{
+    DayFile, Error as SqliteError, LogDay, MetricDay, SqliteDay, day_file, day_files,
+};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::Config;
 use crate::store;
 
-/// The days the Parquet store holds, or `None` for a run that has no summary. Every line of a
-/// run is printed under this lock, so that none follows the summary of a signal.
-type Finished = Mutex<Option<Vec<MetricDayFile>>>;
+/// How the output names a signal.
+struct Names {
+    signal: Signal,
+    /// Ahead of what a line says of a day.
+    prefix: &'static str,
+    rows: &'static str,
+    shown: &'static str,
+}
 
-fn locked(finished: &Finished) -> MutexGuard<'_, Option<Vec<MetricDayFile>>> {
+const METRICS: Names = Names {
+    signal: Signal::Metrics,
+    prefix: "",
+    rows: "metric points",
+    shown: "your dashboards show",
+};
+const LOGS: Names = Names {
+    signal: Signal::Logs,
+    prefix: "logs ",
+    rows: "log records",
+    shown: "your log searches show",
+};
+
+/// The days the Parquet store holds, by signal in the order of the run. Every line of a run is
+/// printed under this lock, so that none follows the summary of a signal.
+type Finished = Mutex<Vec<(&'static Names, Vec<DayFile>)>>;
+
+fn locked(finished: &Finished) -> MutexGuard<'_, Vec<(&'static Names, Vec<DayFile>)>> {
     finished.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -32,7 +58,7 @@ pub fn run(path: &Path) -> anyhow::Result<()> {
         let work = tokio::task::spawn_blocking(move || convert(&path, &days));
         tokio::select! {
             result = work => {
-                summary(locked(&finished).as_deref());
+                summary(&locked(&finished));
                 result?
             }
             _ = terminate.recv() => stop("SIGTERM", &finished),
@@ -43,8 +69,8 @@ pub fn run(path: &Path) -> anyhow::Result<()> {
 
 /// Exits at once, with the lock held so that the summary stays last.
 fn stop(by: &str, finished: &Finished) -> ! {
-    let days = locked(finished);
-    summary(days.as_deref());
+    let finished = locked(finished);
+    summary(&finished);
     eprintln!("error: stopped by {by}. Run the command again to convert the days left");
     std::process::exit(1)
 }
@@ -53,92 +79,134 @@ fn convert(path: &Path, finished: &Finished) -> anyhow::Result<()> {
     let storage = Config::load(path)?.storage;
     store::lock(&storage.data_dir)?;
     {
-        let mut printing = locked(finished);
+        let _printing = locked(finished);
         for (signal, engine) in [
             (Signal::Logs, &storage.logs),
             (Signal::Traces, &storage.traces),
+            (Signal::Metrics, &storage.metrics),
         ] {
             let name = signal.as_str();
-            if engine == "parquet" {
-                println!("{name}: not converted, this version converts only metrics");
-            } else {
+            if engine != "parquet" {
                 println!("{name}: not converted, storage.{name} is \"{engine}\"");
+            } else if signal == Signal::Traces {
+                println!("{name}: not converted, this version converts only metrics and logs");
             }
         }
-        if storage.metrics != "parquet" {
-            println!(
-                "metrics: not converted, storage.metrics is \"{}\"",
-                storage.metrics
-            );
-            return Ok(());
-        }
-        *printing = Some(Vec::new());
+    }
+    let (metrics, logs) = (storage.metrics == "parquet", storage.logs == "parquet");
+    if !metrics && !logs {
+        return Ok(());
     }
     // The printed commands must delete the same files from any directory.
     let root = std::path::absolute(&storage.data_dir)
         .map_err(|err| store::unusable(&storage.data_dir, &err))?;
-    convert_days(&root, finished)
+    let mut failed = Vec::new();
+    // Metrics first: dashboards and Monitors need them most.
+    if metrics {
+        failed.extend(convert_days(
+            &METRICS,
+            &root,
+            finished,
+            ParquetMetricStore::open,
+            |parquet, day| {
+                let (rows, sqlite) = counted(MetricDay::open(&root, day))?;
+                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+            },
+        )?);
+    }
+    if logs {
+        failed.extend(convert_days(
+            &LOGS,
+            &root,
+            finished,
+            ParquetLogStore::open,
+            |parquet, day| {
+                let (rows, sqlite) = counted(LogDay::open(&root, day))?;
+                Ok((rows, parquet.convert_day(day, rows, sqlite)?))
+            },
+        )?);
+    }
+    anyhow::ensure!(failed.is_empty(), "{}", failed.join(", "));
+    Ok(())
 }
 
-fn convert_days(root: &Path, finished: &Finished) -> anyhow::Result<()> {
-    let days = metric_day_files(root).map_err(|err| store::unusable(root, &err))?;
+/// A day with its number of rows.
+fn counted<T>(
+    day: Result<SqliteDay<T>, SqliteError>,
+) -> Result<(u64, SqliteDay<T>), ConvertError<SqliteError>> {
+    day.and_then(|sqlite| Ok((sqlite.rows()?, sqlite)))
+        .map_err(ConvertError::Source)
+}
+
+/// Says what was not converted, if anything.
+fn convert_days<S, E: std::fmt::Display>(
+    names: &'static Names,
+    root: &Path,
+    finished: &Finished,
+    open: impl FnOnce(&Path) -> Result<S, E>,
+    convert: impl Fn(&S, u64) -> Result<(u64, Conversion), ConvertError<SqliteError>>,
+) -> anyhow::Result<Option<String>> {
+    locked(finished).push((names, Vec::new()));
+    let days = day_files(root, names.signal).map_err(|err| store::unusable(root, &err))?;
     if days.is_empty() {
         let _printing = locked(finished);
-        println!("metrics: no SQLite days to convert");
-        return Ok(());
+        println!("{}: no SQLite days to convert", names.signal.as_str());
+        return Ok(None);
     }
-    let parquet = ParquetMetricStore::open(root).map_err(|err| store::unusable(root, &err))?;
+    let parquet = open(root).map_err(|err| store::unusable(root, &err))?;
+    let prefix = names.prefix;
     let mut failed = 0;
     for file in days {
         let day = file.day;
         let name = day_name(day);
-        let converted = MetricDay::open(root, day)
-            .and_then(|sqlite| Ok((sqlite.rows()?, sqlite)))
-            .map_err(ConvertError::Source)
-            .and_then(|(rows, sqlite)| Ok((rows, parquet.convert_day(day, rows, sqlite)?)));
-        match converted {
+        match convert(&parquet, day) {
             Ok((rows, conversion)) => {
                 // Listed again: reading a day can add a file to it.
-                let listed = metric_day_file(root, day).unwrap_or(file);
+                let listed = day_file(root, names.signal, day).unwrap_or(file);
                 let mut finished = locked(finished);
                 match conversion {
-                    Conversion::Converted => println!("{name}: {rows} metric points converted"),
-                    Conversion::AlreadyConverted => println!("{name}: already converted"),
+                    Conversion::Converted => println!("{name}: {rows} {} converted", names.rows),
+                    Conversion::AlreadyConverted => println!("{name}: {prefix}already converted"),
                 }
-                finished.get_or_insert_default().push(listed);
+                if let Some((_, days)) = finished.last_mut() {
+                    days.push(listed);
+                }
             }
             // The next day would meet the same failure.
             Err(ConvertError::Store(err)) => anyhow::bail!(
-                "stopped at {name}: {err}. Run the command again to convert the days left"
+                "stopped at {prefix}{name}: {err}. Run the command again to convert the days left"
             ),
             Err(err) => {
                 let _printing = locked(finished);
-                eprintln!("{name}: not converted: {err}");
+                eprintln!("{name}: {prefix}not converted: {err}");
                 failed += 1;
             }
         }
     }
-    anyhow::ensure!(failed == 0, "metric days not converted: {failed}");
-    Ok(())
+    let noun = store::noun(names.signal);
+    Ok((failed > 0).then(|| format!("{noun} days not converted: {failed}")))
 }
 
-fn summary(days: Option<&[MetricDayFile]>) {
-    let Some(days) = days else {
-        return;
-    };
-    let bytes: u64 = days.iter().map(|day| day.bytes).sum();
-    println!(
-        "metric days converted: {}, their SQLite files use {} MB",
-        days.len(),
-        bytes.div_ceil(1_000_000)
-    );
-    if days.is_empty() {
-        return;
-    }
-    println!("Once your dashboards show these days, delete their SQLite files with:");
-    for day in days {
-        let files: Vec<_> = day.files.iter().map(|file| quoted(file)).collect();
-        println!("rm -- {}", files.join(" "));
+fn summary(finished: &[(&Names, Vec<DayFile>)]) {
+    for (names, days) in finished {
+        let bytes: u64 = days.iter().map(|day| day.bytes).sum();
+        println!(
+            "{} days converted: {}, their SQLite files use {} MB",
+            store::noun(names.signal),
+            days.len(),
+            bytes.div_ceil(1_000_000)
+        );
+        if days.is_empty() {
+            continue;
+        }
+        println!(
+            "Once {} these days, delete their SQLite files with:",
+            names.shown
+        );
+        for day in days {
+            let files: Vec<_> = day.files.iter().map(|file| quoted(file)).collect();
+            println!("rm -- {}", files.join(" "));
+        }
     }
 }
 

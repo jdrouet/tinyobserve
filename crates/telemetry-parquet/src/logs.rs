@@ -20,7 +20,10 @@ use tinyobserve_telemetry::{
 use crate::footer::Merged;
 use crate::kind::{Inner, Kind};
 use crate::store::ParquetHandle;
-use crate::{Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer, query_error, rows};
+use crate::{
+    Conversion, ConvertError, Error, FNV_OFFSET, NANOS_PER_DAY, ParquetStore, fnv, footer,
+    query_error, rows,
+};
 use codec::{Buffered, Encoder, Receipts, Record};
 use segment::LogWriter;
 
@@ -317,6 +320,35 @@ impl ParquetStore<Logs> {
     /// without a time takes `received_unix_nano`.
     pub fn append(&self, records: Vec<LogRecord>, received_unix_nano: u64) -> Result<(), Error> {
         self.append_batch((records, received_unix_nano))
+    }
+
+    /// Stores the day of index `day` from another store, which holds `rows` records and yields
+    /// all of them in `batches`, in the order equal times keep. They are numbered after those the
+    /// day holds. A day is stored once. The caller appends nothing meanwhile.
+    pub fn convert_day<E: std::error::Error + 'static>(
+        &self,
+        day: u64,
+        rows: u64,
+        batches: impl IntoIterator<Item = Result<Vec<LogRecord>, E>>,
+    ) -> Result<Conversion, ConvertError<E>> {
+        let name = day_name(day);
+        let mut last = self.write(|inner| {
+            let day = inner.days.get(&name);
+            Ok(day.map_or(0, |day| day.state.last_sequence))
+        })?;
+        self.convert(day, rows, batches, |_, records: Vec<LogRecord>| {
+            let mut encoder = Encoder::default();
+            let rows: Vec<_> = records.into_iter().map(|r| encoder.row(r).0).collect();
+            let first_sequence = last + 1;
+            last += rows.len() as u64;
+            // No Batch key, as a page is not a Batch, and no receipts.
+            Record {
+                first_sequence,
+                resources: encoder.into_resources(),
+                rows,
+                ..Record::default()
+            }
+        })
     }
 
     /// `LogStore::scan` on the calling thread. The port is on the handle.

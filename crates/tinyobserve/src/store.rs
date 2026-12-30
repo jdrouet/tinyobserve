@@ -42,7 +42,7 @@ struct Parquet {
 
 /// The word for one item of a signal.
 #[cfg(feature = "parquet")]
-fn noun(signal: Signal) -> &'static str {
+pub fn noun(signal: Signal) -> &'static str {
     match signal {
         Signal::Logs => "log",
         Signal::Metrics => "metric",

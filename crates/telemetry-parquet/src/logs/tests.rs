@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
@@ -6,7 +8,7 @@ use std::time::Duration;
 use tinyobserve_telemetry::{AnyValue, KeyValue, Severity};
 
 use super::*;
-use crate::rows::{CHUNK_ROWS, LARGEST_READ};
+use crate::rows::{CHUNK_ROWS, LARGEST_READ, MOST_OPEN, Rows};
 use crate::tests::{TempDir, fail_syncs, temp_dir, wait};
 
 const DAY: u64 = NANOS_PER_DAY;
@@ -486,6 +488,68 @@ fn a_merge_reads_its_inputs_a_chunk_at_a_time() {
 }
 
 #[test]
+fn a_merge_opens_only_the_files_whose_rows_are_next() {
+    let large = |time| log(time, &format!("{time} {}", "x".repeat(16 << 10)));
+    // The times of five segments that follow each other, then of three that overlap.
+    let disjoint: Vec<Vec<u64>> = (0..5).map(|n| (3 * n + 1..=3 * n + 3).collect()).collect();
+    let overlapping: Vec<Vec<u64>> = (1..=3).map(|n| vec![n, n + 3, n + 6]).collect();
+    for (name, segments, open_at_once) in
+        [("disjoint", disjoint, 1), ("overlapping", overlapping, 3)]
+    {
+        let dir = temp_dir(&format!("logs_merge_{name}"));
+        let store = open(&dir);
+        for times in &segments {
+            store
+                .append(times.iter().copied().map(large).collect(), 1)
+                .unwrap();
+            store.flush().unwrap();
+        }
+        MOST_OPEN.set(0);
+        store.compact().unwrap();
+        assert_eq!(MOST_OPEN.get(), open_at_once, "{name}");
+        let times: Vec<u64> = all(&store).iter().map(|row| row.0).collect();
+        let expected: Vec<u64> = (1..=segments.concat().len() as u64).rev().collect();
+        assert_eq!(times, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_merge_keeps_the_order_of_files_with_several_row_groups() {
+    let dir = temp_dir("logs_merge_row_groups");
+    let store = open(&dir);
+    store.inner.lock().unwrap().group_rows = 2;
+    for times in [&[1, 2, 10, 11][..], &[5, 6]] {
+        let batch = times.iter().map(|&time| log(time, "x")).collect();
+        store.append(batch, 1).unwrap();
+        store.flush().unwrap();
+    }
+    store.compact().unwrap();
+    let times: Vec<u64> = all(&store).iter().map(|row| row.0).collect();
+    assert_eq!(times, [11, 10, 6, 5, 2, 1]);
+}
+
+#[test]
+fn a_merge_keeps_the_order_of_times_on_both_sides_of_the_signed_limit() {
+    let dir = temp_dir("logs_merge_signed_limit");
+    let store = open(&dir);
+    let limit = i64::MAX.cast_unsigned();
+    let crossing = vec![log(limit - 1, "a"), log(limit + 1, "c")];
+    for batch in [crossing, vec![log(limit, "b")]] {
+        store.append(batch, 1).unwrap();
+        store.flush().unwrap();
+    }
+    let name = day_name(limit / DAY);
+    let paths = [0, 1].map(|n| dir.0.join(format!("logs/{name}.{n}.seg.parquet")));
+    let mut merged = Vec::new();
+    rows::merge::<read::Filter>(paths.iter().map(std::path::PathBuf::as_path), |row| {
+        merged.push(read::Filter::position(&row));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(merged, [(limit - 1, 1), (limit, 3), (limit + 1, 2)]);
+}
+
+#[test]
 fn a_failed_sync_in_a_flush_or_a_merge_loses_no_record() {
     let mut cuts = 0;
     loop {
@@ -695,4 +759,309 @@ fn receipts_expire_in_any_order_of_the_files() {
         }
         assert_eq!(state.receipts.len(), 1);
     }
+}
+
+fn convert(
+    store: &ParquetLogStore,
+    batches: &[Vec<LogRecord>],
+) -> Result<Conversion, ConvertError<Infallible>> {
+    let rows = batches.concat().len() as u64;
+    store.convert_day(0, rows, batches.iter().cloned().map(Ok))
+}
+
+/// Records of the other store, at the times of some of `mixed` and of one another.
+fn exported() -> Vec<Vec<LogRecord>> {
+    vec![
+        vec![log(1, "s1"), log(5, "s2"), log(5, "s3")],
+        vec![log(5, "s4"), log(7, "s5")],
+    ]
+}
+
+/// A day file, a segment and a live WAL with a record without a time.
+fn mixed(dir: &TempDir) -> ParquetLogStore {
+    let store = open(dir);
+    store.append(vec![log(1, "p1"), log(5, "p2")], 1).unwrap();
+    store.compact().unwrap();
+    store.append(vec![log(5, "p3"), log(5, "p4")], 1).unwrap();
+    store.flush().unwrap();
+    store.append(vec![log(0, "u")], 9).unwrap();
+    store
+}
+
+/// `mixed` with `exported` converted into it.
+fn expected_mix() -> Vec<(u64, u64, String)> {
+    [
+        (9, 5, "u"),
+        (7, 10, "s5"),
+        (5, 9, "s4"),
+        (5, 8, "s3"),
+        (5, 7, "s2"),
+        (5, 4, "p4"),
+        (5, 3, "p3"),
+        (5, 2, "p2"),
+        (1, 6, "s1"),
+        (1, 1, "p1"),
+    ]
+    .map(|(time, sequence, body)| (time, sequence, body.to_string()))
+    .into()
+}
+
+/// The files of the logs, by name, with their bytes.
+fn contents(dir: &TempDir) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir.0.join("logs"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            (name, fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn names(dir: &TempDir) -> Vec<String> {
+    contents(dir).into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn a_converted_day_is_numbered_after_the_records_it_holds() {
+    let dir = temp_dir("logs_convert_numbers");
+    let store = mixed(&dir);
+    store.inner.lock().unwrap().flush_bytes = 1;
+    MOST_OPEN.set(0);
+    assert_eq!(convert(&store, &exported()).unwrap(), Conversion::Converted);
+    // One temporary segment, and the day file, segment or flush that overlaps it.
+    let open_at_once = MOST_OPEN.get();
+    for limit in [1, 2, 3, 1000] {
+        let found = paged(&store, &everything(), limit, |_| {});
+        assert_eq!(found, expected_mix(), "{limit}");
+    }
+    assert_eq!(open_at_once, 2);
+    drop(store);
+    assert_eq!(all(&open(&dir)), expected_mix());
+}
+
+#[test]
+fn records_appended_after_a_conversion_come_after_it() {
+    let dir = temp_dir("logs_convert_append");
+    let store = mixed(&dir);
+    convert(&store, &exported()).unwrap();
+    let sequence = |store: &ParquetLogStore, wanted: &str| {
+        let found = all(store).into_iter().find(|row| row.2 == wanted);
+        found.unwrap().1
+    };
+    store.append(vec![log(5, "later")], 10).unwrap();
+    assert_eq!(sequence(&store, "later"), 11);
+    drop(store);
+    let store = open(&dir);
+    store.append(vec![log(5, "latest")], 11).unwrap();
+    assert_eq!(sequence(&store, "latest"), 12);
+}
+
+#[test]
+fn the_receipts_of_the_live_part_survive_a_conversion() {
+    let dir = temp_dir("logs_convert_receipts");
+    let store = mixed(&dir);
+    convert(&store, &exported()).unwrap();
+    let retry = |store: &ParquetLogStore, after: u64| {
+        let received = 9 + after * SECOND;
+        store.append(vec![log(0, "u")], received).unwrap();
+        bodies(store).iter().filter(|body| *body == "u").count()
+    };
+    assert_eq!(retry(&store, 30), 1);
+    drop(store);
+    assert_eq!(retry(&open(&dir), 40), 1, "reopened");
+}
+
+#[test]
+fn converted_records_have_no_batch_key() {
+    let dir = temp_dir("logs_convert_no_key");
+    let store = open(&dir);
+    let batch = vec![log(1, "a"), log(2, "b")];
+    convert(&store, std::slice::from_ref(&batch)).unwrap();
+    store.append(batch, 1).unwrap();
+    assert_eq!(bodies(&store), ["b", "b", "a", "a"]);
+    drop(store);
+    assert_eq!(bodies(&open(&dir)), ["b", "b", "a", "a"], "reopened");
+}
+
+#[test]
+fn a_log_conversion_that_fails_at_any_step_can_be_run_again() {
+    let batches = [vec![log(1, "s1")], vec![log(5, "s2")], vec![log(7, "s3")]];
+    let sorted = |store: &ParquetLogStore| {
+        let mut bodies = bodies(store);
+        bodies.sort();
+        bodies
+    };
+    // Three temporary segments, the merged file and its directory. A day with a live WAL also
+    // syncs the segment of its flush and the directory.
+    for (is_mixed, steps) in [(false, 5), (true, 7)] {
+        let live: &[&str] = if is_mixed {
+            &["p1", "p2", "p3", "p4", "u"]
+        } else {
+            &[]
+        };
+        let mut every = [live, &["s1", "s2", "s3"]].concat();
+        every.sort_unstable();
+        for after in 0.. {
+            let dir = temp_dir(&format!("logs_convert_fault_{is_mixed}_{after}"));
+            let store = if is_mixed { mixed(&dir) } else { open(&dir) };
+            store.inner.lock().unwrap().flush_bytes = 1;
+            fail_syncs(&store, after, 1);
+            let result = convert(&store, &batches);
+            if result.is_ok() {
+                assert_eq!(after, steps, "mixed: {is_mixed}");
+                break;
+            }
+            assert!(
+                matches!(result, Err(ConvertError::Store(Error::Io(_)))),
+                "{result:?}"
+            );
+            let left = names(&dir);
+            assert!(
+                !left.iter().any(|name| name.contains(".tmp")),
+                "step {after} left {left:?}"
+            );
+            drop(store);
+            let store = open(&dir);
+            // Only the last step, the directory sync, comes after the rename.
+            let committed = after == steps - 1;
+            let stored = if committed { &every[..] } else { live };
+            assert_eq!(sorted(&store), stored, "mixed: {is_mixed}, step {after}");
+            let again = if committed {
+                Conversion::AlreadyConverted
+            } else {
+                Conversion::Converted
+            };
+            assert_eq!(convert(&store, &batches).unwrap(), again);
+            assert_eq!(sorted(&store), every, "mixed: {is_mixed}, step {after}");
+            let numbers: BTreeSet<u64> = all(&store).iter().map(|row| row.1).collect();
+            assert_eq!(numbers.len(), every.len(), "step {after}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_record_leaves_the_day_as_it_was() {
+    let dir = temp_dir("logs_convert_missing");
+    let store = mixed(&dir);
+    let before = contents(&dir);
+    let batches = [vec![log(1, "s1")], vec![log(5, "s2")]];
+    let result = store.convert_day(0, 3, batches.iter().cloned().map(Ok::<_, Infallible>));
+    assert!(
+        matches!(
+            result,
+            Err(ConvertError::Mismatch {
+                rows: 3,
+                written: 2
+            })
+        ),
+        "{result:?}"
+    );
+    assert!(contents(&dir) == before, "a file changed or stayed");
+    store.append(vec![log(9, "later")], 10).unwrap();
+    assert_eq!(all(&store)[0], (9, 6, "later".into()));
+    assert_eq!(convert(&store, &batches).unwrap(), Conversion::Converted);
+}
+
+#[test]
+fn a_converted_log_day_is_not_converted_again() {
+    let dir = temp_dir("logs_convert_again");
+    let records: Vec<LogRecord> = (0..20_000).map(|n| log(n + 1, &n.to_string())).collect();
+    let again = |store: &ParquetLogStore, stage: &str| {
+        let unread = std::iter::from_fn(|| -> Option<Result<Vec<LogRecord>, Infallible>> {
+            panic!("the source was read")
+        });
+        let result = store.convert_day(0, 20_000, unread).unwrap();
+        assert_eq!(result, Conversion::AlreadyConverted, "{stage}");
+    };
+    let store = open(&dir);
+    assert_eq!(convert(&store, &[records]).unwrap(), Conversion::Converted);
+    again(&store, "at once");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "reopened");
+
+    for time in [1, 2] {
+        store.append(vec![log(time + 20_000, "live")], 1).unwrap();
+        store.flush().unwrap();
+    }
+    let rows = all(&store);
+    assert_eq!(rows.len(), 20_002);
+    let day_file = fs::read(dir.0.join("logs/1970-01-01.parquet")).unwrap();
+    assert_eq!(store.merge_segments(2).unwrap(), 1);
+    let left = fs::read(dir.0.join("logs/1970-01-01.parquet")).unwrap();
+    assert!(left == day_file, "the day file was written again");
+    again(&store, "partly merged");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "partly merged and reopened");
+    store.compact().unwrap();
+    assert_eq!(names(&dir), ["1970-01-01.parquet", "lock"]);
+    again(&store, "compacted");
+    drop(store);
+    let store = open(&dir);
+    again(&store, "compacted and reopened");
+    assert_eq!(all(&store), rows);
+
+    let result = store.convert_day(0, 20_001, std::iter::empty::<Result<_, Infallible>>());
+    assert!(
+        matches!(
+            result,
+            Err(ConvertError::Changed {
+                found: 20_001,
+                recorded: 20_000
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn every_field_of_a_converted_record_survives() {
+    let bodies = [
+        Some(AnyValue::String("text".into())),
+        Some(AnyValue::String(String::new())),
+        Some(AnyValue::Bool(true)),
+        Some(AnyValue::Int(-5)),
+        Some(AnyValue::Double(1.5)),
+        Some(AnyValue::Bytes(vec![0, 255])),
+        Some(AnyValue::Array(vec![AnyValue::Int(1), AnyValue::Empty])),
+        Some(AnyValue::KeyValueList(vec![kv("k", "v")])),
+        Some(AnyValue::Empty),
+        None,
+    ];
+    let mut records: Vec<LogRecord> = bodies
+        .into_iter()
+        .zip(1..)
+        .map(|(body, time)| LogRecord {
+            observed_time_unix_nano: time + 100,
+            attributes: vec![kv("path", "/")],
+            body,
+            ..log(time, "")
+        })
+        .collect();
+    records.push(LogRecord {
+        time_unix_nano: 11,
+        observed_time_unix_nano: 0,
+        severity_number: 0,
+        severity_text: String::new(),
+        body: None,
+        attributes: vec![],
+        resource_attributes: vec![].into(),
+        scope_name: "".into(),
+        scope_version: "".into(),
+        trace_id: vec![],
+        span_id: vec![],
+        flags: 0,
+    });
+    let dir = temp_dir("logs_convert_fields");
+    let store = open(&dir);
+    convert(&store, std::slice::from_ref(&records)).unwrap();
+    records.reverse();
+    assert_eq!(
+        store.scan(&everything(), 100, None).unwrap().records,
+        records
+    );
 }
