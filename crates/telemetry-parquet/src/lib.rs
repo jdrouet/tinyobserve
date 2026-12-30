@@ -1,6 +1,6 @@
 //! Storage in Parquet files, one set per UTC day in a folder per signal: `D.N.wal` logs
 //! appends, `D.N.seg.parquet` holds flushed WAL `N`, `D.parquet` is a compacted day holding the
-//! segments numbered up to its `through`.
+//! segments numbered up to its `through`. A merged segment holds those from its `from`.
 
 mod compact;
 mod footer;
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use tinyobserve_telemetry::{QueryError, Signal, StoredDay, day_name};
 
+use footer::Merged;
 use kind::{Day, Inner, Kind};
 
 pub use logs::{ParquetLogHandle, ParquetLogStore};
@@ -191,6 +192,8 @@ impl<K: Kind> ParquetStore<K> {
         let mut days: BTreeMap<String, Day<K>> = BTreeMap::new();
         let mut wals = Vec::new();
         let mut segments = Vec::new();
+        // The segments that a merged one replaces, without its own number.
+        let mut replaced: Vec<(String, Range<u64>)> = Vec::new();
         for entry in fs::read_dir(&dir)? {
             let path = entry?.path();
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -206,12 +209,20 @@ impl<K: Kind> ParquetStore<K> {
             }
             if let Some((day, segment)) = parquet_file(name) {
                 let state = days.entry(day.to_string()).or_default();
-                let through = K::load(&mut state.state, &path).inspect_err(unreadable(&path))?;
-                // It says which segments to delete, so a day file has one and a segment none.
-                if segment.is_some() == through.is_some() {
-                    return Err(Error::Corrupt(K::SIGNAL, "footer metadata"))
-                        .inspect_err(unreadable(&path));
-                }
+                let merged = K::load(&mut state.state, &path).inspect_err(unreadable(&path))?;
+                // It says which segments to delete.
+                let through = match (segment, merged) {
+                    (None, Some(Merged::Through(through))) => Some(through),
+                    (Some(_), None) => None,
+                    (Some(n), Some(Merged::From(from))) => {
+                        replaced.push((day.to_string(), from..n));
+                        None
+                    }
+                    _ => {
+                        return Err(Error::Corrupt(K::SIGNAL, "footer metadata"))
+                            .inspect_err(unreadable(&path));
+                    }
+                };
                 state.through = state.through.max(through);
                 if let Some(n) = segment.or(through) {
                     state.next = state.next.max(n + 1);
@@ -229,19 +240,22 @@ impl<K: Kind> ParquetStore<K> {
         }
         // A file must be durably named before the files it replaces are deleted.
         sync_dir(&dir)?;
-        let in_day_file = |days: &BTreeMap<String, Day<K>>, name: &str, n: u64| {
+        let merged = |days: &BTreeMap<String, Day<K>>, name: &str, n: u64| {
             days.get(name).is_some_and(|state| Some(n) <= state.through)
+                || replaced
+                    .iter()
+                    .any(|(day, of)| day == name && of.contains(&n))
         };
         let mut flushed = HashSet::new();
         for (day, n, path) in segments {
-            if in_day_file(&days, &day, n) {
+            if merged(&days, &day, n) {
                 fs::remove_file(path)?;
             } else {
                 flushed.insert((day, n));
             }
         }
         for (day, n, path) in wals {
-            if in_day_file(&days, &day, n) || flushed.contains(&(day.clone(), n)) {
+            if merged(&days, &day, n) || flushed.contains(&(day.clone(), n)) {
                 fs::remove_file(&path)?;
                 continue;
             }
@@ -315,7 +329,7 @@ impl<K: Kind> ParquetStore<K> {
     fn compact_days(&self, before: &str) -> Result<(), Error> {
         let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
         self.write(|inner| inner.flush_days(before))?;
-        self.merge_days(1, before)?;
+        self.merge_days(None, before)?;
         Ok(())
     }
 
@@ -330,11 +344,12 @@ impl<K: Kind> ParquetStore<K> {
         })
     }
 
-    /// Merges, without flushing, each day that has at least `at_least` segments, and at least
-    /// one, into its `D.parquet`. Returns the number of merges. Other calls go on meanwhile.
+    /// Merges, without flushing, the newest files of each day once they hold `at_least`
+    /// segments, leaving out those much larger. Returns the number of merges. Other calls go on
+    /// meanwhile.
     pub fn merge_segments(&self, at_least: usize) -> Result<usize, Error> {
         let _merging = self.merging.lock().map_err(|_| Error::Refused(K::SIGNAL))?;
-        self.merge_days(at_least.max(1), ALL_DAYS)
+        self.merge_days(Some(at_least.max(1)), ALL_DAYS)
     }
 
     fn write<T>(&self, run: impl FnOnce(&mut Inner<K>) -> Result<T, Error>) -> Result<T, Error> {
@@ -370,8 +385,11 @@ impl<K: Kind> Inner<K> {
             if let Some((day, segment)) = parsed
                 && (first..=last).contains(&day)
             {
-                let through = self.days.get(day).and_then(|state| state.through);
-                if segment.is_none_or(|n| Some(n) > through) {
+                let state = self.days.get(day);
+                let merged = |n| {
+                    state.is_some_and(|day| Some(n) <= day.through || day.replaced.contains(&n))
+                };
+                if !segment.is_some_and(merged) {
                     files.push((day.to_string(), segment, path));
                 }
             }

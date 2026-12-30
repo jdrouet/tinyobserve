@@ -1,5 +1,5 @@
 //! The footer every segment and day file has: blobs located by `offset:length` entries, the
-//! Batch keys among them, and the `through` of a compacted day.
+//! Batch keys among them, and what a merged file replaces.
 
 use std::fs::File;
 
@@ -15,8 +15,19 @@ use crate::Error;
 pub(crate) const BATCH_KEYS_KEY: &str = "tinyobserve.keys";
 /// The highest sequence number a file knows of.
 pub(crate) const SEQUENCE_KEY: &str = "tinyobserve.seq";
-/// The highest segment number a compacted day holds.
+/// The highest segment number a day file holds.
 const THROUGH_KEY: &str = "tinyobserve.through";
+/// The lowest segment number a merged segment holds. The highest is its own.
+const FROM_KEY: &str = "tinyobserve.from";
+
+/// The segments that a merged file replaces. Those still on disk are stale.
+#[derive(Clone, Copy)]
+pub enum Merged {
+    /// A day file, with its segments up to this number.
+    Through(u64),
+    /// A segment, with those from this number to its own.
+    From(u64),
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct Keys {
@@ -33,16 +44,19 @@ pub(crate) fn keys(keys: Vec<u64>) -> Vec<u8> {
 pub(crate) fn finish<const N: usize>(
     mut file: SerializedFileWriter<File>,
     blobs: [(&str, Vec<u8>); N],
-    through: Option<u64>,
+    merged: Option<Merged>,
 ) -> Result<File, Error> {
     for (name, blob) in blobs {
         let location = format!("{}:{}", file.bytes_written(), blob.len());
         file.write_all(&blob)?;
         file.append_key_value_metadata(KeyValue::new(name.to_string(), location));
     }
-    if let Some(through) = through {
-        let entry = KeyValue::new(THROUGH_KEY.to_string(), through.to_string());
-        file.append_key_value_metadata(entry);
+    if let Some(merged) = merged {
+        let (name, n) = match merged {
+            Merged::Through(n) => (THROUGH_KEY, n),
+            Merged::From(n) => (FROM_KEY, n),
+        };
+        file.append_key_value_metadata(KeyValue::new(name.to_string(), n.to_string()));
     }
     Ok(file.into_inner()?)
 }
@@ -88,20 +102,26 @@ pub(crate) fn embedded<M: Message + Default>(
     Ok(M::decode(blob(metadata, file, name, signal)?)?)
 }
 
-/// The Batch keys of a file, and for a compacted day its `through`.
-pub(crate) fn keys_and_through(
+/// The Batch keys of a file, and what it replaces.
+pub(crate) fn keys_and_merged(
     metadata: &ParquetMetaData,
     file: &File,
     signal: Signal,
-) -> Result<(Vec<u64>, Option<u64>), Error> {
-    let through = entry(metadata, THROUGH_KEY)
-        .map(|n| {
-            n.parse()
-                .map_err(|_| Error::Corrupt(signal, "footer metadata"))
-        })
-        .transpose()?;
+) -> Result<(Vec<u64>, Option<Merged>), Error> {
+    let number = |name| {
+        entry(metadata, name)
+            .map(|n| {
+                n.parse()
+                    .map_err(|_| Error::Corrupt(signal, "footer metadata"))
+            })
+            .transpose()
+    };
+    let merged = match number(THROUGH_KEY)? {
+        Some(through) => Some(Merged::Through(through)),
+        None => number(FROM_KEY)?.map(Merged::From),
+    };
     let keys = embedded::<Keys>(metadata, file, BATCH_KEYS_KEY, signal)?.keys;
-    Ok((keys, through))
+    Ok((keys, merged))
 }
 
 pub(crate) fn sequence(
