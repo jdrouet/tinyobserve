@@ -684,6 +684,28 @@ fn a_second_process_on_a_sqlite_data_directory_is_refused() {
 }
 
 #[test]
+fn a_start_refused_by_the_lock_creates_nothing() {
+    let dir = tmp("config_locked");
+    let data = dir.join("data");
+    fs::create_dir(&data).unwrap();
+    let lock = fs::File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+
+    let out = run(&write_config(&dir, "127.0.0.1:0", &data, ""));
+    let left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("another tinyobserve process is using"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
 fn check_works_while_the_service_runs() {
     let dir = tmp("config_check_running");
     let config = write_config(&dir, "127.0.0.1:0", &dir.join("data"), "");

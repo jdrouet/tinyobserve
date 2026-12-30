@@ -690,6 +690,31 @@ fn a_second_process_on_the_data_directory_is_refused() {
 }
 
 #[test]
+fn a_start_on_parquet_refused_by_the_lock_creates_nothing() {
+    let dir = common::tmp("parquet_locked");
+    let data = dir.join("data");
+    fs::create_dir(&data).unwrap();
+    let lock = fs::File::create(data.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let config = write_config(&dir, ["parquet", "parquet", "parquet"], 99, "");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(config);
+    let run = Running::spawn(command).finish(String::new());
+    let left: Vec<_> = fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["lock"]);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("another tinyobserve process is using"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
 fn a_reload_keeps_the_engine() {
     let server = Server::start(common::tmp("parquet_reload"), "parquet");
     let config = server.dir.join("config.toml");
