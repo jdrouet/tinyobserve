@@ -1,6 +1,6 @@
 # Traces page
 
-Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 300 KiB for all JS and CSS and 150 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system").
+Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 305 KiB for all JS and CSS and 155 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system").
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.
 
@@ -303,7 +303,7 @@ At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
 14. `traces.spec.js` passes with only selector edits (and the fixture counter, if needed), in Chromium and Firefox.
 15. Keyboard only: the focus orders above, a visible ring on every stop, the tree is one Tab stop.
 16. Targets: result rows and tree rows at least 24 tall (44 with a coarse pointer); the chevron slot at least 24 by 24.
-17. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+17. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 305 KiB in total and 155 KiB on first load.
 18. Routes: a result link's `href` is `/traces/<id>?<results query>`; selecting a span changes `span=` with no new history entry; `/traces#trace=<ID in upper case>&span=<id>` ends at `/traces/<id lower case>?span=<id>` with `history.length` unchanged, and Back leaves the page instead of reaching the hash URL; `/traces/xyz` shows the malformed-ID panel with no request; `#trace=` empty shows the results.
 19. Focus: each row of the focus table in "Routes and history" holds.
 

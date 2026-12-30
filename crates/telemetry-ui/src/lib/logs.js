@@ -29,12 +29,38 @@ export function rowTime(date, wide) {
   return (today ? "" : day(date).slice(5) + " ") + clock(date);
 }
 
+// The server picks the same Step for the range (ADR 0039).
+const STEPS = [1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
+// The start and end of the run between two bars, given in either order, and the Step.
+function barTimes([start, end], i, j) {
+  const step = 1000 * STEPS.find((s) => end - start <= 60000 * s);
+  return [+start + Math.min(i, j) * step, Math.min(+start + (Math.max(i, j) + 1) * step, end), step];
+}
+
+export function barSpan(range, i, j) {
+  const [from, to, step] = barTimes(range, i, j);
+  const [a, b] = [from, to].map((t) => rowTime(new Date(t), true).slice(5, Math.min(step, to - from) < 60000 ? -4 : -7));
+  return `${a}–${b.startsWith(a.slice(0, 6)) ? b.slice(6) : b}`;
+}
+
 export function millis(nanos) {
   return Number(BigInt(nanos) / 1000000n);
 }
 
 export function local(ms) {
   return iso(new Date(ms)).slice(0, 19);
+}
+
+// The URL search that zooms to the run between two bars, or undefined when it is the Custom range already shown.
+export function zoomed(filters, range, i, j) {
+  let [from, end] = barTimes(range, i, j);
+  const to = end;
+  // A time as its Custom field reads back: cut to the second, and the first pass of a repeated hour.
+  const read = (ms) => Date.parse(local(ms));
+  while (read(end) < to) end += 1000;
+  while (read(end) - read(from) > MAX_RANGE) from += 1000;
+  if (filters.range === "custom" && read(from) === +range[0] && read(end) === +range[1]) return;
+  return "?" + snapshot({ ...filters, range: "custom", from: local(from), to: local(end) });
 }
 
 export function severity(log) {

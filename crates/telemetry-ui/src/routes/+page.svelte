@@ -5,7 +5,7 @@
   import { page } from "$app/state";
   import RangeFields from "../lib/RangeFields.svelte";
   import { request, takeResume } from "../lib/session.svelte.js";
-  import { entry, isObsolete, replaceUrl } from "../lib/url.js";
+  import { entry, go, isObsolete, replaceUrl } from "../lib/url.js";
   import {
     DEFAULTS,
     NETWORK_ERROR,
@@ -13,6 +13,7 @@
     SEVERITY_VALUES,
     TZ,
     activeCount,
+    barSpan,
     between,
     check,
     encode,
@@ -24,6 +25,7 @@
     reviveLogs,
     rowTime,
     snapshot,
+    zoomed,
   } from "../lib/logs.js";
 
   const wide = new MediaQuery("(min-width: 60rem)");
@@ -78,7 +80,79 @@
         ? `${word(counts.histogram.total, "log")} · ${word(counts.histogram.errors, "error")} · ${counts.span}${counts.partial ? ". " + PARTIAL : ""}`
         : "Counting…",
   );
-  const max = $derived(Math.max(1, ...(counts?.histogram.steps ?? []).map((b) => b?.[0] ?? 0)));
+  let shown = $state(null);
+  let at = $state(null);
+  const steps = $derived(counts?.histogram.steps ?? []);
+  const last = $derived(steps.length - 1);
+  // A selection runs from `anchor` to `shown`. `dragging` is true while the main button holds it.
+  let anchor = $state(null);
+  let dragging = $state(false);
+  let area;
+  const within = (i, a, b) => (i - a) * (i - b) <= 0;
+  const label = (i, j) => {
+    const counted = steps.filter((b, k) => b && within(k, i, j ?? i));
+    const sum = (k) => counted.reduce((n, b) => n + b[k], 0);
+    return `${barSpan(counts.range, i, j ?? i)} · ${counted.length ? `${word(sum(0), "log")} · ${word(sum(1), "error")}` : "not counted"}`;
+  };
+  const hide = () => {
+    shown = anchor = null;
+    dragging = false;
+  };
+  const column = (e) => {
+    const { left, width } = area.getBoundingClientRect();
+    return Math.max(0, Math.min(last, Math.floor(((e.clientX - left) / width) * steps.length)));
+  };
+  function press(e) {
+    if (e.button || last < 0) return;
+    anchor = shown = column(e);
+    dragging = true;
+    if (e.target !== tip) return;
+    // This press replaces the tooltip, and Firefox moves the focus to the page when the pressed element is gone.
+    e.preventDefault();
+    area.focus({ preventScroll: true, focusVisible: false });
+  }
+  function drag(e) {
+    if (!dragging) return;
+    if (e.buttons & 1) shown = column(e);
+    else hide();
+  }
+  function release(e) {
+    if (!dragging || e.button) return;
+    dragging = false;
+    // The browser can merge or skip the last move, and target the pressed element for a release outside the window.
+    shown = column(e);
+    if (anchor !== shown && zoom()) return;
+    anchor = null;
+    if (!area.contains(document.elementFromPoint(e.clientX, e.clientY))) shown = null;
+  }
+  function zoom() {
+    const search = zoomed(counts.sent, counts.range, anchor, shown);
+    if (!search) return;
+    hide();
+    // After a failed search the URL can already hold this range, and the page must still load it.
+    written = null;
+    go(search, { reset: false });
+    return true;
+  }
+  let tip;
+  // A detached tooltip is harmless to measure, so nothing clears `tip`.
+  const place = () => {
+    if (!tip) return;
+    tip.classList.remove("below");
+    tip.classList.toggle("below", tip.getBoundingClientRect().top < 0);
+  };
+  const move = (i) => (at = shown = Math.max(0, Math.min(last, i)));
+  function key(e) {
+    if (last < 0 || dragging || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === "Enter" && anchor !== null) return zoom();
+    const here = shown ?? at ?? last;
+    const to = { ArrowLeft: here - 1, ArrowRight: here + 1, Home: 0, End: last }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    anchor = e.shiftKey ? (anchor ?? here) : null;
+    move(to);
+  }
+  const max = $derived(Math.max(1, ...steps.map((b) => b?.[0] ?? 0)));
   const height = (n = 0) => "h" + Math.ceil((16 * n) / max);
   const submit = (e) => e.currentTarget.form.requestSubmit();
   const stop = () => {
@@ -185,6 +259,8 @@
       status = "Searching…";
       counting?.abort();
       counts = null;
+      hide();
+      at = null;
       countsFailed = false;
     }
     try {
@@ -209,11 +285,11 @@
     } finally {
       if (controller === mine) loading = loadingMore = false;
     }
-    if (handled && !more && controller === mine && !mine.signal.aborted && !isObsolete(from)) count(body, from);
+    if (handled && !more && controller === mine && !mine.signal.aborted && !isObsolete(from)) count(body, from, sent);
   }
 
   // Runs after the search settles, so it never holds up the rows or Load older. A failure only shows the hint.
-  async function count(body, from) {
+  async function count(body, from, sent) {
     const mine = (counting = new AbortController());
     const fresh = () => counting === mine && !mine.signal.aborted && !isObsolete(from);
     try {
@@ -225,6 +301,8 @@
         const s = rowTime(a).slice(0, -7);
         const d = s.length > 5;
         result.data.span = s + "–" + rowTime(b, d).slice(d ? 5 : 0, -7);
+        result.data.range = [a, b];
+        result.data.sent = sent;
         counts = result.data;
         services = counts.services.top;
       }
@@ -236,7 +314,8 @@
   function showError(sentence, more) {
     if (more) {
       moreError = sentence;
-      tick().then(() => moreRetry?.focus());
+      // Moving the focus off the chart would drop an open selection.
+      tick().then(() => anchor === null && moreRetry?.focus());
       return;
     }
     open = null;
@@ -272,6 +351,8 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => e.key === "Escape" && hide()} onmousemove={drag} onmouseup={release} onscroll={place} onresize={place} />
+
 <svelte:head><title>Logs · tinyobserve</title></svelte:head>
 
 <form
@@ -304,7 +385,17 @@
 
   <section class="panel strip" aria-labelledby="strip-summary">
     <p id="strip-summary">{summary}</p>
-    <div class="bars" aria-hidden="true">{#each counts?.histogram.steps ?? [] as b}<i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{/each}</div>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
+    <div class="bars" bind:this={area} role={last < 0 ? undefined : "slider"} tabindex={last < 0 ? -1 : 0}
+      aria-label={last < 0 ? undefined : "Logs over time"} aria-valuemax={last < 0 ? undefined : last}
+      aria-valuenow={last < 0 ? undefined : (at ?? last)} aria-valuetext={last < 0 ? undefined : anchor === null || dragging ? label(at ?? last) : "Selected " + label(at, anchor)}
+      onfocus={() => last >= 0 && move(shown ?? at ?? last)} onblur={hide} onmouseleave={() => anchor === null && hide()} onmousedown={press} onkeydown={key}>
+      {#each steps as b, i}<span class:on={shown === i} class:sel={anchor !== null && !(dragging && anchor === shown) && within(i, anchor, shown)}
+        onmouseenter={() => anchor === null && (shown = i)}
+        ><i class={b ? height(b[0]) : "uncounted"}><i class={height(b?.[1])}></i></i>{#if shown === i}<span
+          class="tip {3 * i < steps.length ? "" : 3 * (i + 1) > 2 * steps.length ? "end" : "mid"}" aria-hidden="true"
+          {@attach (el) => { tip = el; place(); }}>{label(i, anchor)}</span>{/if}</span>{/each}
+    </div>
   </section>
 
   <div class="panes">
@@ -500,14 +591,88 @@
   }
 
   .bars {
+    position: relative;
+    z-index: var(--z-overlay);
     display: flex;
-    align-items: flex-end;
-    gap: 2px;
     height: var(--histogram-h);
+    container-type: inline-size;
+    user-select: none;
   }
 
-  .bars > i {
+  .bars > span {
+    position: relative;
+    display: flex;
     flex: 1;
+    align-items: flex-end;
+    cursor: crosshair;
+  }
+
+  .on {
+    outline: var(--border-width) solid var(--color-text);
+    outline-offset: calc(-1 * var(--border-width));
+  }
+
+  .sel {
+    border-block-end: var(--chart-line) solid var(--color-text);
+    margin-block-end: calc(-1 * var(--chart-line));
+  }
+
+  .tip {
+    position: absolute;
+    z-index: var(--z-sticky);
+    bottom: 100%;
+    left: 0;
+    width: max-content;
+    max-width: 66cqi;
+    padding: var(--space-1) var(--space-2);
+    border: var(--border-width) solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-panel);
+    box-shadow: var(--shadow-overlay);
+    font-size: var(--text-sm);
+    line-height: var(--leading-tight);
+  }
+
+  .end {
+    right: 0;
+    left: auto;
+  }
+
+  .mid {
+    left: 50%;
+    translate: -50%;
+  }
+
+  @container (max-width: 10rem) {
+    .bars > span {
+      position: static;
+    }
+
+    .tip {
+      inset-inline: 0;
+      width: auto;
+      max-width: none;
+      translate: none;
+    }
+  }
+
+  /* A pointer at rest must not take the tooltip from the keys. */
+  .bars:focus-visible .tip {
+    pointer-events: none;
+  }
+
+  .bars :global(.below) {
+    top: 100%;
+    bottom: auto;
+  }
+
+  .sel :global(.below) {
+    top: calc(100% + var(--chart-line));
+  }
+
+  .bars > span > i {
+    flex: 1;
+    margin-inline: 1px;
     overflow: hidden;
     background: var(--color-bar);
     border-radius: var(--radius-sm) var(--radius-sm) 0 0;

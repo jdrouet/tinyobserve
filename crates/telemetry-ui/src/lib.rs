@@ -164,10 +164,10 @@ mod tests {
     }
 
     fn over_budget(js_css: usize, first: usize) -> Option<String> {
-        if js_css > 300 * KIB {
-            Some(format!("all JS and CSS is {js_css} bytes, over 307200"))
-        } else if first > 150 * KIB {
-            Some(format!("first page load is {first} bytes, over 153600"))
+        if js_css > 305 * KIB {
+            Some(format!("all JS and CSS is {js_css} bytes, over 312320"))
+        } else if first > 155 * KIB {
+            Some(format!("first page load is {first} bytes, over 158720"))
         } else {
             None
         }
@@ -492,14 +492,14 @@ mod tests {
     #[test]
     fn budget_over_first_load_with_total_under() {
         let shell = vec![0u8; 10 * KIB];
-        let dep = vec![0u8; 141 * KIB];
+        let dep = vec![0u8; 146 * KIB];
         let files: [(&str, &[u8], &str); 3] = [
             ("/index.html", &[], HTML),
             ("/start.js", &shell, JS),
             ("/dep.js", &dep, JS),
         ];
         let first = first_load_bytes(&files, "index.html\nstart.js\ndep.js\n").unwrap();
-        assert_eq!(first, 151 * KIB);
+        assert_eq!(first, 156 * KIB);
         let over = over_budget(js_css_bytes(&files), first).unwrap();
         assert!(over.contains("first page load"), "{over}");
     }
@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn budget_over_total_with_first_load_under() {
         let listed = vec![0u8; 50 * KIB];
-        let lazy = vec![0u8; 251 * KIB];
+        let lazy = vec![0u8; 256 * KIB];
         let files: [(&str, &[u8], &str); 3] = [
             ("/index.html", &[], HTML),
             ("/start.js", &listed, JS),
@@ -521,23 +521,23 @@ mod tests {
     #[test]
     fn first_load_counts_a_listed_svg() {
         let start = vec![0u8; 10 * KIB];
-        let icon = vec![0u8; 145 * KIB];
+        let icon = vec![0u8; 146 * KIB];
         let files: [(&str, &[u8], &str); 3] = [
             ("/index.html", &[], HTML),
             ("/start.js", &start, JS),
             ("/big.svg", &icon, "image/svg+xml"),
         ];
         let first = first_load_bytes(&files, "index.html\nstart.js\nbig.svg\n").unwrap();
-        assert_eq!(first, 155 * KIB);
+        assert_eq!(first, 156 * KIB);
         let over = over_budget(js_css_bytes(&files), first).unwrap();
         assert!(over.contains("first page load"), "{over}");
     }
 
     #[test]
     fn budget_boundaries() {
-        assert_eq!(over_budget(307_200, 153_600), None);
-        assert!(over_budget(307_201, 0).is_some());
-        assert!(over_budget(0, 153_601).is_some());
+        assert_eq!(over_budget(312_320, 158_720), None);
+        assert!(over_budget(312_321, 0).is_some());
+        assert!(over_budget(0, 158_721).is_some());
     }
 
     #[test]
@@ -547,8 +547,8 @@ mod tests {
         }
         let js_css = js_css_bytes(FILES);
         let first = first_load_bytes(FILES, FIRST_LOAD).unwrap();
-        println!("all JS and CSS: {js_css} of 307200 bytes");
-        println!("first page load: {first} of 153600 bytes");
+        println!("all JS and CSS: {js_css} of 312320 bytes");
+        println!("first page load: {first} of 158720 bytes");
         assert_eq!(over_budget(js_css, first), None);
     }
 

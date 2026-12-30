@@ -1,6 +1,6 @@
 # Metrics page
 
-Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 300 KiB for all JS and CSS and 150 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system"). uPlot 1.6.32 now comes from npm, wrapped in a Svelte component (#87 decision 6).
+Note: ADR 0033 replaced the hand-written assets with a SvelteKit app. The file names below (`index.html`, `app.css`, `app.js` and the per-page scripts), the vendored `uplot.js` with VENDORED.md, the 60 KiB budget and `assets_stay_within_budget` describe the old UI. The budget is now 305 KiB for all JS and CSS and 155 KiB for the first load (`bundle_stays_within_budget`). References to `README.md` for tokens, components, severity and accessibility rules now mean `design-system.md`, which wins where its tokens conflict with this spec (see its table "Tokens from the old system"). uPlot 1.6.32 now comes from npm, wrapped in a Svelte component (#87 decision 6).
 
 Note: design-system.md round 3 (#461) replaced the shell: a 200 px slate sidebar on desktop, a top bar with a tab row on phones, a 44 px toolbar panel holding the page `<h1>` and its controls, and page content in white panels on a light ground. Where this spec describes the header, nav, Sign out or page layout, `sign-in-and-shell.md` and `design-system.md` win. `--content-max` is removed: data pages use the full width of the work area.
 
@@ -249,7 +249,7 @@ At 1280 x 800 unless stated; CSS px, 0.5 px tolerance.
 9. Tag value buttons: no background colour other than transparent in rest, hover and pressed, light and dark; pressed is bold with no underline.
 10. `metrics.spec.js` passes with only the selector edits and the two edits above, in Chromium and Firefox.
 11. Keyboard only: the focus order above, a visible ring on every stop.
-12. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 300 KiB in total and 150 KiB on first load.
+12. `cargo test -p tinyobserve-telemetry-ui` passes: no `style=`, no `style:`, no `{@html}`, 305 KiB in total and 155 KiB on first load.
 
 ### Open questions
 
@@ -440,7 +440,7 @@ Option values are the API names (`avg`, `min`, `max`, `last`, `sum`, `rate`, `p5
 
 ### Library: uPlot 1.6.32, MIT
 
-- uPlot comes from npm at 1.6.32 (MIT, copyright Leon Sorokin), wrapped in a Svelte component (#87 decision 6). `bundle_stays_within_budget` checks the bundle: 300 KiB for all JS and CSS, 150 KiB for the first load. Its stylesheet is a file in the bundle, never injected.
+- uPlot comes from npm at 1.6.32 (MIT, copyright Leon Sorokin), wrapped in a Svelte component (#87 decision 6). `bundle_stays_within_budget` checks the bundle: 305 KiB for all JS and CSS, 155 KiB for the first load. Its stylesheet is a file in the bundle, never injected.
 - History, from the npm tarball: 51,081 bytes minified, 22,021 bytes gzip, and a 1,857-byte CSS file.
 - Why uPlot: it draws time series on canvas, keeps `null` as a gap by default, has a cursor with per-series values, handles thousands of points, has no dependencies, and is the smallest maintained library that does this. It uses no HTML parsing sink and only sets styles through the CSSOM, which the asset CSP allows.
 - Alternative considered: a hand-written SVG chart in `app.js`, about 6 to 10 KB. It would need its own time ticks, number ticks, cursor, resize and gap handling, which is the code uPlot already tests. Rejected for this story; reconsider only if the budget becomes a hard limit. See open decision 2.

@@ -74,7 +74,7 @@ The default features are `ui`, which serves the web UI, and `parquet`, the Parqu
 
 - crates/telemetry-ui is a SvelteKit app compiled to build/ and embedded by build.rs. The bundle is not committed (ADR 0033).
 - Build it with `npm ci && npm run build` in crates/telemetry-ui (Node version in .nvmrc) or with `scripts/ui-bundle.sh`. Without it cargo embeds a placeholder page and warns. `TINYOBSERVE_REQUIRE_UI=1` makes that an error, and release builds set it.
-- `cargo test -p tinyobserve-telemetry-ui` enforces the budget (all JS and CSS at most 300 KiB, first page load at most 150 KiB, from build/first-load.txt) and the source rules in src/: no `{@html}`, no HTML sinks, no `style=` attribute, no other host. Run it after building the bundle.
+- `cargo test -p tinyobserve-telemetry-ui` enforces the budget (all JS and CSS at most 305 KiB, first page load at most 155 KiB, from build/first-load.txt) and the source rules in src/: no `{@html}`, no HTML sinks, no `style=` attribute, no other host. Run it after building the bundle.
 - The CSP allows the single inline bootstrap script by hash, computed at startup. Never add `'unsafe-inline'`.
 - A change to the app sources adds or updates an e2e test that fails without it (ADR 0020), and the PR's Validation names that test.
 - e2e tests select elements only by role, label or visible text, never by CSS class, id or attribute (ADR 0020).

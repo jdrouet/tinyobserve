@@ -62,7 +62,7 @@ export function ready(search, from, signal) {
   });
 }
 
-export const go = (href) => goto(href);
+export const go = (href, options) => goto(href, options);
 
 // The URL an old `/traces#trace=<id>[&span=<id>]` link now has (#464), or undefined.
 export function oldLink(url) {

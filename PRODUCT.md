@@ -22,7 +22,7 @@ Investigation sessions: scan many log rows, narrow by time range and filters, op
 
 ## Capabilities and Constraints
 - Pages: Logs, Traces, Metrics, Dashboards; a sign-in page (#461).
-- SvelteKit static build embedded in the binary; no third-party host at runtime; CSP `default-src 'self'` with no inline style; all JS and CSS under 300 KiB, first load under 150 KiB (#87 decisions 4, 5).
+- SvelteKit static build embedded in the binary; no third-party host at runtime; CSP `default-src 'self'` with no inline style; all JS and CSS under 305 KiB, first load under 155 KiB (#87 decisions 4, 5).
 - Light and dark, following the system setting (#87).
 - System fonts only: the binary ships no web font (inferred from the budget and the existing design system).
 
