@@ -145,6 +145,8 @@ fn run(path: &str, config: Config) -> anyhow::Result<()> {
     });
 
     let data_dir = &config.storage.data_dir;
+    std::fs::create_dir_all(data_dir).map_err(|err| store::unusable(data_dir, &err))?;
+    store::lock(data_dir)?;
     let store = Store::start(&config.storage)?;
     let cap_percent = config.telemetry.disk_cap_percent;
     let retention = Retention::new(store.clone(), config.telemetry.clone());

@@ -650,6 +650,49 @@ fn check_rejects_what_a_reload_rejects() {
     assert_eq!(out.code, Some(2));
 }
 
+/// The service on `SQLite`, started and listening.
+fn running(config: &Path) -> (common::KillOnDrop, mpsc::Receiver<String>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(config);
+    let (child, lines) = common::spawn(command);
+    next_line_containing(&lines, "listening on");
+    (child, lines)
+}
+
+#[test]
+fn a_second_process_on_a_sqlite_data_directory_is_refused() {
+    let dir = tmp("config_second_process");
+    let data = dir.join("data");
+    let config = write_config(&dir, "127.0.0.1:0", &data, "");
+    let first = running(&config);
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tinyobserve"));
+    command.arg("--config").arg(&config);
+    let (mut second, lines) = common::spawn(command);
+    next_line_containing(
+        &lines,
+        &format!(
+            "another tinyobserve process is using storage.data_dir {}",
+            data.display()
+        ),
+    );
+    assert_eq!(common::wait_for_exit(&mut second), 1);
+
+    // A killed process leaves no lock behind.
+    drop(first);
+    running(&config);
+}
+
+#[test]
+fn check_works_while_the_service_runs() {
+    let dir = tmp("config_check_running");
+    let config = write_config(&dir, "127.0.0.1:0", &dir.join("data"), "");
+    let _service = running(&config);
+
+    let out = exec(&["--check".as_ref(), "--config".as_ref(), config.as_os_str()]);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+}
+
 #[test]
 fn version_prints_the_package_version() {
     let output = Command::new(env!("CARGO_BIN_EXE_tinyobserve"))

@@ -658,8 +658,8 @@ fn a_second_process_on_the_data_directory_is_refused() {
     command.arg("--config").arg(server.dir.join("config.toml"));
     let (mut second, lines) = common::spawn(command);
     let refused = format!(
-        "another process has the metric store in {} open",
-        server.metrics_dir().display()
+        "another tinyobserve process is using storage.data_dir {}",
+        server.dir.join("data").display()
     );
     common::wait_for(&lines, common::TIMEOUT, |line| {
         line.ends_with(&refused).then_some(())
