@@ -6316,3 +6316,84 @@ fn a_day_without_a_logs_table_has_no_rows() {
 
     assert_eq!(exported_logs(&dir), (0, Vec::new()));
 }
+
+fn exported_spans(dir: &Path) -> (u64, Vec<Vec<Span>>) {
+    let day = TraceDay::open(dir, 0).unwrap();
+    let rows = day.rows().unwrap();
+    (rows, day.map(Result::unwrap).collect())
+}
+
+#[test]
+fn exported_spans_come_by_start_then_arrival() {
+    for indexed in [true, false] {
+        let dir = temp_dir(&format!("export-spans-order-{indexed}"));
+        let resource = attrs("svc");
+        let numbered = |start, flags| Span {
+            flags,
+            ..span(1, start, &resource)
+        };
+        // Over a page at one start, then earlier starts that arrive later.
+        let mut spans: Vec<_> = (0..5000).map(|i| numbered(100, i)).collect();
+        spans.extend((5000..5010).map(|i| numbered(u64::from(i % 3), i)));
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append_traces(&spans)
+            .unwrap();
+        if !indexed {
+            drop_start_time_index(&dir, 0);
+        }
+        let files = || {
+            let main = fs::read(traces_file(&dir, 0)).unwrap();
+            (names(&dir.join("traces")), main)
+        };
+        let before = files();
+
+        let (rows, pages) = exported_spans(&dir);
+        spans.sort_by_key(|span| span.start_time_unix_nano);
+        let found = pages.concat();
+        assert_eq!(found.len(), spans.len(), "indexed: {indexed}");
+        assert!(found == spans, "indexed: {indexed}: another order");
+        assert_eq!(rows, 5010);
+        assert_eq!(pages[0].len(), 4096);
+        assert!(files() == before, "indexed: {indexed}: a file changed");
+    }
+}
+
+#[test]
+fn the_page_queries_of_spans_seek_both_keys() {
+    let dir = temp_dir("export-spans-plan");
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append_traces(&[span(1, 1, &attrs("svc"))])
+        .unwrap();
+    let seeks = |seek: &str| {
+        let day = TraceDay::open(&dir, 0).unwrap();
+        let select = day.select.as_deref().unwrap();
+        let plan = query_plan(&day.conn, select, &["0", "0"]);
+        assert!(plan.iter().any(|step| step.contains(seek)), "{plan:?}");
+        assert!(
+            !plan
+                .iter()
+                .any(|step| step.contains("SCAN") || step.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+        day
+    };
+    drop(seeks("(start_time=? AND rowid>?)"));
+    drop_start_time_index(&dir, 0);
+    let day = seeks("PRIMARY KEY ((start,span)>(?,?))");
+    let temp_store: i64 = day
+        .conn
+        .query_row("PRAGMA temp_store", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(temp_store, 2, "the order is not built in memory");
+}
+
+#[test]
+fn a_day_without_a_spans_table_has_no_rows() {
+    let dir = temp_dir("export-spans-half-built");
+    fs::create_dir_all(dir.join("traces")).unwrap();
+    fs::write(traces_file(&dir, 0), []).unwrap();
+
+    assert_eq!(exported_spans(&dir), (0, Vec::new()));
+}

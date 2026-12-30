@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, params_from_iter};
-use tinyobserve_telemetry::{LogRecord, Point, Signal};
+use tinyobserve_telemetry::{LogRecord, Point, Signal, Span};
 
 use crate::Error;
-use crate::codec::{read_point, read_record};
+use crate::codec::{read_point, read_record, read_span};
 use crate::days::day_name;
 use crate::files::{MAIN_EXT, SIDECAR_EXTS, owned_days};
 use crate::read::{Layout, has_table, layout};
+use crate::schema::SPAN_COLUMNS;
 
 const PAGE_ROWS: usize = 4096;
 pub(crate) const PAGE_BYTES: usize = 4 << 20;
@@ -22,6 +23,8 @@ pub(crate) const PAGE_BYTES: usize = 4 << 20;
 const POINT_COLUMNS: usize = 12;
 /// The columns ahead of the key, in the order `read_record` takes them.
 const LOG_COLUMNS: usize = 12;
+/// The columns ahead of the key: `SPAN_COLUMNS`.
+const SPAN_COLUMN_COUNT: usize = 17;
 
 pub struct DayFile {
     pub day: u64,
@@ -64,10 +67,10 @@ pub fn day_file(root: &Path, signal: Signal, day: u64) -> Result<DayFile, Error>
 
 /// The rows of one day, in pages, within one read transaction.
 pub struct SqliteDay<T> {
-    conn: Connection,
+    pub(crate) conn: Connection,
     table: &'static str,
     /// The query of a page. `None` once there is nothing left to read.
-    select: Option<String>,
+    pub(crate) select: Option<String>,
     read: fn(&Row<'_>) -> Result<T, Error>,
     /// The columns ahead of the key.
     columns: usize,
@@ -130,15 +133,65 @@ impl SqliteDay<LogRecord> {
     }
 }
 
-// Two arms, so that the index seeks both keys: a row value comparison seeks only the time.
 pub(crate) fn log_page_sql() -> String {
     let columns = "time, observed, severity_number, severity_text, scope_name, scope_version,
-        body, attributes, resource_attributes, trace_id, span_id, flags, time, rowid";
+        body, attributes, resource_attributes, trace_id, span_id, flags";
+    time_page_sql("logs", "time", columns)
+}
+
+// Two arms, so that the index seeks both keys: a row value comparison seeks only the time.
+fn time_page_sql(table: &str, time: &str, columns: &str) -> String {
     format!(
-        "SELECT {columns} FROM logs WHERE time = ?1 AND rowid > ?2
+        "SELECT {columns}, {time}, rowid FROM {table} WHERE {time} = ?1 AND rowid > ?2
          UNION ALL
-         SELECT {columns} FROM logs WHERE time > ?1
-         ORDER BY time, rowid LIMIT {PAGE_ROWS}"
+         SELECT {columns}, {time}, rowid FROM {table} WHERE {time} > ?1
+         ORDER BY {time}, rowid LIMIT {PAGE_ROWS}"
+    )
+}
+
+/// The spans of one traces day, by start and then arrival.
+pub type TraceDay = SqliteDay<Span>;
+
+impl SqliteDay<Span> {
+    pub fn open(root: &Path, day: u64) -> Result<Self, Error> {
+        let conn = connect(root, Signal::Traces, day)?;
+        let indexed = "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+            WHERE type = 'index' AND name = 'spans_start_time')";
+        let select = if !has_table(&conn, "spans")? {
+            None
+        } else if conn.query_row(indexed, [], |row| row.get(0))? {
+            Some(span_page_sql())
+        } else {
+            conn.execute_batch(ORDER_SPANS)?;
+            Some(ordered_span_page_sql())
+        };
+        Ok(Self {
+            select,
+            conn,
+            table: "spans",
+            read: read_span,
+            columns: SPAN_COLUMN_COUNT,
+            after: vec![i64::MIN; 2],
+        })
+    }
+}
+
+pub(crate) fn span_page_sql() -> String {
+    time_page_sql("spans", "start_time", SPAN_COLUMNS)
+}
+
+// Built in memory, as the host may have no directory for temporary files. The rows of a page
+// then follow in time: in arrival order, a merge would hold a part of every segment (ADR 0064).
+pub(crate) const ORDER_SPANS: &str = "PRAGMA temp_store = MEMORY;
+    CREATE TEMP TABLE ordered(start INTEGER, span INTEGER, PRIMARY KEY(start, span)) WITHOUT ROWID;
+    INSERT INTO ordered SELECT start_time, rowid FROM spans;";
+
+/// The page query of a file without the start time index.
+pub(crate) fn ordered_span_page_sql() -> String {
+    format!(
+        "SELECT {SPAN_COLUMNS}, o.start, o.span
+         FROM temp.ordered o CROSS JOIN spans s ON s.rowid = o.span
+         WHERE (o.start, o.span) > (?1, ?2) ORDER BY o.start, o.span LIMIT {PAGE_ROWS}"
     )
 }
 
