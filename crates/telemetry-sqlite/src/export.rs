@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -121,9 +122,9 @@ impl MetricDay {
                 break;
             };
             page.push(read_point(row)?);
-            for column in [5, 6, 10, 11] {
-                if let ValueRef::Blob(blob) = row.get_ref(column)? {
-                    bytes += blob.len();
+            for column in [0, 1, 5, 6, 10, 11] {
+                if let ValueRef::Blob(data) | ValueRef::Text(data) = row.get_ref(column)? {
+                    bytes += data.len();
                 }
             }
             for (index, value) in self.after.iter_mut().enumerate() {
@@ -152,11 +153,14 @@ impl Iterator for MetricDay {
 // A plain read-only open creates or rewrites the sidecars. `immutable` creates nothing but
 // ignores the WAL, so it is only for a day whose WAL holds nothing.
 fn read_uri(main: &Path) -> Result<String, Error> {
-    let has_data = match fs::metadata(main.with_extension("sqlite-wal")) {
-        Ok(wal) => wal.len() > 0,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => return Err(err.into()),
-    };
+    let has_data = holds_data(&main.with_extension("sqlite-wal"))?;
+    // SQLite deletes the WAL of an empty main file, even on a read-only connection.
+    if has_data && fs::metadata(main)?.len() == 0 {
+        return Err(refused(main, "is empty and SQLite would delete its -wal"));
+    }
+    if holds_data(&main.with_extension("sqlite-journal"))? {
+        return Err(refused(main, "has a -journal that would be ignored"));
+    }
     let query = if !has_data {
         "?immutable=1"
     } else if main.with_extension("sqlite-shm").try_exists()? {
@@ -164,7 +168,13 @@ fn read_uri(main: &Path) -> Result<String, Error> {
     } else {
         ""
     };
-    let mut uri = String::from("file:");
+    // After `file:`, a path that starts with `//` would be read as a host.
+    let scheme = if main.is_absolute() {
+        "file://"
+    } else {
+        "file:"
+    };
+    let mut uri = String::from(scheme);
     for &byte in main.as_os_str().as_bytes() {
         if byte.is_ascii_alphanumeric() || b"/-_.".contains(&byte) {
             uri.push(char::from(byte));
@@ -174,4 +184,16 @@ fn read_uri(main: &Path) -> Result<String, Error> {
     }
     uri.push_str(query);
     Ok(uri)
+}
+
+fn holds_data(path: &Path) -> Result<bool, Error> {
+    match fs::metadata(path) {
+        Ok(file) => Ok(file.len() > 0),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn refused(main: &Path, why: &str) -> Error {
+    std::io::Error::other(format!("{} {why}", main.display())).into()
 }

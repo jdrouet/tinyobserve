@@ -5949,9 +5949,13 @@ fn an_exported_day_has_every_point_of_each_layout_in_stored_order() {
             clustered(points)
         };
 
-        let (rows, found) = exported(&dir);
+        let day = MetricDay::open(&dir, 0).unwrap();
+        let rows = day.rows().unwrap();
+        let pages: Vec<Vec<Point>> = day.map(Result::unwrap).collect();
+        assert_eq!(pages[0].len(), 4096, "{layout:?}");
+        assert!(pages.iter().all(|page| page.len() <= 4096), "{layout:?}");
         assert_eq!(rows, expected.len() as u64);
-        assert_points(&found, &expected);
+        assert_points(&pages.concat(), &expected);
     }
 }
 
@@ -6047,15 +6051,17 @@ fn exporting_a_day_changes_none_of_its_files() {
 #[test]
 fn an_export_reads_what_only_the_wal_holds() {
     let points = vec![int_gauge("m", 1, 1), int_gauge("m", 2, 2)];
-    for shm in [true, false] {
-        let dir = temp_dir(&format!("export wal ?#%25 {shm}"));
+    // The last case names the directory with two leading slashes.
+    for (shm, slash) in [(true, ""), (false, ""), (true, "/")] {
+        let dir = temp_dir(&format!("export wal ?#%25 {shm}{}", slash.len()));
         killed_day(&dir, &points);
         if !shm {
             fs::remove_file(metrics_file(&dir, 0).with_extension("sqlite-shm")).unwrap();
         }
         let mut before = snapshot(&dir);
 
-        let (rows, found) = exported(&dir);
+        let named = PathBuf::from(format!("{slash}{}", dir.display()));
+        let (rows, found) = exported(&named);
         assert_eq!(rows, 2, "shm: {shm}");
         assert_points(&found, &points);
 
@@ -6070,17 +6076,50 @@ fn an_export_reads_what_only_the_wal_holds() {
 }
 
 #[test]
+fn a_day_that_sqlite_would_change_or_misread_is_refused() {
+    let points = vec![int_gauge("m", 1, 1), int_gauge("m", 2, 2)];
+    for case in ["empty main", "empty main without shm", "journal"] {
+        let dir = temp_dir(&format!("export-refused-{}", case.replace(' ', "-")));
+        if case == "journal" {
+            append_day(&dir, &points);
+            let journal = metrics_file(&dir, 0).with_extension("sqlite-journal");
+            fs::write(journal, b"unfinished").unwrap();
+        } else {
+            killed_day(&dir, &points);
+            fs::write(metrics_file(&dir, 0), []).unwrap();
+            if case == "empty main without shm" {
+                fs::remove_file(metrics_file(&dir, 0).with_extension("sqlite-shm")).unwrap();
+            }
+        }
+        let before = snapshot(&dir);
+
+        let refused = MetricDay::open(&dir, 0).map(drop).is_err();
+        let after = snapshot(&dir);
+        assert_eq!(
+            after.keys().collect::<Vec<_>>(),
+            before.keys().collect::<Vec<_>>(),
+            "{case}"
+        );
+        assert!(after == before, "{case}: a file changed");
+        assert!(refused, "{case}: the day was opened");
+    }
+}
+
+#[test]
 fn a_page_of_large_series_stops_at_the_byte_bound() {
     let dir = temp_dir("export-large-series");
     let text = AnyValue::String("x".repeat(64 << 10));
+    let name = "n".repeat(64 << 10);
     let points: Vec<Point> = (0..200)
         .map(|value| Point {
             attributes: vec![kv("large", Some(text.clone()))],
-            ..int_gauge("m", value, value.cast_signed())
+            ..int_gauge(&name, value, value.cast_signed())
         })
         .collect();
     append_day(&dir, &points);
-    let row_bytes = encode_attributes(&points[0].attributes).len()
+    let row_bytes = name.len()
+        + points[0].unit.len()
+        + encode_attributes(&points[0].attributes).len()
         + encode_attributes(&points[0].resource_attributes).len();
 
     let pages: Vec<Vec<Point>> = MetricDay::open(&dir, 0)
