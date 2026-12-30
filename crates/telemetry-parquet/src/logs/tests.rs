@@ -514,6 +514,21 @@ fn a_merge_opens_only_the_files_whose_rows_are_next() {
 }
 
 #[test]
+fn a_merge_keeps_the_order_of_files_with_several_row_groups() {
+    let dir = temp_dir("logs_merge_row_groups");
+    let store = open(&dir);
+    store.inner.lock().unwrap().group_rows = 2;
+    for times in [&[1, 2, 10, 11][..], &[5, 6]] {
+        let batch = times.iter().map(|&time| log(time, "x")).collect();
+        store.append(batch, 1).unwrap();
+        store.flush().unwrap();
+    }
+    store.compact().unwrap();
+    let times: Vec<u64> = all(&store).iter().map(|row| row.0).collect();
+    assert_eq!(times, [11, 10, 6, 5, 2, 1]);
+}
+
+#[test]
 fn a_merge_keeps_the_order_of_times_on_both_sides_of_the_signed_limit() {
     let dir = temp_dir("logs_merge_signed_limit");
     let store = open(&dir);
@@ -757,8 +772,8 @@ fn convert(
 /// Records of the other store, at the times of some of `mixed` and of one another.
 fn exported() -> Vec<Vec<LogRecord>> {
     vec![
-        vec![log(1, "s1"), log(5, "s2")],
-        vec![log(5, "s3"), log(7, "s4")],
+        vec![log(1, "s1"), log(5, "s2"), log(5, "s3")],
+        vec![log(5, "s4"), log(7, "s5")],
     ]
 }
 
@@ -777,7 +792,8 @@ fn mixed(dir: &TempDir) -> ParquetLogStore {
 fn expected_mix() -> Vec<(u64, u64, String)> {
     [
         (9, 5, "u"),
-        (7, 9, "s4"),
+        (7, 10, "s5"),
+        (5, 9, "s4"),
         (5, 8, "s3"),
         (5, 7, "s2"),
         (5, 4, "p4"),
@@ -836,11 +852,11 @@ fn records_appended_after_a_conversion_come_after_it() {
         found.unwrap().1
     };
     store.append(vec![log(5, "later")], 10).unwrap();
-    assert_eq!(sequence(&store, "later"), 10);
+    assert_eq!(sequence(&store, "later"), 11);
     drop(store);
     let store = open(&dir);
     store.append(vec![log(5, "latest")], 11).unwrap();
-    assert_eq!(sequence(&store, "latest"), 11);
+    assert_eq!(sequence(&store, "latest"), 12);
 }
 
 #[test]

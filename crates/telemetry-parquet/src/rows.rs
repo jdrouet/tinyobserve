@@ -206,7 +206,7 @@ pub(crate) fn range(
 }
 
 /// Passes the rows of the files, each sorted, to `push` in order, holding one chunk of each.
-/// A file is open only while its rows are next.
+/// A file stays open from when its rows are next until they are all read.
 pub(crate) fn merge<'a, R: Rows>(
     paths: impl Iterator<Item = &'a Path>,
     mut push: impl FnMut(R::Row) -> Result<(), Error>,
