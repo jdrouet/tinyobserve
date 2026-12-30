@@ -16,7 +16,7 @@ The Parquet engine of ADR 0060, 0062 and 0064 has to be tried and measured on re
 - Switching engines hides the history of the other one until switching back, except for SQLite days converted to Parquet. Dashboards and Monitors see only the selected engine.
 - While both copies of a converted day exist, both count for the disk cap, which deletes the day from both.
 - Rows that SQLite adds to a day after its conversion stay hidden in Parquet. A Batch that SQLite stored and a sender retries after the switch can be stored twice.
-- A log record with no time adds no Batch key (ADR 0016). A logs day written again with the same timed Batches, and as many records with no time between the same oldest and newest times, is taken for the converted one.
+- Log records with no time write no Batch key when their Batch has no timed record in that day (ADR 0016). So a logs day written again with other such records is taken for the converted one if the number of rows, the oldest and newest time and the Batch keys are the same.
 - A version with the Parquet engine but without `convert` that merges a converted day drops the record, and a later `convert` then stores the day twice.
 - A build without the feature leaves Parquet files on the disk. The disk cap counts their space in the disk usage but can only free the space of other days, so an operator removes them by hand.
 - A version without one of the keys refuses a config that has it.
