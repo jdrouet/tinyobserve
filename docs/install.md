@@ -627,13 +627,15 @@ A reload does not change an engine: restart the service.
 
 A build with `--no-default-features` does not have the engine. It refuses to start with any of these keys set to `"parquet"`, and so does `--check`.
 
-No data is converted. Each engine reads only the days it wrote, so after a change the earlier logs, metrics or traces of that key are hidden from queries, dashboards and Monitors. Changing back shows them again. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are, one line per signal:
+A change of engine converts nothing by itself. Each engine reads only the days it wrote, so after a change the earlier logs, metrics or traces of that key are hidden from queries, dashboards and Monitors. Changing back shows them again. For metrics, the `convert` command copies the SQLite days into the `parquet` engine, so that they stay visible: see [Convert stored metrics to Parquet](#convert-stored-metrics-to-parquet). Logs and traces cannot be converted. Hidden days are still deleted by Retention and the disk cap. At startup, tinyobserve logs how many there are, one line per signal:
 
 ```
 log days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 metric days of the sqlite engine, which is not selected, kept until retention but not queried: 30
 trace days of the sqlite engine, which is not selected, kept until retention but not queried: 7
 ```
+
+The metric line counts converted days too, while their SQLite files exist. Queries read those days from the `parquet` engine.
 
 With the `parquet` engine for logs, one log search request reads up to 256 MiB of log data. A search that reaches the limit returns what it found, with `next_cursor` to continue, and the filter counts of the Logs page and of `count_logs` answer with `"partial": true`.
 
@@ -649,9 +651,137 @@ sudo find /var/lib/tinyobserve/logs /var/lib/tinyobserve/metrics /var/lib/tinyob
 sudo systemctl start tinyobserve
 ```
 
-With the `parquet` engine, only one tinyobserve process can have a data directory open. A second one stops with `another process has the log store in <directory> open`, or `metric store` for metrics and `trace store` for traces.
+Only one tinyobserve process can use a data directory, with either engine. A second one, a service or `convert`, stops with `another tinyobserve process is using storage.data_dir <directory>`.
 
 At startup, tinyobserve reads the footer of each Parquet file and every log of the selected engines. A Parquet file whose footer cannot be read stops the start, and the line `cannot read <path>: <error>` names it. Damage elsewhere in a Parquet file does not stop the start: queries over that day fail, and the line `cannot merge <paths>: <error>` names the files of a failed merge. A trace lookup reads the index of every kept day, and so does a search that finds a trace, so a damaged trace file can fail them whatever their time range, and the line `cannot read <path>: <error>` names it. In all cases, stop the service, move the files of that day out of `/var/lib/tinyobserve/logs`, `/var/lib/tinyobserve/metrics` or `/var/lib/tinyobserve/traces`, whichever the line names, and start it again. The logs, metrics or traces of that day are then missing. A damaged log is cut at the first damaged record, and tinyobserve logs `cut <n> bytes after the last intact record of <path>`.
+
+#### Convert stored metrics to Parquet
+
+`tinyobserve convert --config <path>` copies every SQLite day of metrics into the `parquet` engine, so that queries, dashboards and Monitors still show your history after the switch. It runs while tinyobserve is stopped, and it keeps the SQLite files. Metrics are the only signal it converts, and only when `storage.metrics` is `"parquet"`. If you already switched, follow the same steps: the command adds the SQLite days to what the `parquet` engine stored since.
+
+Install a release that has the `convert` command first (sections 8 and 10). An earlier one only prints its usage.
+
+##### Disk space
+
+Until you delete the SQLite files, both copies are on the disk. The command also writes temporary files, one day at a time, and removes them when the day is done. So the peak is the SQLite files, plus the Parquet files, plus the temporary files of the largest day.
+
+As an indication, on one generated day of 10.5 million metric points on an 8-core x86_64 host with an SSD, the SQLite files used 793 MB and the Parquet day file 64 MB. During the run, the data directory grew by at most 131 MB. So plan for free space of about a tenth of your SQLite metrics files, plus a tenth of the largest day. The command took a bit more than 3 minutes and about 120 MB of memory for that day. It converts one day after another, so 30 such days would keep tinyobserve stopped for about an hour and a half. A smaller host is slower.
+
+During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both before you convert many days.
+
+Check the free space with `df`. Both copies count for `disk_cap_percent`: if the use of the filesystem is above it when tinyobserve starts again, it deletes the oldest days, in both formats.
+
+##### With the systemd package or a manual install
+
+1. Stop tinyobserve:
+
+   ```sh
+   sudo systemctl stop tinyobserve
+   ```
+
+2. In `/etc/tinyobserve/config.toml`, set `metrics = "parquet"` under `[storage]`. The example config has the line `#metrics = "sqlite"` to edit; add the line if your config does not have it.
+
+3. Convert, as the service user:
+
+   ```sh
+   sudo -u tinyobserve tinyobserve convert --config /etc/tinyobserve/config.toml
+   ```
+
+   If a `token_env` names a variable, the command needs it to be set, to any value, because it does not read the `Environment=` or `EnvironmentFile=` of the unit: `sudo -u tinyobserve env NTFY_TOKEN=unused tinyobserve convert --config /etc/tinyobserve/config.toml`.
+
+4. Start tinyobserve:
+
+   ```sh
+   sudo systemctl start tinyobserve
+   ```
+
+Run the command as `tinyobserve`, not as root. It creates files in `storage.data_dir`, and the service cannot use files that root owns: it can then stop with `cannot use storage.data_dir <directory>: Permission denied`. If you ran it as root, give them back before you start the service:
+
+```sh
+sudo chown -R tinyobserve:tinyobserve /var/lib/tinyobserve
+```
+
+##### With the container
+
+Run these in the directory of `compose.yaml`.
+
+1. Stop the service:
+
+   ```sh
+   docker compose stop tinyobserve
+   ```
+
+2. In `config.toml`, add `metrics = "parquet"` under `[storage]`.
+
+3. Convert, in a new container of the same service, which has the same config, data volume and user:
+
+   ```sh
+   docker compose run --rm tinyobserve convert --config /etc/tinyobserve/config.toml
+   ```
+
+4. Start the service:
+
+   ```sh
+   docker compose up -d
+   ```
+
+Keep the image's user (uid 10001): do not pass `--user`. If the command ran as another user, give the files back before you start the service:
+
+```sh
+docker run --rm -v tinyobserve_data:/var/lib/tinyobserve busybox chown -R 10001:10001 /var/lib/tinyobserve
+```
+
+`tinyobserve_data` is the volume of a Compose project named `tinyobserve`, the directory name in section 10. `docker volume ls` shows yours.
+
+##### Read the output
+
+The first lines name the signals that are not converted. Then there is one line per SQLite day of metrics:
+
+| Line | Meaning | What to do |
+| --- | --- | --- |
+| `2026-12-10: 10493280 metric points converted` | The day is now in the `parquet` engine. | Nothing. |
+| `2026-12-10: already converted` | An earlier run converted this day, and nothing was added. | Nothing. |
+| `2026-12-10: not converted: SQLite has 120 rows and had 100 when the day was converted` | SQLite gained rows after the conversion, because tinyobserve ran with `storage.metrics = "sqlite"` again. The command changed nothing in this day. | Keep the SQLite file. The new rows are visible only with the `sqlite` engine. |
+| `2026-12-10: not converted: expected 100 rows and 99 were written` | The check of the number of points failed. The day is not marked as converted. | Keep the SQLite file, run the command again, and report the day if it fails again. |
+| `2026-12-10: not converted: <reason>` | The SQLite day could not be read. | Fix the cause that the line names, then run the command again. |
+
+A day that is not converted does not stop the others, and the command then ends with `error: metric days not converted: <n>` and exit status 1. A failure of the `parquet` store, such as a full disk, stops the run with `error: stopped at <day>: <reason>. Run the command again to convert the days left`. A signal, such as Ctrl-C or `docker stop`, stops it with `error: stopped by SIGINT` or `SIGTERM`. In both cases, the finished days stay converted, and the next run continues with the days left.
+
+The output ends with the number of converted days, the disk space their SQLite files use, and one `rm` line per day:
+
+```
+metric days converted: 2, their SQLite files use 1400 MB
+Once your dashboards show these days, delete their SQLite files with:
+rm -- /var/lib/tinyobserve/metrics/2026-12-10.sqlite
+rm -- /var/lib/tinyobserve/metrics/2026-12-11.sqlite
+```
+
+##### Delete the SQLite files
+
+The command deletes nothing. Once your dashboards show the converted days, run the `rm` lines that it printed. Run the command again to print them again, with tinyobserve stopped. The lines use `storage.data_dir` as written in the config: when it is relative, run them from the directory where you ran `convert`.
+
+With systemd, open a shell as the service user, paste the lines, and leave the shell:
+
+```sh
+sudo -u tinyobserve sh
+```
+
+With the container, whose image has no shell, mount the data volume in another image, as uid 10001, and paste the lines:
+
+```sh
+docker run --rm -it --user 10001:10001 -v tinyobserve_data:/var/lib/tinyobserve busybox sh
+```
+
+Do not delete the file of a day that was not converted.
+
+##### Limits
+
+- Metrics are the only signal that can be converted.
+- Rows that SQLite adds to a day after its conversion, after a return to the `sqlite` engine, stay hidden from the `parquet` engine.
+- A collector that retries, after the switch, a Batch that SQLite had already stored can store it twice.
+- While both copies exist, both count for the disk cap, which deletes the oldest days in both formats.
+- A converted day follows Retention and the disk cap like any other day. If a later `convert` brings back a day that was deleted from the `parquet` engine only, the same rules apply to it.
+- Going back to an older version that has the `parquet` engine but no `convert` keeps the converted days readable. If that version merges such a day again, it drops the record of the conversion, and a later `convert` stores the day twice. Delete the SQLite files of the converted days before you downgrade.
 
 ### Monitors and Connectors
 
