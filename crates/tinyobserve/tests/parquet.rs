@@ -898,6 +898,63 @@ fn files(dir: &Path, part: &str) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The files that are missing, new or have other bytes. A new `-shm` beside a `-wal` is accepted:
+/// a server can exit while `SQLite` closes, and reading that day then creates the `-shm` again.
+fn changed(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, bytes) in before {
+        match after.get(path) {
+            None => found.push(format!("missing: {}", path.display())),
+            Some(now) if now != bytes => found.push(format!("changed: {}", path.display())),
+            Some(_) => {}
+        }
+    }
+    for path in after.keys().filter(|path| !before.contains_key(*path)) {
+        let name = path.to_string_lossy();
+        let of_a_wal = name
+            .strip_suffix("-shm")
+            .is_some_and(|main| before.contains_key(Path::new(&format!("{main}-wal"))));
+        if !of_a_wal {
+            found.push(format!("new: {}", path.display()));
+        }
+    }
+    found
+}
+
+#[test]
+fn only_a_new_shm_beside_its_wal_is_not_a_change() {
+    let tree = |files: &[(&str, u8)]| {
+        let files = files.iter();
+        files
+            .map(|&(name, byte)| (PathBuf::from(name), vec![byte]))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = tree(&[("a-wal", 0), ("d", 0), ("e-shm", 0), ("f", 0), ("g-shm", 0)]);
+    let after = tree(&[
+        ("a-shm", 0),
+        ("a-wal", 0),
+        ("b-shm", 0),
+        ("c", 0),
+        ("f", 1),
+        ("g-shm", 1),
+        ("h-shm", 0),
+        ("h-wal", 0),
+    ]);
+    assert_eq!(
+        changed(&before, &after),
+        [
+            "missing: d",
+            "missing: e-shm",
+            "changed: f",
+            "changed: g-shm",
+            "new: b-shm",
+            "new: c",
+            "new: h-shm",
+            "new: h-wal",
+        ]
+    );
+}
+
 struct Run {
     status: ExitStatus,
     stdout: String,
@@ -1111,11 +1168,7 @@ fn converting_changes_no_sqlite_file() {
         run.stdout
     );
     let after = files(&dir.join("data"), ".sqlite");
-    assert_eq!(
-        after.keys().collect::<Vec<_>>(),
-        before.keys().collect::<Vec<_>>()
-    );
-    assert!(after == before, "a SQLite file changed");
+    assert_eq!(changed(&before, &after), [""; 0]);
 }
 
 /// Runs the `rm` lines of `stdout` from the directory `from`.
@@ -1210,8 +1263,8 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     let [wal, shm] =
         ["-wal", "-shm"].map(|suffix| PathBuf::from(format!("{}{suffix}", main.display())));
     fs::remove_file(&shm).unwrap();
-    let before = [&main, &wal].map(|file| fs::read(file).unwrap());
-    assert!(!before[1].is_empty(), "no live WAL to read");
+    let before = files(&dir.join("data"), ".sqlite");
+    assert!(!before[&wal].is_empty(), "no live WAL to read");
 
     let run = convert(&dir);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
@@ -1226,8 +1279,8 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     );
     assert!(shm.exists(), "a file that does not exist: {}", run.stdout);
     assert!(run.stdout.ends_with(&removal), "{}", run.stdout);
-    let after = [&main, &wal].map(|file| fs::read(file).unwrap());
-    assert!(after == before, "the main file or the WAL changed");
+    let after = files(&dir.join("data"), ".sqlite");
+    assert_eq!(changed(&before, &after), [""; 0]);
 }
 
 /// A copy of the Parquet store of `signal`, whose writer has ended. A child that another test forks
@@ -1592,12 +1645,6 @@ fn a_signal_stops_the_conversion() {
     }
 }
 
-/// The name and size of every file under `dir`.
-fn listing(dir: &Path) -> Vec<(PathBuf, usize)> {
-    let files = files(dir, "").into_iter();
-    files.map(|(path, bytes)| (path, bytes.len())).collect()
-}
-
 #[test]
 fn converting_while_the_service_runs_is_refused() {
     for engine in ["sqlite", "parquet"] {
@@ -1610,14 +1657,17 @@ fn converting_while_the_service_runs_is_refused() {
         // The running service may rewrite a -shm file at any time.
         let contents = || {
             let mut found = files(&data, "");
-            found.retain(|path, _| !path.to_string_lossy().ends_with("-shm"));
+            for (path, bytes) in &mut found {
+                if path.to_string_lossy().ends_with("-shm") {
+                    bytes.fill(0);
+                }
+            }
             found
         };
-        let before = (listing(&data), contents());
+        let before = contents();
 
         let run = convert(&server.dir);
-        assert_eq!(listing(&data), before.0, "{engine}");
-        assert!(contents() == before.1, "{engine}: a file changed");
+        assert_eq!(changed(&before, &contents()), [""; 0], "{engine}");
         assert_eq!(run.status.code(), Some(1), "{engine}: {}", run.stdout);
         assert_eq!(run.stdout, "", "{engine}");
         assert_eq!(
@@ -1637,11 +1687,7 @@ fn signals_that_are_not_converted_are_named() {
     let before = files(&dir.join("data/metrics"), "");
     let run = Running::spawn(convert_command(&dir)).finish(String::new());
     let after = files(&dir.join("data/metrics"), "");
-    assert_eq!(
-        after.keys().collect::<Vec<_>>(),
-        before.keys().collect::<Vec<_>>()
-    );
-    assert!(after == before, "a metrics file changed");
+    assert_eq!(changed(&before, &after), [""; 0]);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -2321,7 +2367,16 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
     ingest_logs(&server, vec![line(day * DAY, "two")]);
     ingest_metrics(server.ingest, "svc", vec![gauge("two", day * DAY, 2)]);
     ingest_traces(&server, vec![span(2, 2, None, "two", day * DAY)]);
-    let dir = server.stop();
+    let dir = server.kill();
+    // The state of a server that exited while SQLite closed: a live WAL without its -shm.
+    let shms = ["logs", "metrics", "traces"].map(|signal| {
+        let main = day_file_of(&dir, signal, day);
+        let wal = fs::metadata(format!("{}-wal", main.display()));
+        assert!(wal.is_ok_and(|wal| wal.len() > 0), "no live WAL: {signal}");
+        let shm = PathBuf::from(format!("{}-shm", main.display()));
+        fs::remove_file(&shm).unwrap();
+        shm
+    });
     let before = files(&data, "");
 
     let run = convert_with(&dir, PARQUET);
@@ -2335,7 +2390,8 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
         )
     );
     assert!(!run.stdout.contains("rm "), "{}", run.stdout);
-    assert!(files(&data, "") == before, "a file changed");
+    assert_eq!(changed(&before, &files(&data, "")), [""; 0]);
+    assert!(shms.iter().all(|shm| shm.exists()), "no -shm was created");
 
     for path in files(&data, ".sqlite").keys() {
         fs::remove_file(path).unwrap();
@@ -2432,7 +2488,7 @@ fn a_logs_day_that_differs_only_in_records_without_a_time_is_not_the_converted_o
     );
     assert!(run.stderr.contains(&refused), "{}", run.stderr);
     assert!(!run.stdout.contains("rm "), "{}", run.stdout);
-    assert!(files(&data, "") == before, "a file changed");
+    assert_eq!(changed(&before, &files(&data, "")), [""; 0]);
 
     for path in files(&data, ".sqlite").keys() {
         fs::remove_file(path).unwrap();
