@@ -475,7 +475,7 @@ pub struct DayIdentity {
     pub oldest_unix_nano: u64,
     /// The latest time of a row.
     pub newest_unix_nano: u64,
-    /// A digest of the stored Batch keys.
+    /// A digest of the stored Batch keys and of the receipts of log records with no time.
     pub batch_keys: u64,
 }
 

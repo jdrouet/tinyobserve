@@ -23,7 +23,7 @@ pub enum ConvertError<E: std::error::Error + 'static> {
     Changed { found: u64, recorded: u64 },
     /// The other store holds another day than the converted one, with as many rows.
     #[error(
-        "SQLite has as many rows as when the day was converted, but their times or Batch keys differ"
+        "SQLite has as many rows as when the day was converted, but their times, Batch keys or receipts differ"
     )]
     Replaced,
     /// The day file would not hold the rows of the day.
