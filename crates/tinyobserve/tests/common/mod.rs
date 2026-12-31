@@ -63,6 +63,8 @@ pub fn spawn(mut command: Command) -> (KillOnDrop, Receiver<String>) {
     let stderr = BufReader::new(child.stderr.take().unwrap());
     thread::spawn(move || {
         for line in stderr.lines().map_while(Result::ok) {
+            // Captured by the test harness, so only a failed test shows it.
+            eprintln!("{line}");
             let _ = sender.send(line);
         }
     });

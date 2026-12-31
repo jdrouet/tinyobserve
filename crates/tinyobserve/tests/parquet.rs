@@ -22,7 +22,7 @@ use tinyobserve_telemetry_otlp::{
     SpanEvent, SpanLink, SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value,
     metric, number_data_point,
 };
-use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetLogStore, ParquetMetricStore};
+use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetMetricStore};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
 
 mod common;
@@ -381,14 +381,13 @@ fn points_are_stored_in_parquet_queried_and_kept_once_over_a_retry() {
     ingest_metrics(server.ingest, "svc", batch);
     let tags = server.post("/api/metrics/tags", &body);
     assert_eq!(tags["series"], 1, "{tags}");
-    let data = server.dir.join("data");
     let metrics = server.metrics_dir();
     let dir = server.stop();
-    let store = ParquetMetricStore::open(&data).unwrap();
+    let copy = copy_of(&dir, "metrics");
+    let store = ParquetMetricStore::open(&copy).unwrap();
     assert_eq!(store.scan_metrics(0, u64::MAX).unwrap().len(), 1);
     let mut files = fs::read_dir(metrics).unwrap();
     assert!(files.all(|file| !file.unwrap().path().to_string_lossy().contains(".sqlite")));
-    drop(dir);
 }
 
 #[test]
@@ -899,6 +898,63 @@ fn files(dir: &Path, part: &str) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
+/// The files that are missing, new or have other bytes. A new `-shm` beside a `-wal` is accepted:
+/// a server can exit while `SQLite` closes, and reading that day then creates the `-shm` again.
+fn changed(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, bytes) in before {
+        match after.get(path) {
+            None => found.push(format!("missing: {}", path.display())),
+            Some(now) if now != bytes => found.push(format!("changed: {}", path.display())),
+            Some(_) => {}
+        }
+    }
+    for path in after.keys().filter(|path| !before.contains_key(*path)) {
+        let name = path.to_string_lossy();
+        let of_a_wal = name
+            .strip_suffix("-shm")
+            .is_some_and(|main| before.contains_key(Path::new(&format!("{main}-wal"))));
+        if !of_a_wal {
+            found.push(format!("new: {}", path.display()));
+        }
+    }
+    found
+}
+
+#[test]
+fn only_a_new_shm_beside_its_wal_is_not_a_change() {
+    let tree = |files: &[(&str, u8)]| {
+        let files = files.iter();
+        files
+            .map(|&(name, byte)| (PathBuf::from(name), vec![byte]))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = tree(&[("a-wal", 0), ("d", 0), ("e-shm", 0), ("f", 0), ("g-shm", 0)]);
+    let after = tree(&[
+        ("a-shm", 0),
+        ("a-wal", 0),
+        ("b-shm", 0),
+        ("c", 0),
+        ("f", 1),
+        ("g-shm", 1),
+        ("h-shm", 0),
+        ("h-wal", 0),
+    ]);
+    assert_eq!(
+        changed(&before, &after),
+        [
+            "missing: d",
+            "missing: e-shm",
+            "changed: f",
+            "changed: g-shm",
+            "new: b-shm",
+            "new: c",
+            "new: h-shm",
+            "new: h-wal",
+        ]
+    );
+}
+
 struct Run {
     status: ExitStatus,
     stdout: String,
@@ -1112,11 +1168,7 @@ fn converting_changes_no_sqlite_file() {
         run.stdout
     );
     let after = files(&dir.join("data"), ".sqlite");
-    assert_eq!(
-        after.keys().collect::<Vec<_>>(),
-        before.keys().collect::<Vec<_>>()
-    );
-    assert!(after == before, "a SQLite file changed");
+    assert_eq!(changed(&before, &after), [""; 0]);
 }
 
 /// Runs the `rm` lines of `stdout` from the directory `from`.
@@ -1211,8 +1263,8 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     let [wal, shm] =
         ["-wal", "-shm"].map(|suffix| PathBuf::from(format!("{}{suffix}", main.display())));
     fs::remove_file(&shm).unwrap();
-    let before = [&main, &wal].map(|file| fs::read(file).unwrap());
-    assert!(!before[1].is_empty(), "no live WAL to read");
+    let before = files(&dir.join("data"), ".sqlite");
+    assert!(!before[&wal].is_empty(), "no live WAL to read");
 
     let run = convert(&dir);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
@@ -1227,14 +1279,42 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     );
     assert!(shm.exists(), "a file that does not exist: {}", run.stdout);
     assert!(run.stdout.ends_with(&removal), "{}", run.stdout);
-    let after = [&main, &wal].map(|file| fs::read(file).unwrap());
-    assert!(after == before, "the main file or the WAL changed");
+    let after = files(&dir.join("data"), ".sqlite");
+    assert_eq!(changed(&before, &after), [""; 0]);
+}
+
+/// A copy of the Parquet store of `signal`, whose writer has ended. A child that another test forks
+/// can hold the lock of a store this process closed; nothing else ever opens the lock of a copy.
+fn copy_of(dir: &Path, signal: &str) -> common::Tree {
+    let copy = common::Tree(dir.join("copy"));
+    let to = copy.join(signal);
+    fs::create_dir_all(&to).unwrap();
+    for file in fs::read_dir(dir.join("data").join(signal)).unwrap() {
+        let file = file.unwrap();
+        if !file.file_name().to_string_lossy().contains(".sqlite") {
+            fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    }
+    copy
 }
 
 /// The Points of `day` as the Parquet store holds them.
 fn stored_points(dir: &Path, day: u64) -> Vec<Point> {
-    let store = ParquetMetricStore::open(&dir.join("data")).unwrap();
+    let copy = copy_of(dir, "metrics");
+    let store = ParquetMetricStore::open(&copy).unwrap();
     store.scan_metrics(day * DAY, (day + 1) * DAY).unwrap()
+}
+
+#[test]
+fn a_lock_left_on_a_closed_store_does_not_stop_a_test_from_reading_it() {
+    let server = Server::start(common::tmp("parquet_left_lock"), "parquet");
+    let time = now_nanos();
+    ingest_metrics(server.ingest, "svc", vec![gauge("temp", time, 7)]);
+    let dir = server.stop();
+    // Stands for the copy of the lock file that a forked child holds.
+    let held = fs::File::open(dir.join("data/metrics/lock")).unwrap();
+    held.try_lock().unwrap();
+    assert_eq!(stored_points(&dir, time / DAY).len(), 1);
 }
 
 fn times_and_values(dir: &Path, day: u64) -> Vec<(u64, PointValue)> {
@@ -1565,12 +1645,6 @@ fn a_signal_stops_the_conversion() {
     }
 }
 
-/// The name and size of every file under `dir`.
-fn listing(dir: &Path) -> Vec<(PathBuf, usize)> {
-    let files = files(dir, "").into_iter();
-    files.map(|(path, bytes)| (path, bytes.len())).collect()
-}
-
 #[test]
 fn converting_while_the_service_runs_is_refused() {
     for engine in ["sqlite", "parquet"] {
@@ -1583,14 +1657,17 @@ fn converting_while_the_service_runs_is_refused() {
         // The running service may rewrite a -shm file at any time.
         let contents = || {
             let mut found = files(&data, "");
-            found.retain(|path, _| !path.to_string_lossy().ends_with("-shm"));
+            for (path, bytes) in &mut found {
+                if path.to_string_lossy().ends_with("-shm") {
+                    bytes.fill(0);
+                }
+            }
             found
         };
-        let before = (listing(&data), contents());
+        let before = contents();
 
         let run = convert(&server.dir);
-        assert_eq!(listing(&data), before.0, "{engine}");
-        assert!(contents() == before.1, "{engine}: a file changed");
+        assert_eq!(changed(&before, &contents()), [""; 0], "{engine}");
         assert_eq!(run.status.code(), Some(1), "{engine}: {}", run.stdout);
         assert_eq!(run.stdout, "", "{engine}");
         assert_eq!(
@@ -1610,11 +1687,7 @@ fn signals_that_are_not_converted_are_named() {
     let before = files(&dir.join("data/metrics"), "");
     let run = Running::spawn(convert_command(&dir)).finish(String::new());
     let after = files(&dir.join("data/metrics"), "");
-    assert_eq!(
-        after.keys().collect::<Vec<_>>(),
-        before.keys().collect::<Vec<_>>()
-    );
-    assert!(after == before, "a metrics file changed");
+    assert_eq!(changed(&before, &after), [""; 0]);
     assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -1792,12 +1865,11 @@ fn converted_logs_answer_like_sqlite_did() {
     let printed = format!("{NOT_LOGS}{lines}{}", log_summary(&dir, &days));
     let data = dir.join("data");
     let groups = counted(&SqliteLogStore::start(&data).unwrap(), days[0], now);
+    let copy = copy_of(&dir, "logs");
     assert_eq!(
-        counted(&ParquetLogHandle::start(&data).unwrap(), days[0], now),
+        counted(&ParquetLogHandle::start(&copy).unwrap(), days[0], now),
         groups
     );
-    // The threads of the handle release the lock of the store only after its drop.
-    drop(common::eventually(|| ParquetLogStore::open(&data).ok()));
 
     let server = Server::start_logs(dir, "parquet");
     assert_eq!(log_answers(&server, days[0], now), expected);
@@ -2295,7 +2367,16 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
     ingest_logs(&server, vec![line(day * DAY, "two")]);
     ingest_metrics(server.ingest, "svc", vec![gauge("two", day * DAY, 2)]);
     ingest_traces(&server, vec![span(2, 2, None, "two", day * DAY)]);
-    let dir = server.stop();
+    let dir = server.kill();
+    // The state of a server that exited while SQLite closed: a live WAL without its -shm.
+    let shms = ["logs", "metrics", "traces"].map(|signal| {
+        let main = day_file_of(&dir, signal, day);
+        let wal = fs::metadata(format!("{}-wal", main.display()));
+        assert!(wal.is_ok_and(|wal| wal.len() > 0), "no live WAL: {signal}");
+        let shm = PathBuf::from(format!("{}-shm", main.display()));
+        fs::remove_file(&shm).unwrap();
+        shm
+    });
     let before = files(&data, "");
 
     let run = convert_with(&dir, PARQUET);
@@ -2309,7 +2390,8 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
         )
     );
     assert!(!run.stdout.contains("rm "), "{}", run.stdout);
-    assert!(files(&data, "") == before, "a file changed");
+    assert_eq!(changed(&before, &files(&data, "")), [""; 0]);
+    assert!(shms.iter().all(|shm| shm.exists()), "no -shm was created");
 
     for path in files(&data, ".sqlite").keys() {
         fs::remove_file(path).unwrap();
@@ -2406,7 +2488,7 @@ fn a_logs_day_that_differs_only_in_records_without_a_time_is_not_the_converted_o
     );
     assert!(run.stderr.contains(&refused), "{}", run.stderr);
     assert!(!run.stdout.contains("rm "), "{}", run.stdout);
-    assert!(files(&data, "") == before, "a file changed");
+    assert_eq!(changed(&before, &files(&data, "")), [""; 0]);
 
     for path in files(&data, ".sqlite").keys() {
         fs::remove_file(path).unwrap();
