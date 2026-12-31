@@ -22,7 +22,7 @@ use tinyobserve_telemetry_otlp::{
     SpanEvent, SpanLink, SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value,
     metric, number_data_point,
 };
-use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetLogStore, ParquetMetricStore};
+use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetMetricStore};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
 
 mod common;
@@ -381,14 +381,13 @@ fn points_are_stored_in_parquet_queried_and_kept_once_over_a_retry() {
     ingest_metrics(server.ingest, "svc", batch);
     let tags = server.post("/api/metrics/tags", &body);
     assert_eq!(tags["series"], 1, "{tags}");
-    let data = server.dir.join("data");
     let metrics = server.metrics_dir();
     let dir = server.stop();
-    let store = ParquetMetricStore::open(&data).unwrap();
+    let copy = copy_of(&dir, "metrics");
+    let store = ParquetMetricStore::open(&copy).unwrap();
     assert_eq!(store.scan_metrics(0, u64::MAX).unwrap().len(), 1);
     let mut files = fs::read_dir(metrics).unwrap();
     assert!(files.all(|file| !file.unwrap().path().to_string_lossy().contains(".sqlite")));
-    drop(dir);
 }
 
 #[test]
@@ -1231,10 +1230,38 @@ fn the_summary_lists_the_shm_that_reading_a_wal_created() {
     assert!(after == before, "the main file or the WAL changed");
 }
 
+/// A copy of the Parquet store of `signal`, whose writer has ended. A child that another test forks
+/// can hold the lock of a store this process closed; nothing else ever opens the lock of a copy.
+fn copy_of(dir: &Path, signal: &str) -> common::Tree {
+    let copy = common::Tree(dir.join("copy"));
+    let to = copy.join(signal);
+    fs::create_dir_all(&to).unwrap();
+    for file in fs::read_dir(dir.join("data").join(signal)).unwrap() {
+        let file = file.unwrap();
+        if !file.file_name().to_string_lossy().contains(".sqlite") {
+            fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    }
+    copy
+}
+
 /// The Points of `day` as the Parquet store holds them.
 fn stored_points(dir: &Path, day: u64) -> Vec<Point> {
-    let store = ParquetMetricStore::open(&dir.join("data")).unwrap();
+    let copy = copy_of(dir, "metrics");
+    let store = ParquetMetricStore::open(&copy).unwrap();
     store.scan_metrics(day * DAY, (day + 1) * DAY).unwrap()
+}
+
+#[test]
+fn a_lock_left_on_a_closed_store_does_not_stop_a_test_from_reading_it() {
+    let server = Server::start(common::tmp("parquet_left_lock"), "parquet");
+    let time = now_nanos();
+    ingest_metrics(server.ingest, "svc", vec![gauge("temp", time, 7)]);
+    let dir = server.stop();
+    // Stands for the copy of the lock file that a forked child holds.
+    let held = fs::File::open(dir.join("data/metrics/lock")).unwrap();
+    held.try_lock().unwrap();
+    assert_eq!(stored_points(&dir, time / DAY).len(), 1);
 }
 
 fn times_and_values(dir: &Path, day: u64) -> Vec<(u64, PointValue)> {
@@ -1792,12 +1819,11 @@ fn converted_logs_answer_like_sqlite_did() {
     let printed = format!("{NOT_LOGS}{lines}{}", log_summary(&dir, &days));
     let data = dir.join("data");
     let groups = counted(&SqliteLogStore::start(&data).unwrap(), days[0], now);
+    let copy = copy_of(&dir, "logs");
     assert_eq!(
-        counted(&ParquetLogHandle::start(&data).unwrap(), days[0], now),
+        counted(&ParquetLogHandle::start(&copy).unwrap(), days[0], now),
         groups
     );
-    // The threads of the handle release the lock of the store only after its drop.
-    drop(common::eventually(|| ParquetLogStore::open(&data).ok()));
 
     let server = Server::start_logs(dir, "parquet");
     assert_eq!(log_answers(&server, days[0], now), expected);
