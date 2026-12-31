@@ -6529,11 +6529,13 @@ fn a_receipt_is_not_taken_for_batch_keys() {
             .unwrap()
             .append(&[record(3, &attrs("svc"))])
             .unwrap();
+        let keys = match keys {
+            "" => String::new(),
+            keys => format!("INSERT INTO batches(key) VALUES {keys}"),
+        };
         Connection::open(dir.join("logs/1970-01-01.sqlite"))
             .unwrap()
-            .execute_batch(&format!(
-                "DELETE FROM batches; INSERT INTO batches(key) VALUES {keys}; {receipts}"
-            ))
+            .execute_batch(&format!("DELETE FROM batches; {keys}; {receipts}"))
             .unwrap();
         identified(LogDay::open(&dir, 0)).batch_keys
     };
@@ -6545,6 +6547,10 @@ fn a_receipt_is_not_taken_for_batch_keys() {
     assert_ne!(
         digest("two-receipts", "(1)", &format!("{insert} (2, 3), (4, 5)")),
         digest("one-receipt", "(1), (2), (3)", &format!("{insert} (4, 5)"))
+    );
+    assert_ne!(
+        digest("negative-keys", "(-9), (-5), (1)", ""),
+        digest("only-a-receipt", "", &format!("{insert} (-9, -5)"))
     );
 }
 
@@ -6579,6 +6585,7 @@ fn an_unchanged_day_keeps_its_identity() {
         .unwrap();
     assert_eq!(batches, 0);
     assert_eq!(identified(TraceDay::open(&dir, 0)), before);
+
     // A logs file from before the receipts table counts as one without receipts.
     let dir = temp_dir("export-identity-older-logs");
     SqliteStore::open(&dir)
