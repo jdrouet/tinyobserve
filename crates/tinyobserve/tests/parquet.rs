@@ -22,7 +22,7 @@ use tinyobserve_telemetry_otlp::{
     SpanEvent, SpanLink, SpanStatus, Sum, Summary, SummaryDataPoint, ValueAtQuantile, any_value,
     metric, number_data_point,
 };
-use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetMetricStore};
+use tinyobserve_telemetry_parquet::{ParquetLogHandle, ParquetLogStore, ParquetMetricStore};
 use tinyobserve_telemetry_sqlite::SqliteLogStore;
 
 mod common;
@@ -1796,6 +1796,8 @@ fn converted_logs_answer_like_sqlite_did() {
         counted(&ParquetLogHandle::start(&data).unwrap(), days[0], now),
         groups
     );
+    // The threads of the handle release the lock of the store only after its drop.
+    drop(common::eventually(|| ParquetLogStore::open(&data).ok()));
 
     let server = Server::start_logs(dir, "parquet");
     assert_eq!(log_answers(&server, days[0], now), expected);
