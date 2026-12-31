@@ -667,13 +667,13 @@ Until you delete the SQLite files, both copies are on the disk. The command also
 
 As an example, this is what one generated day took on a small cloud server with 2 virtual CPUs (AMD EPYC 7J13), 1 GB of memory and a slow disk. The day had no Parquet data before and was not in the page cache. Each value is the median of three runs, with the lowest and highest time in parentheses:
 
-| Signal | Rows in the day | SQLite files | Parquet file | Extra space during the run | Time | Memory |
+| Signal | Rows in the day | SQLite files | Parquet file | Peak growth of the data directory, Parquet file included | Time | Memory |
 |---|---|---|---|---|---|---|
 | Metrics | 10.5 million metric points | 758 MB | 64 MB | 131 MB | 6 min 46 s (6 min 46 s to 6 min 48 s) | 58 MB |
 | Logs | 27,360 log records | 88 MB | 16 MB | 33 MB | 9.1 s (8.9 to 9.2 s) | 42 MB |
 | Traces | 532,800 spans | 309 MB | 27 MB | 55 MB | 49 s (44 to 52 s) | 43 MB |
 
-These numbers vary with your data and your host. The generated logs day is small, so compare your days with the rows and sizes in the table. On an 8-core host with an SSD, the metrics day took a bit more than 3 minutes and about 120 MB of memory, and a logs day of 2 million records took about 15 seconds: 492 MB of SQLite files became a 72 MB Parquet file. The extra space was sampled each second, so the real peak can be a little higher.
+These numbers vary with your data and your host. The generated logs day is small, so compare your days with the rows and sizes in the table. On an 8-core host with an SSD, the metrics day took a bit more than 3 minutes and about 120 MB of memory, and a logs day of 2 million records took about 15 seconds: 492 MB of SQLite files became a 72 MB Parquet file. The growth was sampled each second, so the real peak can be a little higher.
 
 Plan for this much free space:
 
@@ -685,9 +685,9 @@ Check the free space with `df`. Both copies count for `disk_cap_percent`: if the
 
 ##### Time
 
-The command converts one day after another, so multiply the time of a day by the number of days you keep. With the days and the server above and the default Retention, 30 days of metrics would take almost 3 and a half hours, and 7 days of logs and traces about 7 minutes. tinyobserve is stopped all that time.
+The command converts one day after another, so multiply the time of a day by the number of days you keep. With the days and the server above and the default Retention, 30 days of metrics would take almost 3 and a half hours, and 7 days of logs and traces about 7 minutes. tinyobserve is stopped all that time. Running the command again on days already converted is shorter: about 1 minute for that metrics day.
 
-During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both above the time you expect: on the server above, one day of metrics already took longer than 5 minutes.
+During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise `max_elapsed_time` above the time you expect, and `queue_size` to hold what arrives in that time: on the server above, one day of metrics already took longer than 5 minutes.
 
 ##### With the systemd package or a manual install
 
