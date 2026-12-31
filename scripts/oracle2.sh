@@ -13,6 +13,8 @@ HOST=oracle2
 LOCK=/run/lock/tinyobserve-oracle2.lock
 MAX_LOAD=0.5
 DATASET_START=1796860800
+# The one UTC day of the generated dataset.
+DAY=$(date -u -d "@$DATASET_START" +%F)
 TUNNEL_INGEST=24318
 TUNNEL_API=28080
 REMOTE_INGEST=34318
@@ -169,6 +171,10 @@ STOP='p=$(cat server.pid); d=$(pwd -P); mine() { [ "$(readlink "/proc/$p/cwd" 2>
 
 TIME='/usr/bin/time -o rusage -f "%e %U %S %M"'
 
+# Runs a command in the run directory and records the CPU counters around it and the size of a directory each second.
+# The sampler also ends with the run, in case a teardown misses its pid.
+MEASURE='d=$1; shift; du -sb "$d" >disk || exit 1; while sleep 1 && [ -e open ]; do du -sb "$d"; done >>disk 2>/dev/null & l=$!; head -n 1 /proc/stat >cpu; "$@" & p=$!; echo "$l $p" >>pids; wait "$p"; s=$?; head -n 1 /proc/stat >>cpu; kill "$l" 2>/dev/null; exit "$s"'
+
 PERF='sudo -n perf record -e cpu-clock -F 99 --call-graph dwarf --no-buildid-cache -q'
 
 # Folds perf script text (comm line, tab-indented "ip sym" frames leaf first, blank line) into "comm;root;...;leaf count" lines.
@@ -243,7 +249,7 @@ BENCH_RESULT='. as $runs | ($runs | map(.samples) | add) as $all | ($all | stats
 LOAD_RESULT='. as $runs | '"$COMMON"' + {scenario: $scenario, dataset_start: $dstart, env: $env[0], runs: $runs}
   + summarize + ($runs | load_usage) + {http_probe_ms: $probe[0], network: "k6 ran on the workstation through an SSH tunnel to oracle2; every latency includes the tunnel"}'
 
-profile='' profiled=0 release_wait=120 work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run=''
+profile='' profiled=0 release_wait=120 work='' lock_pid='' child='' k6_pid='' staged='' verdict=none held='' refused='' tunnel_open='' released='' lock_status=0 run='' flag='' merging=''
 
 x() { "$@" 7>&-; }
 log() { echo "oracle2: $*" >&2; }
@@ -255,6 +261,7 @@ usage() {
   echo "usage: scripts/oracle2.sh bench STORE SCENARIO --mode cold|warm [--commit REV] [--size small|6h|day] [--engine sqlite|parquet|parquet-merged|parquet-compacted] [--runs N] [--out FILE] [--profile]" >&2
   echo "       scripts/oracle2.sh load SCENARIO --mode cold|warm [--commit REV] [--size small|day] [--engine sqlite|parquet] [--runs N] [--out FILE]" >&2
   echo "       scripts/oracle2.sh check" >&2
+  echo "bench STORE convert times tinyobserve convert on a SQLite day ingested on the workstation; it takes no other engine and no --profile." >&2
   echo "--profile writes FILE.folded and FILE.txt (--out is the stem) and no result file." >&2
   echo "A run first removes the work directory and SSH tunnel of an earlier run whose process is gone. A reused pid keeps them until that process ends; a run killed before it wrote its pid leaves a directory that is skipped; a directory under another TMPDIR is not seen." >&2
   exit 2
@@ -297,7 +304,9 @@ bench_line_ok() {
 }
 load_line() { x jq -c --arg c "$1" --argjson s "${3:-null}" --argjson h "${4:-null}" --argjson k "${5:-null}" '{command: $c, summary: ., server: $s, k6: $k, k6_host: $h}' "$2"; }
 # Parses the last line of a GNU time -f "%e %U %S %M" file.
-rusage_json() { x tail -n 1 "$1" | x jq -Rc 'split(" ") | map(tonumber + 0) | {wall_s: .[0], user_s: .[1], sys_s: .[2], max_rss_kib: .[3]}'; }
+rusage_json() { x tail -n 1 "$1" | x jq -Rec 'split(" ") | map(tonumber + 0)
+  | if length == 4 and all(.[]; . >= 0 and (isnan | not) and (isinfinite | not))
+    then {wall_s: .[0], user_s: .[1], sys_s: .[2], max_rss_kib: .[3]} else error("not a resource use line") end'; }
 # Turns find -printf "%s %P\n" lines into [{path, bytes}], sorted by path.
 files_json() { x jq -Rsc 'split("\n") | map(select(length > 0) | capture("^(?<b>[0-9]+) (?<p>.+)$") | {path: .p, bytes: (.b | tonumber)}) | sort_by(.path)' "$1"; }
 # Takes two PROC samples of the server (one key=value per line) and returns its CPU seconds and peak RSS.
@@ -557,15 +566,38 @@ run_check() {
   engine_case 'commit not found' bench metrics rate --engine parquet-compacted
   engine_case 'commit not found' bench metrics compact --engine parquet
   # Runs run_bench against a fake oracle2 and prints its commands, then the new fields of its result.
+  # A fault name makes the fake convert misbehave.
   bench_case() (
-    store=metrics scenario=$1 engine=$2 mode=$3 runs=2 sha=abc size=small cmd=bench runner=r inv=i profile='' run=/r work=$t/bc
+    store=${4:-metrics} scenario=$1 engine=$2 mode=$3 runs=2 sha=abc size=small cmd=bench runner=r inv=i profile='' run=/r work=$t/bc
+    fault=${5:-}
     rm -rf "$work" && mkdir "$work"
+    echo '{"items":5}' >"$work/setup.json"
+    case $store in logs) noun="log records" again="logs " ;; traces) noun=spans again="traces " ;; *) noun="metric points" again='' ;; esac
     echo '{"preflight":{},"host":{}}' >"$work/pre.json"
     # shellcheck disable=SC2329
     wrapped() {
-      local c=${1#"$TIME "} s=1 extra=''
+      local c=${1#"$TIME "} s=1 extra='' rows=5
+      case $1 in
+        "sh -c '$MEASURE' measure db/run-1 "*)
+          c=${1#"sh -c '$MEASURE' measure db/run-1 "}
+          echo "measure: ${c#"$TIME "}" >>"$work/calls"
+          echo "1 1 1 1" >"$work/fake-rusage"
+          [ "$fault" != rows ] || rows=4
+          [ "$fault" = noparquet ] || touch "$work/parquet"
+          touch "$work/locks"
+          echo "2026-12-10: $rows $noun converted"
+          [ "$fault" != exit ]
+          return ;;
+      esac
       echo "${c#./tinyobserve-storage-bench }" >>"$work/calls"
-      case $c in rm*) return 0 ;; esac
+      case $c in
+        "./tinyobserve convert "*)
+          echo "2 2 2 2" >"$work/fake-rusage"
+          if [ "$fault" = second ]; then echo "2026-12-10: 5 $noun converted"; else echo "2026-12-10: ${again}already converted"; fi
+          return ;;
+        "rm db/"*.parquet) rm "$work/parquet"; return ;;
+        rm*) return 0 ;;
+      esac
       case $c in *"--runs 2"*) s=1,2 ;; esac
       case $c in *"--scenario ingest"*"--engine parquet"*) extra=',"append_max_ns":7' ;; esac
       case $c in *--merge-every*) extra=$extra',"merges":3' ;; esac
@@ -574,7 +606,30 @@ run_check() {
     # shellcheck disable=SC2329
     drop() { echo drop >>"$work/calls"; }
     # shellcheck disable=SC2329
-    remote() { case $1 in *rusage) echo "1 1 1 1" ;; esac; }
+    remote() {
+      case $1 in
+        *find*)
+          local db=10 shm="1 $store/2026-12-10.sqlite-shm" pq="7 $store/2026-12-10.parquet" wal="20 $store/2026-12-10.sqlite-wal"
+          [ -e "$work/locks" ] || case $fault in
+            noshm) shm='' ;;
+            newwal) wal='' ;;
+          esac
+          [ ! -e "$work/locks" ] || case $fault in
+            resized) db=11 ;;
+            gone) shm='' ;;
+            empty) pq="0 $store/2026-12-10.parquet" ;;
+            otherday) pq="7 $store/2026-12-11.parquet" ;;
+          esac
+          printf '%s\n' "$db $store/2026-12-10.sqlite" "$wal" "$shm"
+          [ ! -e "$work/locks" ] || printf '0 lock\n0 %s/lock\n' "$store"
+          [ ! -e "$work/parquet" ] || echo "$pq"
+          [ "$fault" != tmp ] || [ ! -e "$work/locks" ] || echo "5 $store/2026-12-10.parquet.tmp" ;;
+        *rusage) if [ -e "$work/fake-rusage" ]; then cat "$work/fake-rusage"; else echo "1 1 1 1"; fi ;;
+        *"cat cpu disk")
+          printf '%s\n' "cpu  100 0 0 0 0 0 0 0 0 0" "cpu  250 0 50 100 0 0 0 100 0 0"
+          [ "$fault" = nosize ] || printf '%s\tdb/run-1\n' 100 250 120 ;;
+      esac
+    }
     # shellcheck disable=SC2329
     settle() { echo '{}' >"$work/start.json"; }
     # shellcheck disable=SC2329
@@ -622,6 +677,111 @@ drop
 $co --commit abc $p --db compact-2/run-1 --runs 1
 rm -rf compact-2
 [\"parquet\",\"./tinyobserve-storage-bench $in --db compact-1 --commit abc --runs 1 $p\",[\"absent\",\"absent\"]]"
+  cv="./tinyobserve convert --config config.toml"
+  rm1="rm db/run-1/metrics/2026-12-10.parquet"
+  cold="drop
+measure: $cv
+drop
+$cv
+$rm1"
+  warm="measure: $cv
+$cv
+$rm1"
+  # The last line bench_case prints is checked with the fields below.
+  expect "cold convert commands" "$(bench_case convert sqlite cold | sed '$d')" "$cold
+$cold"
+  u='{"wall_s":1,"user_s":1,"sys_s":1,"max_rss_kib":1}'
+  u2='{"wall_s":2,"user_s":2,"sys_s":2,"max_rss_kib":2}'
+  files='[{"path":"lock","bytes":0},{"path":"metrics/2026-12-10.parquet","bytes":7},{"path":"metrics/2026-12-10.sqlite","bytes":10},{"path":"metrics/2026-12-10.sqlite-shm","bytes":1},{"path":"metrics/2026-12-10.sqlite-wal","bytes":20},{"path":"metrics/lock","bytes":0}]'
+  one="[\"$cv\",[1000000000],5,25,31,7,150,$u,$u2,$files]"
+  expect "convert fields" "$(jq -c '[.runs[] | [.command, .samples, .items, .steal_percent, .sqlite_bytes, .parquet_bytes, .disk_growth_bytes, .rusage, .second_rusage, .store_files]]' "$t/bc/result.json")" "[$one,$one]"
+  expect "warm convert commands" "$(bench_case convert sqlite warm | sed '$d')" "$warm
+$warm"
+  for sg in logs traces; do
+    bench_case convert sqlite cold "$sg" >/dev/null 2>"$t/conv.err" || true
+    expect "convert $sg is published" "$(jq -c '[.store, .items]' "$t/bc/result.json" 2>/dev/null)" "[\"$sg\",5]"
+  done
+  # Takes a fault and the message it must end with: the status, the message count and whether a result exists.
+  fault_case() {
+    local a=0
+    bench_case convert sqlite cold metrics "$1" >/dev/null 2>"$t/conv.err" || a=$?
+    expect "convert fault $1" "$a $(grep -c "$2" "$t/conv.err") $([ -e "$t/bc/result.json" ] && echo yes || echo no)" "1 1 no"
+  }
+  fault_case exit 'run 1 failed'
+  fault_case rows 'run 1 did not convert 5 rows'
+  fault_case second 'did not find the day converted'
+  fault_case noparquet 'run 1 left unexpected files'
+  fault_case tmp 'run 1 left unexpected files'
+  fault_case resized 'run 1 left unexpected files'
+  fault_case gone 'run 1 left unexpected files'
+  fault_case empty 'run 1 left unexpected files'
+  fault_case otherday 'run 1 left unexpected files'
+  fault_case newwal 'run 1 left unexpected files'
+  expect "unexpected files are named" "$(grep -c 'left unexpected files: .*"metrics/2026-12-10.sqlite-wal","bytes":20' "$t/conv.err")" 1
+  a=0
+  bench_case convert sqlite cold metrics noshm >/dev/null 2>"$t/conv.err" || a=$?
+  expect "convert may add the shm file" "$a $(jq -c '[.runs[].sqlite_bytes]' "$t/bc/result.json" 2>/dev/null)" "0 [30,31]"
+  fault_case nosize 'cannot compute the disk growth of run 1'
+  printf 'cpu\ncpu\n' >"$t/nosize"
+  expect "disk growth without a size line" "$(disk_growth "$t/nosize" || echo failed)" failed
+  printf 'cpu\ncpu\n100\tdb\ndu:\tdb\n' >"$t/badsize"
+  expect "disk growth with a bad size line" "$(disk_growth "$t/badsize" || echo failed)" failed
+  # MEASURE for real. The command keeps its bytes until the sampler saw them, for at most 10 s, so a slow host cannot miss them.
+  mkdir -p "$t/m/db"
+  # The file exists before the first sample, for a du that counts the size of directories.
+  touch "$t/m/open" "$t/m/pids" "$t/m/db/f"
+  a=0
+  (cd "$t/m" && sh -c "$MEASURE" measure db sh -c 'head -c 5000000 /dev/zero >db/f; sleep 1.5; i=0; while ! awk "\$1 >= 5000000 { f = 1 } END { exit !f }" disk && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; rm db/f; exit 3') || a=$?
+  cat "$t/m/cpu" "$t/m/disk" >"$t/m/out"
+  expect "measure" "$a $(grep -c '^cpu ' "$t/m/cpu") $(disk_growth "$t/m/out") $(wc -w <"$t/m/pids")" "3 2 5000000 2"
+  a=0
+  (cd "$t/m" && sh -c "$MEASURE" measure none touch ran) 2>/dev/null || a=$?
+  expect "measure without the directory" "$a $([ -e "$t/m/ran" ] && echo ran || echo "not run")" "1 not run"
+  : >"$t/m/pids"
+  (cd "$t/m" && exec sh -c "$MEASURE" measure db sleep 6) 2>/dev/null &
+  sg=$!
+  for ((a = 0; a < 100; a++)); do
+    [ ! -s "$t/m/pids" ] || break
+    sleep 0.1
+  done
+  local sampler='' cpid=''
+  read -r sampler cpid <"$t/m/pids" || true
+  a="$(kill -0 "$sampler" 2>/dev/null && echo alive || echo gone)"
+  rm "$t/m/open"
+  for ((b = 0; b < 40; b++)); do
+    kill -0 "$sampler" 2>/dev/null || break
+    sleep 0.1
+  done
+  a="$a $(kill -0 "$sampler" 2>/dev/null && echo alive || echo gone) $(kill -0 "$cpid" 2>/dev/null && echo alive || echo gone)"
+  expect "the sampler ends with the run" "$a" "alive gone alive"
+  kill "$cpid" 2>/dev/null || true
+  wait "$sg" || true
+  ci_case() (
+    store=logs sha=abc work=$t/ci
+    rm -rf "$work" && mkdir -p "$work/remote/data" "$work/release/usr/bin"
+    printf '#!/bin/sh\nmkdir -p db/run-1\necho '\''%s'\''\n' "$1" >"$work/remote/tinyobserve-storage-bench"
+    chmod +x "$work/remote/tinyobserve-storage-bench"
+    echo bin >"$work/release/usr/bin/tinyobserve"
+    convert_input
+  )
+  has() { local f; for f; do if [ -e "$t/ci/remote/$f" ]; then printf '%s=1 ' "$f"; else printf '%s=0 ' "$f"; fi; done; }
+  a=0
+  ci_case '{"commit":"abc","samples":[1],"items":5}' || a=$?
+  expect "convert input" "$a $(has db/run-1 data tinyobserve-storage-bench tinyobserve)" "0 db/run-1=1 data=0 tinyobserve-storage-bench=0 tinyobserve=1 "
+  expect "convert config" "$(cat "$t/ci/remote/config.toml" 2>/dev/null)" '[ingest]
+tokens = ["unused"]
+
+[storage]
+data_dir = "db/run-1"
+logs = "parquet"'
+  a=0
+  ci_case '{}' 2>/dev/null || a=$?
+  expect "convert input with a bad bench line" "$a $(has data)" "1 data=1 "
+  for sg in logs metrics traces; do
+    engine_case 'commit not found' bench "$sg" convert
+  done
+  engine_case '^usage:' bench metrics convert --engine parquet
+  engine_case '^usage:' bench metrics convert --profile
   printf 'bench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 leaf_a\n\t56 <[u8; 32] as X>::f\n\t57 main\n\nbench \n\t55 [unknown]\n\t56 <impl X for Y>::run\n\t57 main\n\na;b \n\t55 leaf_a\n' >"$t/perf.txt"
   expect "fold" "$(awk "$FOLD" "$t/perf.txt" | LC_ALL=C sort)" 'a:b;leaf_a 1
 bench;main;<[u8: 32] as X>::f;leaf_a 2
@@ -638,6 +798,9 @@ bench;main;<impl X for Y>::run;[unknown] 1'
   expect "profile flag with load" "$a $(grep -c '^usage:' "$t/pl.out")" "2 1"
   printf '12.34 10.00 1.50 204800\n' >"$t/ru.txt"
   expect "rusage" "$(rusage_json "$t/ru.txt")" '{"wall_s":12.34,"user_s":10,"sys_s":1.5,"max_rss_kib":204800}'
+  printf '1.23 1.00 0.12\n' >"$t/ru3.txt"
+  expect "rusage of a truncated line" "$(rusage_json "$t/ru3.txt" >/dev/null 2>&1 && echo yes || echo no)" no
+  expect "rusage of an empty file" "$(rusage_json /dev/null >/dev/null 2>&1 && echo yes || echo no)" no
   printf 'Command exited with non-zero status 1\n12.34 10.00 1.50 204800\n' >"$t/ru2.txt"
   expect "rusage after a status line" "$(rusage_json "$t/ru2.txt")" '{"wall_s":12.34,"user_s":10,"sys_s":1.5,"max_rss_kib":204800}'
   bu() { printf '%s' "$1" | jq -c "${JQ_LIB}bench_usage | [[.cpu_percent.median, .cpu_percent.min, .cpu_percent.max], [.max_rss_kib.median, .max_rss_kib.min, .max_rss_kib.max]] | map(map(if type == \"number\" then . + 0 else . end))"; }
@@ -711,7 +874,7 @@ bench;main;<impl X for Y>::run;[unknown] 1'
   expect "sweep skips an unreadable pid file and goes on" "$(kept nopidread zlast)" "$(if [ "$root" = 1 ]; then echo 00; else echo 10; fi)"
   expect "sweep forces the diagnostic of a check" "$(grep -c -- '-O check' "$t/sweep.ssh") $(grep -c -- '-o LogLevel=ERROR -O check' "$t/sweep.ssh")" "5 5"
   expect "mocks removed" "$(type -t sleep) $(type -t ssh) $(type -t rm)" "$mocks"
-  case $SUPERVISOR$WRAP$PROC$FOLD in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
+  case $SUPERVISOR$WRAP$PROC$FOLD$MEASURE in *"'"*) expect "no single quote in the remote scripts" found none ;; esac
   [ "$fail" -eq 0 ] || exit 1
   echo "check passed"
   exit 0
@@ -819,6 +982,15 @@ parse_pf() {
   '
 }
 
+# Ingests the SQLite day on the workstation, so that oracle2 only converts it.
+convert_input() {
+  (cd "$work/remote" && sh -c "$(untimed ingest db)") >"$work/setup.json" || die "setup failed"
+  bench_line_ok "$work/setup.json" "$sha" 1 || die "setup printed output that is not one result line: $(x head -c 300 "$work/setup.json")"
+  rm -rf "$work/remote/data" "$work/remote/tinyobserve-storage-bench"
+  cp "$work/release/usr/bin/tinyobserve" "$work/remote/"
+  printf '[ingest]\ntokens = ["unused"]\n\n[storage]\ndata_dir = "db/run-1"\n%s = "parquet"\n' "$store" >"$work/remote/config.toml"
+}
+
 lock_start() {
   mkfifo "$work/lock.in"
   "${SSH[@]}" "$HOST" \
@@ -922,15 +1094,62 @@ bench_one() {
     die "run $2 printed output that is not one result line with $3 sample(s): $(x head -c 300 "$work/b.out")"
   fi
   [ -z "$profile" ] || return 0
-  remote "cat $run/rusage" >"$work/rusage" || die "cannot read the resource use of run $2"
-  usage=$(rusage_json "$work/rusage") || die "run $2 left no usable resource use"
+  read_rusage "$2"
   files=null
-  if [ -n "${4:-}" ]; then
-    remote "cd $run && find $4 -type f -printf \"%s %P\\n\"" >"$work/files" || die "cannot list the store files of run $2"
-    files=$(files_json "$work/files") || die "cannot read the store files of run $2"
-  fi
+  [ -z "${4:-}" ] || list_files "$2" "$4"
   x jq -c --arg c "$cmd" --argjson u "$usage" --argjson f "$files" \
     '{command: $c, samples, items, rusage: $u, store_files: $f} + with_entries(select((.key | test("^(append_max|merge)")) and .value != null))' "$work/b.out" >>"$work/runs.jsonl"
+}
+
+# Takes a run number and a path in the run directory: sets files to the [{path, bytes}] under it.
+list_files() {
+  remote "cd $run && find $2 -type f -printf \"%s %P\\n\"" >"$work/files" || die "cannot list the store files of run $1"
+  files=$(files_json "$work/files") || die "cannot read the store files of run $1"
+}
+
+# Takes a run number: sets usage to the resource use of its last timed command.
+read_rusage() {
+  remote "cat $run/rusage" >"$work/rusage" || die "cannot read the resource use of run $1"
+  usage=$(rusage_json "$work/rusage") || die "run $1 left no usable resource use"
+}
+
+# Takes the two cpu lines and the du lines of MEASURE: the largest size minus the first one.
+disk_growth() {
+  x awk 'NR > 2 && $1 !~ /^[0-9]+$/ { bad = 1 } NR == 3 { b = m = $1 } NR > 3 && $1 > m { m = $1 }
+    END { if (bad || NR < 3) exit 1; print m - b }' "$1"
+}
+
+# Converts the day, converts it again while it is converted, and removes the Parquet file for the next run.
+convert_one() {
+  local cmd="./tinyobserve convert --config config.toml" rows files before usage first steal growth sizes
+  rows=$(x jq .items "$work/setup.json")
+  list_files "$1" db/run-1
+  before=$files
+  if [ "$mode" = cold ]; then drop; fi
+  wrapped "sh -c '$MEASURE' measure db/run-1 $TIME $cmd" >"$work/b.out" || die "run $1 failed: $cmd"
+  x grep -qxE "$DAY: $rows [a-z ]+ converted" "$work/b.out" || die "run $1 did not convert $rows rows: $(x head -c 300 "$work/b.out")"
+  read_rusage "$1"
+  first=$usage
+  remote "cd $run && cat cpu disk" >"$work/measure" || die "cannot read the measurements of run $1"
+  steal=$(steal_percent "$(x sed -n 1p "$work/measure")" "$(x sed -n 2p "$work/measure")") || die "cannot compute the steal of run $1"
+  growth=$(disk_growth "$work/measure") || die "cannot compute the disk growth of run $1"
+  if [ "$mode" = cold ]; then drop; fi
+  wrapped "$TIME $cmd" >"$work/b.out" || die "run $1 failed the second time: $cmd"
+  x grep -qxE "$DAY: ([a-z]+ )?already converted" "$work/b.out" || die "run $1: the second run did not find the day converted"
+  read_rusage "$1"
+  list_files "$1" db/run-1
+  # New lock files are expected, and the -shm of the day, which SQLite adds beside a -wal left without one.
+  # Anything else new, gone or resized is not.
+  sizes=$(x jq -nc --argjson b "$before" --argjson a "$files" --arg p "$store/$DAY.parquet" --arg shm "$store/$DAY.sqlite-shm" '
+    ($a - $b | map(select(.path != $shm and (.path | test("(^|/)lock$") | not)))) as $new
+    | if ($b - $a) == [] and ($new | length) == 1 and $new[0].path == $p and $new[0].bytes > 0
+      then {sqlite_bytes: ($b | map(.bytes) | add), parquet_bytes: $new[0].bytes} else error("unexpected files") end') ||
+    die "run $1 left unexpected files: $(x jq -nc --argjson b "$before" --argjson a "$files" '($a - $b) + ($b - $a)')"
+  wrapped "rm db/run-1/$store/$DAY.parquet" || die "cannot remove the Parquet file of run $1"
+  x jq -nc --arg c "$cmd" --argjson r "$rows" --argjson u "$first" --argjson s "$steal" --argjson g "$growth" \
+    --argjson b "$sizes" --argjson u2 "$usage" --argjson f "$files" \
+    '{command: $c, samples: [$u.wall_s * 1e9 | round], items: $r, rusage: $u, steal_percent: $s} + $b
+      + {disk_growth_bytes: $g, second_rusage: $u2, store_files: $f}' >>"$work/runs.jsonl"
 }
 
 # Turns the perf data of the bench runs into the folded stacks and the shares file; perf runs under the lock, inside the admission wrapper (ADR 0052).
@@ -975,6 +1194,8 @@ run_bench() {
     ingest) ;;
     # Each compact run ingests its own store; only the first command is recorded.
     compact) setup=$(untimed ingest compact-1) ;;
+    # Recorded only: convert_input ran it on the workstation.
+    convert) setup=$(untimed ingest db) ;;
     *)
       setup=$(untimed ingest db)
       wrapped "$setup" >/dev/null || die "setup failed"
@@ -1000,6 +1221,8 @@ run_bench() {
       bench_one "--db compact-$i/run-1 --runs 1" "$i" 1 "compact-$i"
       wrapped "rm -rf compact-$i" || die "cannot remove compact-$i"
     done
+  elif [ "$scenario" = convert ]; then
+    for ((i = 1; i <= runs; i++)); do convert_one "$i"; done
   elif [ "$mode" = warm ]; then
     bench_one "--db db/run-1 --runs $runs" 1 "$runs" "$stored"
   else
@@ -1109,7 +1332,7 @@ case $cmd in
     store=$2 scenario=$3
     shift 3
     case "$store $scenario" in
-      "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "logs compact" | "traces ingest" | "traces search" | "traces lookup" | "traces compact") ;;
+      "logs convert" | "metrics convert" | "traces convert" | "logs ingest" | "logs text-search" | "logs severity-counts" | "metrics ingest" | "metrics p95-by-service" | "metrics rate" | "metrics names" | "metrics compact" | "logs compact" | "traces ingest" | "traces search" | "traces lookup" | "traces compact") ;;
       *) usage ;;
     esac
     name=bench-$store-$scenario
@@ -1139,12 +1362,13 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 case $mode in cold | warm) ;; *) usage ;; esac
-[ -z "$profile" ] || [ "$cmd" = bench ] || usage
+[ -z "$profile" ] || { [ "$cmd" = bench ] && [ "$scenario" != convert ]; } || usage
 case "$cmd $size" in *" small" | *" day" | "bench 6h") ;; *) usage ;; esac
 engine=${engine:-sqlite}
 case $cmd:$engine:${store:-}:$scenario in
   load:sqlite:* | load:parquet:*) ;;
   load:* | bench:sqlite:*:compact | bench:parquet-merged:*:compact | bench:parquet-compacted:*:ingest | bench:parquet-compacted:*:compact) usage ;;
+  bench:parquet*:*:convert) usage ;;
   bench:sqlite:* | bench:parquet*:logs:* | bench:parquet*:metrics:* | bench:parquet*:traces:*) ;;
   *) usage ;;
 esac
@@ -1194,11 +1418,13 @@ if [ "$cmd" = bench ]; then packages="$packages tinyobserve-storage-bench"; fi
 log "building the dev tools from $sha12"
 printf '%s\n' "$DEV_DOCKERFILE" | docker build --platform linux/amd64 -f - --build-arg "RUST_IMAGE=$rust_image" \
   --build-arg "PACKAGES=$packages" --output "type=local,dest=$work/bin" "$work/src" >&2
-if [ "$cmd" = load ]; then
+if [ "$cmd" = load ] || [ "$scenario" = convert ]; then
   log "building tinyobserve from $sha12"
   features=
   [ "$engine" = sqlite ] || features=parquet
   docker build --platform linux/amd64 --build-arg "FEATURES=$features" --output "type=local,dest=$work/release" "$work/src" >&2
+fi
+if [ "$cmd" = load ]; then
   load_start=$(($(date +%s) - 86400))
   "$work/bin/tinyobserve-dataset-gen" --out "$work/data" --size "$size" --start "$load_start" >&2
   ingest_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -1207,6 +1433,7 @@ if [ "$cmd" = load ]; then
 else
   "$work/bin/tinyobserve-dataset-gen" --out "$work/remote/data" --size "$size" >&2
   cp "$work/bin/tinyobserve-storage-bench" "$work/remote/"
+  [ "$scenario" != convert ] || convert_input
 fi
 
 lock_start

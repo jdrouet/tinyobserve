@@ -1,0 +1,213 @@
+{
+  "kind": "bench",
+  "size": "day",
+  "mode": "cold",
+  "commit": "57f59719883e45d1c2b77add71d7f1639361be74",
+  "runner_commit": "27cd2f0697be6c0004e61226cc7dd47108af5c12",
+  "invocation": "scripts/oracle2.sh bench logs convert --mode cold --commit 57f5971 --runs 3",
+  "host": {
+    "name": "oracle2",
+    "cpu": "AMD EPYC 7J13 64-Core Processor",
+    "nproc": 2,
+    "mem_total_kib": 974032,
+    "kernel": "7.0.0-1017-oracle"
+  },
+  "preflight": {
+    "loadavg": [
+      0.12,
+      0.32,
+      0.62
+    ],
+    "service": "inactive",
+    "processes": 0,
+    "boinc": "paused",
+    "services": {
+      "otelcol-contrib": "active",
+      "crowdsec": "active"
+    },
+    "max_load": 0.5,
+    "loadavg_at_start": 0.24,
+    "service_at_start": "inactive",
+    "processes_at_start": 0,
+    "settle_wait_s": 0
+  },
+  "started_at": "2026-12-31T05:27:41Z",
+  "finished_at": "2026-12-31T05:29:33Z",
+  "steal_percent": 8.84,
+  "store": "logs",
+  "engine": "sqlite",
+  "scenario": "convert",
+  "seed": 1,
+  "dataset_start": 1796860800,
+  "setup_command": "./tinyobserve-storage-bench --store logs --scenario ingest --data data --db db --commit 57f59719883e45d1c2b77add71d7f1639361be74 --runs 1",
+  "runs": [
+    {
+      "command": "./tinyobserve convert --config config.toml",
+      "samples": [
+        8880000000
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 8.88,
+        "user_s": 3.21,
+        "sys_s": 2.03,
+        "max_rss_kib": 40944
+      },
+      "steal_percent": 29.85,
+      "sqlite_bytes": 88297384,
+      "parquet_bytes": 16460271,
+      "disk_growth_bytes": 32925812,
+      "second_rusage": {
+        "wall_s": 4.25,
+        "user_s": 0.01,
+        "sys_s": 0.04,
+        "max_rss_kib": 7876
+      },
+      "store_files": [
+        {
+          "path": "lock",
+          "bytes": 0
+        },
+        {
+          "path": "logs/2026-12-10.parquet",
+          "bytes": 16460271
+        },
+        {
+          "path": "logs/2026-12-10.sqlite",
+          "bytes": 84066304
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-shm",
+          "bytes": 32768
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-wal",
+          "bytes": 4198312
+        },
+        {
+          "path": "logs/lock",
+          "bytes": 0
+        }
+      ]
+    },
+    {
+      "command": "./tinyobserve convert --config config.toml",
+      "samples": [
+        9050000000
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 9.05,
+        "user_s": 2.58,
+        "sys_s": 1.68,
+        "max_rss_kib": 40852
+      },
+      "steal_percent": 20.47,
+      "sqlite_bytes": 88297384,
+      "parquet_bytes": 16460271,
+      "disk_growth_bytes": 30559063,
+      "second_rusage": {
+        "wall_s": 4.63,
+        "user_s": 0.01,
+        "sys_s": 0.03,
+        "max_rss_kib": 7876
+      },
+      "store_files": [
+        {
+          "path": "lock",
+          "bytes": 0
+        },
+        {
+          "path": "logs/2026-12-10.parquet",
+          "bytes": 16460271
+        },
+        {
+          "path": "logs/2026-12-10.sqlite",
+          "bytes": 84066304
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-shm",
+          "bytes": 32768
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-wal",
+          "bytes": 4198312
+        },
+        {
+          "path": "logs/lock",
+          "bytes": 0
+        }
+      ]
+    },
+    {
+      "command": "./tinyobserve convert --config config.toml",
+      "samples": [
+        9160000000
+      ],
+      "items": 27360,
+      "rusage": {
+        "wall_s": 9.16,
+        "user_s": 2.62,
+        "sys_s": 1.6,
+        "max_rss_kib": 41052
+      },
+      "steal_percent": 18.87,
+      "sqlite_bytes": 88297384,
+      "parquet_bytes": 16460271,
+      "disk_growth_bytes": 32925812,
+      "second_rusage": {
+        "wall_s": 4.05,
+        "user_s": 0.02,
+        "sys_s": 0.03,
+        "max_rss_kib": 7912
+      },
+      "store_files": [
+        {
+          "path": "lock",
+          "bytes": 0
+        },
+        {
+          "path": "logs/2026-12-10.parquet",
+          "bytes": 16460271
+        },
+        {
+          "path": "logs/2026-12-10.sqlite",
+          "bytes": 84066304
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-shm",
+          "bytes": 32768
+        },
+        {
+          "path": "logs/2026-12-10.sqlite-wal",
+          "bytes": 4198312
+        },
+        {
+          "path": "logs/lock",
+          "bytes": 0
+        }
+      ]
+    }
+  ],
+  "unit": "ns",
+  "median": 9050000000,
+  "min": 8880000000,
+  "max": 9160000000,
+  "samples": [
+    8880000000,
+    9050000000,
+    9160000000
+  ],
+  "items": 27360,
+  "items_per_second": null,
+  "max_rss_kib": {
+    "median": 40944,
+    "min": 40852,
+    "max": 41052
+  },
+  "cpu_percent": {
+    "median": 47.071823204419886,
+    "min": 46.06986899563319,
+    "max": 59.009009009009006
+  }
+}
