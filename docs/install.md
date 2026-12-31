@@ -665,15 +665,29 @@ Install a release that has the `convert` command first (sections 8 and 10). An e
 
 Until you delete the SQLite files, both copies are on the disk. The command also writes temporary files, one day at a time, and removes them when the day is done. So the peak is the SQLite files, plus the Parquet files, plus the temporary files of the largest day.
 
-For metrics, as an example, on one generated day of 10.5 million metric points with no Parquet data before, on an 8-core x86_64 host with an SSD, the SQLite files used 793 MB and the Parquet day file 64 MB. During the run, the data directory grew by at most 131 MB. So plan for free space of about a tenth of your SQLite metrics files, plus a tenth of the largest day. The ratio depends on your data. For days of any signal that the `parquet` engine already holds, add free space for a second copy of the Parquet files of the largest such day, because the day file is written again before the old files go. The command took a bit more than 3 minutes and about 120 MB of memory for that day. It converts one day after another, so 30 such days would keep tinyobserve stopped for about an hour and a half. A smaller host is slower.
+As an example, this is what one generated day took on a small cloud server with 2 virtual CPUs (AMD EPYC 7J13), 1 GB of memory and a slow disk. The day had no Parquet data before and was not in the page cache. Each value is the median of three runs, with the lowest and highest time in parentheses:
 
-For logs, as an indication from one generated day of 2 million log records on an 8-core x86_64 host with an SSD, with no Parquet data before: the SQLite file used 492 MB and the Parquet day file 72 MB. The data directory grew by at most 143 MB during the run. The command took about 15 seconds and about 60 MB of memory. Text compresses less than metric points, so plan for free space of about a sixth of your SQLite log files, plus a sixth of the largest day. The ratio depends on the text of your logs.
+| Signal | Rows in the day | SQLite files | Parquet file | Extra space during the run | Time | Memory |
+|---|---|---|---|---|---|---|
+| Metrics | 10.5 million metric points | 758 MB | 64 MB | 131 MB | 6 min 46 s (6 min 46 s to 6 min 48 s) | 58 MB |
+| Logs | 27,360 log records | 88 MB | 16 MB | 33 MB | 9.1 s (8.9 to 9.2 s) | 42 MB |
+| Traces | 532,800 spans | 309 MB | 27 MB | 55 MB | 49 s (44 to 52 s) | 43 MB |
 
-For traces, as an indication from one generated day of 530,000 spans on an 8-core x86_64 host with an SSD, with no Parquet data before: the SQLite file used 309 MB and the Parquet day file 27 MB. The data directory grew by at most 55 MB during the run. The command took about 7 seconds and about 70 MB of memory. A day file that tinyobserve last wrote before v0.12.0 has no index of start times, and converting the same day without that index took about 5 MB more memory. Plan for free space of about a tenth of your SQLite trace files, plus a tenth of the largest day. The ratio depends on the attributes of your spans.
+These numbers vary with your data and your host. The generated logs day is small, so compare your days with the rows and sizes in the table. On an 8-core host with an SSD, the metrics day took a bit more than 3 minutes and about 120 MB of memory, and a logs day of 2 million records took about 15 seconds: 492 MB of SQLite files became a 72 MB Parquet file. The extra space was sampled each second, so the real peak can be a little higher.
 
-During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both before you convert many days.
+Plan for this much free space:
+
+- Metrics and traces: about a tenth of all your SQLite files of the signal, plus a tenth of its largest day.
+- Logs: about a fifth of all your SQLite log files, plus a fifth of the largest day. Text compresses less.
+- Days that the `parquet` engine already holds: add a second copy of the Parquet files of the largest such day, because the day file is written again before the old files go.
 
 Check the free space with `df`. Both copies count for `disk_cap_percent`: if the use of the filesystem is above it when tinyobserve starts again, it deletes the oldest days, in both formats.
+
+##### Time
+
+The command converts one day after another, so multiply the time of a day by the number of days you keep. With the days and the server above and the default Retention, 30 days of metrics would take almost 3 and a half hours, and 7 days of logs and traces about 7 minutes. tinyobserve is stopped all that time.
+
+During the stop, the collector queues what it cannot send. It gives up on a batch after `retry_on_failure.max_elapsed_time`, 5 minutes by default, and its queue has a size limit (`sending_queue.queue_size`), so a long conversion can lose data. Raise both above the time you expect: on the server above, one day of metrics already took longer than 5 minutes.
 
 ##### With the systemd package or a manual install
 
