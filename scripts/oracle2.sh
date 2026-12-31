@@ -609,14 +609,18 @@ run_check() {
     remote() {
       case $1 in
         *find*)
-          local db=10 shm="1 $store/2026-12-10.sqlite-shm" pq="7 $store/2026-12-10.parquet"
+          local db=10 shm="1 $store/2026-12-10.sqlite-shm" pq="7 $store/2026-12-10.parquet" wal="20 $store/2026-12-10.sqlite-wal"
+          [ -e "$work/locks" ] || case $fault in
+            noshm) shm='' ;;
+            newwal) wal='' ;;
+          esac
           [ ! -e "$work/locks" ] || case $fault in
             resized) db=11 ;;
             gone) shm='' ;;
             empty) pq="0 $store/2026-12-10.parquet" ;;
             otherday) pq="7 $store/2026-12-11.parquet" ;;
           esac
-          printf '%s\n' "$db $store/2026-12-10.sqlite" "20 $store/2026-12-10.sqlite-wal" "$shm"
+          printf '%s\n' "$db $store/2026-12-10.sqlite" "$wal" "$shm"
           [ ! -e "$work/locks" ] || printf '0 lock\n0 %s/lock\n' "$store"
           [ ! -e "$work/parquet" ] || echo "$pq"
           [ "$fault" != tmp ] || [ ! -e "$work/locks" ] || echo "5 $store/2026-12-10.parquet.tmp" ;;
@@ -712,6 +716,11 @@ $warm"
   fault_case gone 'run 1 left unexpected files'
   fault_case empty 'run 1 left unexpected files'
   fault_case otherday 'run 1 left unexpected files'
+  fault_case newwal 'run 1 left unexpected files'
+  expect "unexpected files are named" "$(grep -c 'left unexpected files: .*"metrics/2026-12-10.sqlite-wal","bytes":20' "$t/conv.err")" 1
+  a=0
+  bench_case convert sqlite cold metrics noshm >/dev/null 2>"$t/conv.err" || a=$?
+  expect "convert may add the shm file" "$a $(jq -c '[.runs[].sqlite_bytes]' "$t/bc/result.json" 2>/dev/null)" "0 [30,31]"
   fault_case nosize 'cannot compute the disk growth of run 1'
   printf 'cpu\ncpu\n' >"$t/nosize"
   expect "disk growth without a size line" "$(disk_growth "$t/nosize" || echo failed)" failed
@@ -1129,12 +1138,13 @@ convert_one() {
   x grep -qxE "$DAY: ([a-z]+ )?already converted" "$work/b.out" || die "run $1: the second run did not find the day converted"
   read_rusage "$1"
   list_files "$1" db/run-1
-  # New lock files are expected; anything else new, gone or resized is not.
-  sizes=$(x jq -nc --argjson b "$before" --argjson a "$files" --arg p "$store/$DAY.parquet" '
-    ($a - $b | map(select(.path | test("(^|/)lock$") | not))) as $new
+  # New lock files are expected, and the -shm of the day, which SQLite adds beside a -wal left without one.
+  # Anything else new, gone or resized is not.
+  sizes=$(x jq -nc --argjson b "$before" --argjson a "$files" --arg p "$store/$DAY.parquet" --arg shm "$store/$DAY.sqlite-shm" '
+    ($a - $b | map(select(.path != $shm and (.path | test("(^|/)lock$") | not)))) as $new
     | if ($b - $a) == [] and ($new | length) == 1 and $new[0].path == $p and $new[0].bytes > 0
       then {sqlite_bytes: ($b | map(.bytes) | add), parquet_bytes: $new[0].bytes} else error("unexpected files") end') ||
-    die "run $1 left unexpected files"
+    die "run $1 left unexpected files: $(x jq -nc --argjson b "$before" --argjson a "$files" '($a - $b) + ($b - $a)')"
   wrapped "rm db/run-1/$store/$DAY.parquet" || die "cannot remove the Parquet file of run $1"
   x jq -nc --arg c "$cmd" --argjson r "$rows" --argjson u "$first" --argjson s "$steal" --argjson g "$growth" \
     --argjson b "$sizes" --argjson u2 "$usage" --argjson f "$files" \

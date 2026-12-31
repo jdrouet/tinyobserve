@@ -138,7 +138,7 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 | `runs[].rusage` | `{wall_s, user_s, sys_s, max_rss_kib}` of the whole bench process on oracle2, from GNU time, so process start and the untimed per-file decode are included. For `convert`, of the whole `tinyobserve convert` process instead. |
 | `runs[].store_files` | `[{path, bytes}]`, the files under the run's store directory after the process exited, with `-wal` and `-shm` sidecars, sorted by path. `ingest`, `compact`, `convert` and the queries of `parquet-merged` only; null for other queries. For `convert`, the files of the data directory after the second run. |
 | `runs[].steal_percent` | `convert` only, as `steal_percent` above, over this conversion alone |
-| `runs[].sqlite_bytes` | `convert` only: the size of all files of the data directory before the conversion. The `lock` files in it are empty. |
+| `runs[].sqlite_bytes` | `convert` only: the size of all files of the data directory before the conversion. The `lock` files in it are empty. A run can add the `-shm` file of the day, so later runs count it. |
 | `runs[].parquet_bytes` | `convert` only: the size of the Parquet day file after the conversion |
 | `runs[].disk_growth_bytes` | `convert` only: the largest sampled size of the data directory during the conversion, minus its size before. It is sampled each second, so it is a lower bound. |
 | `runs[].second_rusage` | `convert` only: as `rusage`, for a second `tinyobserve convert` on the day already converted |
@@ -151,7 +151,7 @@ Every latency in a load result includes the tunnel. `http_probe_ms` measures it 
 
 A bench run fails when the tool prints anything other than one result line with the expected commit and sample count. A query that reaches its deadline makes the run fail and no result is written.
 
-A `convert` run also fails when the setup ingest on the workstation does not print its one result line, when the conversion does not report the number of rows that ingest wrote, when the second run does not report the day as already converted, or when the data directory does not hold exactly the same SQLite files at the same sizes, the new Parquet day file and `lock` files.
+A `convert` run also fails when the setup ingest on the workstation does not print its one result line, when the conversion does not report the number of rows that ingest wrote, when the second run does not report the day as already converted, or when the data directory does not hold exactly the same SQLite files at the same sizes, the new Parquet day file and `lock` files; a new `-shm` file of the day is accepted.
 
 ## Load fields
 
