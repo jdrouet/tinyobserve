@@ -6480,7 +6480,34 @@ fn a_day_is_identified_by_its_rows_times_and_batch_keys() {
 }
 
 #[test]
-fn log_records_without_a_time_are_told_apart_by_their_times() {
+fn each_part_of_a_receipt_tells_log_days_apart() {
+    let stored = |name: &str, body: &str, received| {
+        let dir = temp_dir(&format!("export-identity-receipt-{name}"));
+        let resource = attrs("svc");
+        let untimed = LogRecord {
+            body: Some(AnyValue::String(body.into())),
+            ..record(0, &resource)
+        };
+        let mut store = SqliteStore::open(&dir).unwrap();
+        store.append(&[record(3, &resource)]).unwrap();
+        store.append_received(&[untimed], received).unwrap();
+        store.append(&[record(9, &resource)]).unwrap();
+        identified(LogDay::open(&dir, 0))
+    };
+    let first = stored("first", "one", 5);
+    for other in [stored("content", "two", 5), stored("time", "one", 6)] {
+        assert_ne!(first.batch_keys, other.batch_keys);
+        let batch_keys = first.batch_keys;
+        assert_eq!(
+            telemetry::DayIdentity {
+                batch_keys,
+                ..other
+            },
+            first
+        );
+    }
+
+    // Alone in its day, a record without a time also gives the day its times.
     let [first, second] = [5, 9].map(|received| {
         let dir = temp_dir(&format!("export-identity-untimed-{received}"));
         SqliteStore::open(&dir)
@@ -6489,10 +6516,36 @@ fn log_records_without_a_time_are_told_apart_by_their_times() {
             .unwrap();
         identified(LogDay::open(&dir, 0))
     });
-    assert_ne!(first, second);
-    assert_eq!(first.batch_keys, second.batch_keys);
+    assert_ne!(first.batch_keys, second.batch_keys);
     assert_eq!((first.oldest_unix_nano, first.newest_unix_nano), (5, 5));
     assert_eq!((second.oldest_unix_nano, second.newest_unix_nano), (9, 9));
+}
+
+#[test]
+fn a_receipt_is_not_taken_for_batch_keys() {
+    let digest = |name: &str, keys: &str, receipts: &str| {
+        let dir = temp_dir(&format!("export-identity-split-{name}"));
+        SqliteStore::open(&dir)
+            .unwrap()
+            .append(&[record(3, &attrs("svc"))])
+            .unwrap();
+        Connection::open(dir.join("logs/1970-01-01.sqlite"))
+            .unwrap()
+            .execute_batch(&format!(
+                "DELETE FROM batches; INSERT INTO batches(key) VALUES {keys}; {receipts}"
+            ))
+            .unwrap();
+        identified(LogDay::open(&dir, 0)).batch_keys
+    };
+    let insert = "INSERT INTO receipts(key, received) VALUES";
+    assert_ne!(
+        digest("keys", "(1), (2), (3)", ""),
+        digest("receipt", "(1)", &format!("{insert} (2, 3)"))
+    );
+    assert_ne!(
+        digest("two-receipts", "(1)", &format!("{insert} (2, 3), (4, 5)")),
+        digest("one-receipt", "(1), (2), (3)", &format!("{insert} (4, 5)"))
+    );
 }
 
 #[test]
@@ -6526,4 +6579,38 @@ fn an_unchanged_day_keeps_its_identity() {
         .unwrap();
     assert_eq!(batches, 0);
     assert_eq!(identified(TraceDay::open(&dir, 0)), before);
+    // A logs file from before the receipts table counts as one without receipts.
+    let dir = temp_dir("export-identity-older-logs");
+    SqliteStore::open(&dir)
+        .unwrap()
+        .append(&[record(3, &attrs("svc"))])
+        .unwrap();
+    Connection::open(dir.join("logs/1970-01-01.sqlite"))
+        .unwrap()
+        .execute_batch("DROP TABLE receipts")
+        .unwrap();
+    let before = identified(LogDay::open(&dir, 0));
+    SqliteStore::open(&dir)
+        .unwrap()
+        .ensure_open(Signal::Logs, "1970-01-01")
+        .unwrap();
+    let receipts: i64 = Connection::open(dir.join("logs/1970-01-01.sqlite"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM receipts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(receipts, 0);
+    assert_eq!(identified(LogDay::open(&dir, 0)), before);
+
+    // The store stays open, so the receipt is still in the WAL.
+    let dir = temp_dir("export-identity-receipt-checkpoint");
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .append_received(&[record(0, &attrs("svc"))], 5)
+        .unwrap();
+    let before = identified(LogDay::open(&dir, 0));
+    Connection::open(dir.join("logs/1970-01-01.sqlite"))
+        .unwrap()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    assert_eq!(identified(LogDay::open(&dir, 0)), before);
 }

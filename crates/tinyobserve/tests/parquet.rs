@@ -2299,7 +2299,7 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
     let run = convert_with(&dir, PARQUET);
     assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
     let name = day_name(day);
-    let refused = "not converted: SQLite has as many rows as when the day was converted, but their times or Batch keys differ";
+    let refused = "not converted: SQLite has as many rows as when the day was converted, but their times, Batch keys or receipts differ";
     assert_eq!(
         run.stderr,
         format!(
@@ -2321,4 +2321,99 @@ fn a_day_deleted_and_written_again_is_not_the_converted_one() {
         "{name}: already converted\n{name}: logs already converted\n{name}: traces already converted\n"
     );
     assert!(run.stdout.starts_with(&again), "{}", run.stdout);
+}
+
+/// What tells a logs file from another by the rule without receipts.
+fn keys_and_times(file: &Path) -> (Vec<i64>, (i64, i64, i64)) {
+    let conn = rusqlite::Connection::open(file).unwrap();
+    let mut select = conn
+        .prepare("SELECT key FROM batches ORDER BY key")
+        .unwrap();
+    let keys = select.query_map([], |row| row.get(0)).unwrap();
+    let times = conn
+        .query_row(
+            "SELECT count(*), min(time), max(time) FROM logs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    (keys.map(Result::unwrap).collect(), times)
+}
+
+/// Stores each record in its own request, the second without a time, all received at noon.
+fn store_around_an_untimed_record(data: &Path, day: u64, untimed: &str) {
+    let store = SqliteLogStore::start(data).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (time, body) in [
+        (day * DAY + SEC, "early"),
+        (0, untimed),
+        ((day + 1) * DAY - SEC, "late"),
+    ] {
+        let record = tinyobserve_telemetry::LogRecord {
+            time_unix_nano: time,
+            observed_time_unix_nano: 0,
+            severity_number: 17,
+            severity_text: String::new(),
+            body: Some(tinyobserve_telemetry::AnyValue::String(body.into())),
+            attributes: Vec::new(),
+            resource_attributes: Vec::new().into(),
+            scope_name: "".into(),
+            scope_version: "".into(),
+            trace_id: Vec::new(),
+            span_id: Vec::new(),
+            flags: 0,
+        };
+        runtime
+            .block_on(store.append(vec![record], day * DAY + DAY / 2))
+            .unwrap();
+    }
+    drop(store);
+    // The writer thread closes the file on its own time, and the last close removes the WAL.
+    let wal = data.join(format!("logs/{}.sqlite-wal", day_name(day)));
+    let end = Instant::now() + common::TIMEOUT;
+    while wal.exists() {
+        assert!(Instant::now() < end, "the store did not close");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_logs_day_that_differs_only_in_records_without_a_time_is_not_the_converted_one() {
+    let day = today() - 1;
+    let dir = common::tmp("convert_untimed_written_again");
+    let data = dir.join("data");
+    let file = day_file_of(&dir, "logs", day);
+    store_around_an_untimed_record(&data, day, "converted");
+    let converted = keys_and_times(&file);
+    let backup = files(&data, ".sqlite");
+    let run = convert_with(&dir, LOGS_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    remove_as_printed(&run.stdout, &dir);
+
+    store_around_an_untimed_record(&data, day, "never converted");
+    assert_eq!(keys_and_times(&file), converted);
+    let before = files(&data, "");
+
+    let run = convert_with(&dir, LOGS_ONLY);
+    assert_eq!(run.status.code(), Some(1), "{}", run.stdout);
+    let name = day_name(day);
+    let refused = format!(
+        "{name}: logs not converted: SQLite has as many rows as when the day was converted, but their times, Batch keys or receipts differ\n"
+    );
+    assert!(run.stderr.contains(&refused), "{}", run.stderr);
+    assert!(!run.stdout.contains("rm "), "{}", run.stdout);
+    assert!(files(&data, "") == before, "a file changed");
+
+    for path in files(&data, ".sqlite").keys() {
+        fs::remove_file(path).unwrap();
+    }
+    for (path, bytes) in &backup {
+        fs::write(path, bytes).unwrap();
+    }
+    let run = convert_with(&dir, LOGS_ONLY);
+    assert_eq!(run.status.code(), Some(0), "{}", run.stderr);
+    let again = format!("{name}: logs already converted\n");
+    assert!(run.stdout.contains(&again), "{}", run.stdout);
 }

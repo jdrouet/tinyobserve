@@ -232,6 +232,23 @@ impl<T> SqliteDay<T> {
                 batch_keys = fnv(batch_keys, &row.get::<_, i64>(0)?.to_le_bytes());
             }
         }
+        // Batch keys fold 8 bytes each. After the receipts, their number and one odd byte: no
+        // other split of the same numbers between keys and receipts folds the same bytes.
+        if has_table(&self.conn, "receipts")? {
+            let sql = "SELECT key, received FROM receipts ORDER BY key, received";
+            let mut select = self.conn.prepare(sql)?;
+            let mut receipts = select.query([])?;
+            let mut count = 0_u64;
+            while let Some(row) = receipts.next()? {
+                for column in 0..2 {
+                    batch_keys = fnv(batch_keys, &row.get::<_, i64>(column)?.to_le_bytes());
+                }
+                count += 1;
+            }
+            if count > 0 {
+                batch_keys = fnv(fnv(batch_keys, &count.to_le_bytes()), &[1]);
+            }
+        }
         Ok(DayIdentity {
             rows: u64::try_from(rows)?,
             oldest_unix_nano: u64::try_from(oldest)?,
